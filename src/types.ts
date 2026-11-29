@@ -1,0 +1,730 @@
+export type Role =
+  | 'SUPER_ADMIN'
+  | 'ADMIN'
+  | 'VOLUNTEER_MANAGER'
+  | 'CONTENT_MANAGER'
+  | 'COMMUNICATIONS_OFFICER'
+  | 'EVENT_COORDINATOR'
+  | 'MEETING_HOST'
+  | 'VIEWER'
+  | 'Super Admin'
+  | 'Volunteer Manager'
+  | 'Editor';
+
+export interface User {
+  id: string;
+  username: string;
+  name: string;
+  email: string;
+  role: Role;
+  avatar?: string;
+  twoFactorEnabled?: boolean;
+  twoFactorBackupCodesRemaining?: number;
+  createdAt: string;
+}
+
+export type AdminUser = User;
+
+export type ApplicationStatus = 'Pending' | 'Under Review' | 'Approved' | 'Rejected';
+
+export interface VolunteerApplication {
+  id: string;
+  referenceCode: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  dateOfBirth?: string;
+  gender?: string;
+  city: string;
+  address?: string;
+  
+  educationLevel?: string;
+  profession?: string;
+  skills: string[];
+  previousVolunteerExperience?: string;
+  
+  whyJoin: string;
+  interestAreas: string[];
+  availableDays: string[];
+  availableHours?: string;
+  preferredRole?: string;
+  previousOrganization?: string;
+  
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  additionalMessage?: string;
+  avatar?: string;
+  idCardIssued?: boolean;
+  idCardIssuedAt?: string;
+  idCardPhotoUrl?: string;
+  idCardPhotoLocked?: boolean;
+  agreedToTerms: boolean;
+  confirmedAccurate: boolean;
+  
+  status: ApplicationStatus;
+  internalNotes?: string;
+  reviewNotes?: string;
+  reviewerName?: string;
+  reviewedAt?: string;
+  submittedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Volunteer {
+  id: string;
+  applicationId?: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  city: string;
+  referenceCode?: string;
+  skills: string[];
+  assignedRole: string;
+  assignedProgram?: string;
+  hoursLogged?: number;
+  hoursContributed?: number;
+  joinedDate: string;
+  status: 'Active' | 'On Leave' | 'Alumni';
+  emergencyContact?: string;
+  avatar?: string;
+  idCardIssued?: boolean;
+  idCardIssuedAt?: string;
+  idCardPhotoUrl?: string;
+  idCardPhotoLocked?: boolean;
+  membershipTier?: 'Executive Member' | 'Distinguished Fellow' | 'Active Volunteer Scholar' | 'Senior Coordinator';
+}
+
+export type MembershipTierCategory =
+  | 'General Member'
+  | 'Youth Leadership Fellow'
+  | 'Chapter Ambassador'
+  | 'Executive Member'
+  | 'Institutional Partner';
+
+export interface MembershipApplication {
+  id: string;
+  referenceCode: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  cnicOrId?: string;
+  dateOfBirth?: string;
+  gender?: string;
+  country?: string;
+  city: string;
+  address?: string;
+  linkedinUrl?: string;
+
+  // Academic, Professional & Leadership Profile
+  educationLevel?: string;
+  institutionOrOrg: string;
+  profession: string;
+  experienceLevel?: string;
+  competencies: string[];
+  leadershipTrackRecord?: string;
+
+  // Membership Tier, Vision & Council Engagement
+  membershipTier: MembershipTierCategory | string;
+  preferredCommittee: string;
+  whyJoin: string;
+  contributionPlan: string;
+  soughtBenefits: string[];
+  engagementMode: string;
+  monthlyCommitment?: string;
+  referralSource?: string;
+  referredBy?: string;
+
+  // Reference, Safety & Agreements
+  emergencyContactName?: string;
+  emergencyContactPhone?: string;
+  additionalMessage?: string;
+  avatar?: string;
+  idCardIssued?: boolean;
+  idCardIssuedAt?: string;
+  idCardPhotoUrl?: string;
+  idCardPhotoLocked?: boolean;
+  agreedToTerms: boolean;
+  confirmedAccurate: boolean;
+
+  // Admin Review Lifecycle
+  status: ApplicationStatus;
+  internalNotes?: string;
+  reviewNotes?: string;
+  reviewerName?: string;
+  reviewedAt?: string;
+  submittedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CouncilMember {
+  id: string;
+  applicationId?: string;
+  membershipNumber: string;
+  referenceCode?: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  country?: string;
+  city: string;
+  institutionOrOrg?: string;
+  profession?: string;
+  membershipTier: MembershipTierCategory | string;
+  committee: string;
+  competencies: string[];
+  engagementMode?: string;
+  joinedDate: string;
+  renewalDate?: string;
+  status: 'Active' | 'On Leave' | 'Alumni' | 'Suspended';
+  notes?: string;
+  avatar?: string;
+  idCardIssued?: boolean;
+  idCardIssuedAt?: string;
+  idCardPhotoUrl?: string;
+  idCardPhotoLocked?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface IdCardRecord {
+  id: string;
+  referenceCode: string;
+  applicationId?: string;
+  volunteerId?: string;
+  fullName: string;
+  email?: string;
+  phone: string;
+  city: string;
+  assignedRole: string;
+  assignedProgram?: string;
+  membershipTier?: string;
+  photoUrl: string;
+  photoLocked?: boolean;
+  issuedAt: string;
+  issuedFormat?: 'pdf' | 'dual' | 'front' | 'print';
+  downloadCount: number;
+  locked: boolean;
+  resetByAdminAt?: string;
+  resetByAdminName?: string;
+  updatedAt?: string;
+}
+
+export interface Program {
+  id: string;
+  title: string;
+  slug: string;
+  category: string;
+  shortDescription: string;
+  fullDescription: string;
+  coverImage: string;
+  imageAlt?: string;
+  startDate?: string;
+  endDate?: string;
+  featured: boolean;
+  status: 'Published' | 'Draft' | 'Archived';
+  targetAudience?: string;
+  curriculumHighlights?: string[];
+  createdAt: string;
+}
+
+export interface EventItem {
+  id: string;
+  title: string;
+  slug?: string;
+  category: string;
+  description: string;
+  image: string;
+  coverImage?: string;
+  imageAlt?: string;
+  date: string;
+  time: string;
+  location: string;
+  isVirtual?: boolean;
+  registrationUrl?: string;
+  status: 'Upcoming' | 'Past' | 'Draft';
+  capacity?: number;
+  registeredCount?: number;
+  showCapacity?: boolean;
+  waitlistEnabled?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface NewsItem {
+  id: string;
+  title: string;
+  slug: string;
+  category: string;
+  author: string;
+  authorRole?: string;
+  coverImage?: string;
+  imageAlt?: string;
+  summary: string;
+  content: string;
+  publishedAt: string;
+  status: 'Published' | 'Draft';
+  featured: boolean;
+  tags?: string[];
+  readTimeMinutes?: number;
+  seoTitle?: string;
+  seoDescription?: string;
+  seoKeywords?: string[];
+  canonicalUrl?: string;
+}
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  position: string;
+  department: string;
+  bio: string;
+  image: string;
+  imageAlt?: string;
+  displayOrder: number;
+  active: boolean;
+  linkedinUrl?: string;
+  twitterUrl?: string;
+  email?: string;
+}
+
+export interface GalleryItem {
+  id: string;
+  title: string;
+  category: string;
+  imageUrl: string;
+  date: string;
+  displayOrder: number;
+  caption?: string;
+  imageAlt?: string;
+}
+
+export interface FaqItem {
+  id: string;
+  category: string;
+  question: string;
+  answer: string;
+  displayOrder: number;
+  active: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type TicketStatus = 'Open' | 'In Review' | 'Resolved';
+
+export interface SupportTicketReply {
+  id: string;
+  senderRole: 'visitor' | 'admin';
+  senderName: string;
+  message: string;
+  createdAt: string;
+}
+
+export interface ContactMessage {
+  id: string;
+  ticketNumber?: string;
+  name: string;
+  email: string;
+  phone?: string;
+  whatsapp?: string;
+  source?: 'Support Widget' | 'Contact Page';
+  aiConversationId?: string;
+  subject: string;
+  message: string;
+  status: 'Unread' | 'Read' | 'Replied' | 'Open' | 'In Review' | 'Resolved';
+  ticketStatus?: TicketStatus;
+  priority?: 'Normal' | 'Urgent';
+  assignedTo?: string;
+  replies?: SupportTicketReply[];
+  createdAt: string;
+  updatedAt?: string;
+  resolvedAt?: string;
+}
+
+export interface SupportChatMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'agent';
+  text: string;
+  timestamp: string;
+  senderName?: string;
+  escalatedTicketId?: string;
+  isRead?: boolean;
+  readAt?: string;
+}
+
+export interface SupportConversation {
+  id: string;
+  sessionId: string;
+  visitorName?: string;
+  visitorEmail?: string;
+  visitorWhatsapp?: string;
+  mode?: 'ai' | 'human';
+  status?: 'open' | 'resolved';
+  humanRequestedAt?: string;
+  assignedAgentName?: string;
+  unreadByAgent?: number;
+  escalatedToHuman?: boolean;
+  linkedContactId?: string;
+  messages: SupportChatMessage[];
+  satisfactionRating?: number;
+  satisfactionFeedback?: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface WebsiteSettings {
+  organizationName: string;
+  tagline: string;
+  heroHeading: string;
+  heroSubheading: string;
+  heroTitle?: string;
+  heroSubtitle?: string;
+  missionStatement: string;
+  visionStatement: string;
+  coreValues: { title: string; description: string }[];
+  historyStatement: string;
+  stats: {
+    volunteersCount?: string;
+    beneficiariesCount?: string;
+    programsCount?: string;
+    communitiesCount?: string;
+    volunteersTrained?: number;
+    communitiesReached?: number;
+    programsActive?: number;
+    partnerInstitutions?: number;
+  };
+  contactEmail: string;
+  contactPhone: string;
+  officeAddress: string;
+  socialLinks: {
+    facebook?: string;
+    instagram?: string;
+    linkedin?: string;
+    twitter?: string;
+    youtube?: string;
+  };
+  announcementBanner?: {
+    enabled: boolean;
+    text: string;
+    linkUrl?: string;
+    linkText?: string;
+  };
+  announcementBannerEnabled?: boolean;
+  announcementBannerText?: string;
+  // Footer Customizations
+  footerHeading?: string;
+  footerSubheading?: string;
+  footerVolunteerButtonText?: string;
+  footerContactButtonText?: string;
+  footerSubTitle?: string;
+  footerDescription?: string;
+  footerOfficeHours?: string;
+  registrationNumber?: string;
+  footerCopyrightText?: string;
+  footerBadgeText?: string;
+  // Contact & Legal Visibility On/Off Toggles
+  showOfficeAddress?: boolean;
+  showContactEmail?: boolean;
+  showContactPhone?: boolean;
+  showOfficeHours?: boolean;
+  showRegistrationNumber?: boolean;
+  showSocialLinks?: boolean;
+  socialLinksVisibility?: {
+    facebook?: boolean;
+    instagram?: boolean;
+    linkedin?: boolean;
+    twitter?: boolean;
+    youtube?: boolean;
+  };
+  // SEO & Verification
+  siteUrl?: string;
+  metaDescription?: string;
+  googleSiteVerification?: string;
+  googleAnalyticsId?: string;
+  newsSeoTitle?: string;
+  newsSeoDescription?: string;
+  newsSeoKeywords?: string[];
+  // About Page: Institutional Record & Directory
+  directoryHeading?: string;
+  primaryDomains?: string;
+  directoryHeadquarters?: string;
+  showDirectoryCard?: boolean;
+  showDirectoryHeading?: boolean;
+  showDirectoryHeadquarters?: boolean;
+  showOfficialTitle?: boolean;
+  showPrimaryDomains?: boolean;
+  // Email Sender Identity
+  emailSenderName?: string;
+  emailSenderEmail?: string;
+  emailReplyTo?: string;
+  emailLogoUrl?: string;
+  // Volunteer Onboarding
+  volunteerWhatsappGroupLink?: string;
+  volunteerWhatsappGroupLinkMale?: string;
+  volunteerWhatsappGroupLinkFemale?: string;
+  // Membership Onboarding
+  membershipWhatsappGroupLink?: string;
+  membershipWhatsappGroupLinkMale?: string;
+  membershipWhatsappGroupLinkFemale?: string;
+}
+
+export interface EmailImage {
+  id: string;
+  url: string;
+  alt?: string;
+  caption?: string;
+  placement?: 'top' | 'bottom';
+}
+
+export interface EmailButton {
+  id: string;
+  label: string;
+  url: string;
+  style?: 'amber' | 'primary' | 'outline';
+  align?: 'left' | 'center' | 'right';
+  placement?: 'top' | 'inline' | 'bottom';
+}
+
+export interface EmailLog {
+  id: string;
+  resendId?: string;
+  fromName: string;
+  fromEmail: string;
+  to: string[];
+  cc?: string[];
+  bcc?: string[];
+  replyTo?: string;
+  subject: string;
+  message: string;
+  html?: string;
+  logoUrl?: string;
+  images?: EmailImage[];
+  buttons?: EmailButton[];
+  status: 'Sent' | 'Failed';
+  error?: string;
+  sentByUserId?: string;
+  sentByName?: string;
+  sentAt: string;
+}
+
+export type SiteSettings = WebsiteSettings;
+
+export interface ActivityLog {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  details: string;
+  timestamp: string;
+  ipAddress?: string;
+}
+
+export interface DashboardStats {
+  totalVolunteers: number;
+  totalApplications: number;
+  pendingApplications: number;
+  approvedApplications: number;
+  rejectedApplications: number;
+  newApplicationsToday: number;
+  totalMembershipApplications?: number;
+  pendingMembershipApplications?: number;
+  approvedMembershipApplications?: number;
+  totalMembers?: number;
+  activeMembers?: number;
+  totalPrograms: number;
+  totalEvents: number;
+  totalNewsPosts: number;
+  totalInquiries: number;
+  unreadInquiries: number;
+  recentActivity: ActivityLog[];
+  monthlyApplications: { month: string; count: number }[];
+  interestDistribution: { name: string; count: number }[];
+}
+
+// ----------------------------------------------------
+// SELF-HOSTED JITSI VIDEO MEETINGS DATA MODELS
+// ----------------------------------------------------
+
+export type MeetingStatus = 'Scheduled' | 'Active' | 'Ended' | 'Cancelled';
+export type ParticipantRole = 'host' | 'co-host' | 'participant';
+export type AdmissionStatus = 'waiting' | 'admitted' | 'rejected';
+export type ConnectionStatus = 'connected' | 'disconnected' | 'waiting';
+
+export interface Meeting {
+  id: string;
+  meetingCode: string;
+  roomName: string;
+  title: string;
+  description?: string;
+  hostId: string;
+  hostName: string;
+  scheduledStart?: string;
+  scheduledEnd?: string;
+  actualStart?: string;
+  actualEnd?: string;
+  status: MeetingStatus;
+  passwordHash?: string;
+  hasPassword?: boolean;
+  waitingRoomEnabled: boolean;
+  screenShareEnabled: boolean;
+  startWithAudioMuted?: boolean;
+  startWithVideoMuted?: boolean;
+  maxParticipants: number;
+  isLocked: boolean;
+  activeParticipantCount?: number;
+  totalParticipantCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MeetingParticipant {
+  id: string;
+  meetingId: string;
+  userId?: string;
+  displayName: string;
+  role: ParticipantRole;
+  joinedAt?: string;
+  leftAt?: string;
+  admissionStatus: AdmissionStatus;
+  connectionStatus: ConnectionStatus;
+  identity?: string;
+}
+
+export interface MeetingMessage {
+  id: string;
+  meetingId: string;
+  senderId: string;
+  senderName: string;
+  message: string;
+  createdAt: string;
+}
+
+export interface MeetingAttendance {
+  id: string;
+  meetingId: string;
+  participantId: string;
+  displayName: string;
+  role: ParticipantRole;
+  joinedAt: string;
+  leftAt?: string;
+  durationSeconds?: number;
+}
+
+export interface MeetingCapture {
+  id: string;
+  meetingId: string;
+  meetingCode: string;
+  meetingTitle: string;
+  kind: 'recording' | 'screenshot';
+  filename: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSeconds?: number;
+  capturedBy: string;
+  hasAudio?: boolean;
+  hasVideo?: boolean;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export type AppointmentType =
+  | 'Volunteer'
+  | 'Leadership'
+  | 'Ambassador'
+  | 'Coordinator'
+  | 'Management'
+  | 'Executive';
+
+export type AppointmentLetterStatus = 'Active' | 'Revoked';
+export type EffectiveAppointmentStatus = 'ACTIVE' | 'REVOKED' | 'EXPIRED' | 'NOT FOUND';
+
+export interface SignatoryProfile {
+  id: string;
+  name: string;
+  title: string;
+  roleType: 'Executive Director' | 'President' | 'Director' | 'Authorized Signatory';
+  department?: string;
+  signatureAssetFilename?: string;
+  stampAssetFilename?: string;
+  hasSignatureImage?: boolean;
+  hasStampImage?: boolean;
+  active: boolean;
+  isDefault: boolean;
+  allowedRoles: string[];
+  createdAt: string;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
+export interface AppointmentLetter {
+  id: string;
+  applicationId?: string;
+  volunteerId?: string;
+  referenceCode: string;
+  letterNumber: string;
+  verificationToken: string;
+  appointeeName: string;
+  appointeeEmail?: string;
+  appointeePhone?: string;
+  appointeePhotoUrl?: string;
+  country?: string;
+  designation: string;
+  department: string;
+  chapter: string;
+  appointmentType: AppointmentType;
+  membershipTier: string;
+  effectiveDate: string;
+  expiryDate?: string;
+  tenure: string;
+  renewalEligibility: string;
+  reportingAuthority: string;
+  customNotes?: string;
+  signatoryId?: string;
+  signatoryName: string;
+  signatoryTitle: string;
+  signatoryRoleType?: string;
+  issuedBy: string;
+  issuedByName: string;
+  issuedByRole: string;
+  issuedAt: string;
+  updatedAt: string;
+  downloadCount: number;
+  status: AppointmentLetterStatus;
+  effectiveStatus?: EffectiveAppointmentStatus;
+  revokedBy?: string;
+  revokedByName?: string;
+  revokedAt?: string;
+  revocationReason?: string;
+  lastEmailSentAt?: string;
+  emailNotificationCount?: number;
+}
+
+export interface PublicAppointmentVerification {
+  found: boolean;
+  effectiveStatus: EffectiveAppointmentStatus;
+  organizationName: string;
+  documentType: string;
+  letterId?: string;
+  letterNumber?: string;
+  referenceCode?: string;
+  appointeeName?: string;
+  designation?: string;
+  department?: string;
+  chapter?: string;
+  appointmentType?: AppointmentType;
+  membershipTier?: string;
+  issueDate?: string;
+  effectiveDate?: string;
+  expiryDate?: string;
+  tenure?: string;
+  issuingAuthority?: string;
+  issuingAuthorityTitle?: string;
+  revokedAt?: string;
+  revocationReason?: string;
+  verificationToken?: string;
+}
