@@ -70,9 +70,9 @@ export function MasonryGrid<T>({
       : 'grid-cols-1 md:grid-cols-2 lg:grid-cols-3';
 
   return (
-    <div className={`grid items-start ${gridColsClass} ${gapClass}`}>
+    <div className={`grid items-start min-w-0 ${gridColsClass} ${gapClass}`}>
       {columns.map((colItems, colIndex) => (
-        <div key={colIndex} className={`flex flex-col ${gapClass}`}>
+        <div key={colIndex} className={`flex flex-col min-w-0 ${gapClass}`}>
           {colItems.map(({ item, index }) => (
             <React.Fragment key={getKey(item, index)}>
               {renderItem(item, index)}

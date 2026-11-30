@@ -70,22 +70,22 @@ export const Navbar: React.FC = () => {
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-2xs">
+      <header className="sticky top-0 z-40 w-full max-w-full overflow-x-clip bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-2xs">
         {/* Top Announcement Banner */}
         {showBanner && (
-          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white text-xs py-1.5 px-4 border-b border-indigo-900/50">
-            <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2 mx-auto text-center truncate">
+          <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white text-xs py-1.5 px-3 sm:px-4 border-b border-indigo-900/50">
+            <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-3 min-w-0">
+              <div className="flex items-center justify-center gap-2 mx-auto text-center min-w-0 flex-1 overflow-hidden">
                 <span className="bg-amber-400/20 text-amber-300 font-bold px-2 py-0.5 rounded-full text-[10px] uppercase tracking-wider flex items-center gap-1 border border-amber-400/30 shrink-0">
                   <Sparkles className="w-3 h-3 text-amber-300" /> Announcement
                 </span>
-                <span className="text-slate-200 text-xs font-normal truncate">
+                <span className="text-slate-200 text-xs font-normal truncate min-w-0">
                   {settings.announcementBanner?.text}
                 </span>
                 {settings.announcementBanner?.linkText && (
                   <button
                     onClick={() => navigateTo('volunteer')}
-                    className="text-amber-300 font-semibold underline hover:text-amber-200 ml-1 text-xs transition-colors cursor-pointer shrink-0"
+                    className="text-amber-300 font-semibold underline hover:text-amber-200 ml-1 text-xs transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                   >
                     {settings.announcementBanner.linkText} →
                   </button>
@@ -103,15 +103,15 @@ export const Navbar: React.FC = () => {
         )}
 
         {/* Main Navigation Bar */}
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16 gap-2 xl:gap-3">
+        <div className="w-full max-w-7xl mx-auto px-3 sm:px-5 lg:px-6">
+          <div className="flex items-center justify-between h-16 gap-2 min-w-0">
             {/* Brand Logo & Title */}
             <button
               onClick={() => navigateTo('home')}
-              className="flex items-center gap-2.5 sm:gap-3 text-left group cursor-pointer focus:outline-none shrink-0 py-1"
+              className="flex items-center gap-2 sm:gap-2.5 text-left group cursor-pointer focus:outline-none shrink-0 py-1"
               aria-label="NexGen Council Home"
             >
-              <div className="relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl overflow-hidden bg-white p-1 border border-slate-200/90 shadow-2xs transition-transform duration-200 group-hover:scale-105 flex items-center justify-center shrink-0">
+              <div className="relative w-9 h-9 rounded-xl overflow-hidden bg-white p-1 border border-slate-200/90 shadow-2xs transition-transform duration-200 group-hover:scale-105 flex items-center justify-center shrink-0">
                 <picture>
                   <source srcSet="/logo.webp" type="image/webp" />
                   <img
@@ -130,17 +130,17 @@ export const Navbar: React.FC = () => {
                 </picture>
               </div>
               <div className="flex flex-col justify-center">
-                <span className="font-serif font-bold text-base sm:text-lg tracking-tight text-slate-900 group-hover:text-indigo-950 transition-colors leading-none whitespace-nowrap">
+                <span className="font-serif font-bold text-base sm:text-[17px] tracking-tight text-slate-900 group-hover:text-indigo-950 transition-colors leading-none whitespace-nowrap">
                   NexGen Council
                 </span>
-                <span className="text-[11px] font-medium text-slate-500 leading-none mt-1 hidden sm:block whitespace-nowrap">
+                <span className="text-[10.5px] font-medium text-slate-500 leading-none mt-1 hidden 2xl:block whitespace-nowrap">
                   Women Empowerment &amp; Youth Leadership
                 </span>
               </div>
             </button>
 
             {/* Desktop Navigation Links */}
-            <nav className="hidden lg:flex items-center gap-0.5">
+            <nav className="hidden lg:flex items-center gap-0.5 min-w-0">
               {navItems.map(item => {
                 const isActive = activePage === item.page || (item.page === 'membership' && activePage === 'membership-apply');
                 const isDonate = item.page === 'donate';
@@ -149,7 +149,7 @@ export const Navbar: React.FC = () => {
                   <button
                     key={item.page}
                     onClick={() => navigateTo(item.page)}
-                    className={`px-2 xl:px-2.5 py-1.5 rounded-lg text-[13px] font-medium tracking-tight transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`px-1.5 xl:px-2 py-1.5 rounded-lg text-[12px] xl:text-[13px] font-medium tracking-tight transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       isActive
                         ? 'bg-slate-100 text-indigo-950 font-semibold shadow-2xs'
                         : isDonate
@@ -166,18 +166,18 @@ export const Navbar: React.FC = () => {
             </nav>
 
             {/* Desktop Action Buttons - Proportional & Sleek */}
-            <div className="hidden lg:flex items-center gap-1.5 xl:gap-2 shrink-0">
+            <div className="hidden lg:flex items-center gap-1.5 shrink-0">
               {/* Universal Global Search Trigger */}
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
-                className="h-8.5 px-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-700 hover:text-indigo-950 hover:bg-slate-100 text-[13px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
+                className="h-8.5 px-2.5 rounded-lg border border-slate-200 bg-slate-50/70 text-slate-700 hover:text-indigo-950 hover:bg-slate-100 text-[12.5px] xl:text-[13px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
                 title="Search Programs, Events, News, FAQs & Track ID (Ctrl+K)"
                 aria-label="Open Global Search"
               >
                 <Search className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                 <span className="hidden xl:inline">Search</span>
-                <kbd className="hidden xl:inline-block px-1 py-0.5 text-[10px] font-mono text-slate-400 bg-white border border-slate-200 rounded leading-none">
+                <kbd className="hidden 2xl:inline-block px-1 py-0.5 text-[10px] font-mono text-slate-400 bg-white border border-slate-200 rounded leading-none">
                   Ctrl K
                 </kbd>
               </button>
@@ -185,8 +185,8 @@ export const Navbar: React.FC = () => {
               {/* Track Application Button */}
               <button
                 onClick={() => navigateTo('track')}
-                className="h-8.5 px-2.5 xl:px-3 rounded-lg border border-slate-200 text-slate-700 hover:text-indigo-950 hover:bg-slate-100 text-[13px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
-                title="Track submitted volunteer application"
+                className="h-8.5 px-2.5 rounded-lg border border-slate-200 text-slate-700 hover:text-indigo-950 hover:bg-slate-100 text-[12.5px] xl:text-[13px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
+                title="Track submitted volunteer or membership application"
               >
                 <UserCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <span>Track</span>
@@ -195,10 +195,11 @@ export const Navbar: React.FC = () => {
               {/* Become a Volunteer Primary Button */}
               <button
                 onClick={() => navigateTo('volunteer')}
-                className="h-8.5 px-3.5 xl:px-4 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white text-[13px] font-semibold flex items-center gap-1.5 transition-all shadow-xs hover:shadow-indigo-950/20 active:scale-[0.98] cursor-pointer whitespace-nowrap shrink-0"
+                className="h-8.5 px-3 xl:px-3.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white text-[12.5px] xl:text-[13px] font-semibold flex items-center gap-1.5 transition-all shadow-xs hover:shadow-indigo-950/20 active:scale-[0.98] cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span>Join as Volunteer</span>
+                <span className="hidden xl:inline">Join as </span>
+                <span>Volunteer</span>
               </button>
             </div>
 

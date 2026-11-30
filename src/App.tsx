@@ -164,10 +164,10 @@ const AppContent: React.FC = () => {
 
   // Public View
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col selection:bg-indigo-950 selection:text-amber-300">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 flex flex-col selection:bg-indigo-950 selection:text-amber-300">
       <Navbar />
 
-      <main className="flex-1">
+      <main className="flex-1 min-w-0">
         <Suspense fallback={null}>
           {activePage === 'home' && <HomePage />}
           {activePage === 'about' && <AboutPage />}

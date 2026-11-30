@@ -1313,4 +1313,3 @@ export function buildAppointmentLetterEmail(opts: AppointmentLetterEmailOptions)
 
   return { subject, html, message, buttons };
 }
-

@@ -138,11 +138,12 @@ export async function initMongo(targetUri?: string): Promise<boolean> {
       await dbInstance.collection('applications').createIndex({ referenceCode: 1 });
       await dbInstance.collection('applications').createIndex({ status: 1 });
       await dbInstance.collection('applications').createIndex({ createdAt: -1 });
-      await dbInstance.collection('volunteers').createIndex({ id: 1 }, { unique: true });
       await dbInstance.collection('membershipApplications').createIndex({ id: 1 }, { unique: true });
       await dbInstance.collection('membershipApplications').createIndex({ referenceCode: 1 });
       await dbInstance.collection('membershipApplications').createIndex({ status: 1 });
+      await dbInstance.collection('membershipApplications').createIndex({ membershipTier: 1 });
       await dbInstance.collection('membershipApplications').createIndex({ createdAt: -1 });
+      await dbInstance.collection('volunteers').createIndex({ id: 1 }, { unique: true });
       await dbInstance.collection('members').createIndex({ id: 1 }, { unique: true });
       await dbInstance.collection('members').createIndex({ membershipNumber: 1 });
       await dbInstance.collection('idCardRecords').createIndex({ id: 1 }, { unique: true });
@@ -282,8 +283,8 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     console.log('[MongoDB] Loading user-persisted collections directly from MongoDB...');
     const users = await dbInstance.collection('users').find({}).toArray();
     const applications = await dbInstance.collection('applications').find({}).sort({ createdAt: -1 }).toArray();
-    const volunteers = await dbInstance.collection('volunteers').find({}).toArray();
     const membershipApplications = await dbInstance.collection('membershipApplications').find({}).sort({ createdAt: -1 }).toArray();
+    const volunteers = await dbInstance.collection('volunteers').find({}).toArray();
     const members = await dbInstance.collection('members').find({}).sort({ createdAt: -1 }).toArray();
     const idCardRecords = await dbInstance.collection('idCardRecords').find({}).sort({ issuedAt: -1 }).toArray();
     const programs = await dbInstance.collection('programs').find({}).toArray();
@@ -345,8 +346,8 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     return {
       users: users.length > 0 ? (stripMongoId(users) as any) : fallbackData.users,
       applications: stripMongoId(applications) as any,
-      volunteers: stripMongoId(volunteers) as any,
       membershipApplications: stripMongoId(membershipApplications) as any,
+      volunteers: stripMongoId(volunteers) as any,
       members: stripMongoId(members) as any,
       idCardRecords: stripMongoId(idCardRecords) as any,
       programs: stripMongoId(programs) as any,
@@ -561,8 +562,8 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
     const collectionsMap: Record<string, any[]> = {
       users: schema.users,
       applications: schema.applications,
-      volunteers: schema.volunteers,
       membershipApplications: schema.membershipApplications || [],
+      volunteers: schema.volunteers,
       members: schema.members || [],
       idCardRecords: schema.idCardRecords || [],
       programs: schema.programs,

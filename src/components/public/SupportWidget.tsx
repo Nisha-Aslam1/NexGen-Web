@@ -812,7 +812,7 @@ export const SupportWidget: React.FC = () => {
   return (
     <div className="fixed bottom-4 right-4 z-50 flex flex-col items-end">
       {isOpen && (
-        <div className="mb-3 w-[345px] sm:w-[410px] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl transition-all">
+        <div className="mb-3 w-[calc(100vw-2rem)] max-w-[360px] sm:w-[410px] sm:max-w-[calc(100vw-2rem)] overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl transition-all">
           {/* Header */}
           <div className="bg-slate-900 p-4 sm:p-5 text-white border-b border-slate-800">
             <div className="flex items-start justify-between gap-3">
