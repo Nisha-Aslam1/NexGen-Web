@@ -48,6 +48,7 @@ import {
 import { meetingsRouter } from './server/meetings.ts';
 import {
   sendCouncilEmail,
+  parseRecipientList,
   buildVolunteerApprovalEmail,
   buildMembershipApprovalEmail,
   buildAppointmentLetterEmail,
@@ -5201,78 +5202,147 @@ app.post('/api/send-email', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_
     const effectiveReplyTo = typeof replyTo === 'string' ? replyTo.trim() : savedConfig.replyTo;
     const effectiveLogoUrl = logoUrl !== undefined ? (typeof logoUrl === 'string' ? logoUrl.trim() : '') : savedConfig.logoUrl;
 
-    const result = await sendCouncilEmail({
-      to,
-      cc,
-      bcc,
-      subject,
-      html,
-      message,
-      replyTo: effectiveReplyTo || undefined,
-      fromName: effectiveFromName,
-      fromEmail: effectiveFromEmail,
-      logoUrl: effectiveLogoUrl || undefined,
-      images: Array.isArray(images) ? images : undefined,
-      buttons: Array.isArray(buttons) ? buttons : undefined,
-      siteUrl: siteSettings.siteUrl || 'https://nexgencouncil.bond'
-    });
+    const { valid: toList, invalid: invalidTo } = parseRecipientList(to);
+    const { valid: ccList, invalid: invalidCc } = parseRecipientList(cc);
+    const { valid: bccList, invalid: invalidBcc } = parseRecipientList(bcc);
 
-    const user = (req as any).user;
+    if (invalidTo.length > 0) {
+      return res.status(400).json({ success: false, error: `Invalid To email address(es): ${invalidTo.join(', ')}` });
+    }
+    if (invalidCc.length > 0) {
+      return res.status(400).json({ success: false, error: `Invalid CC email address(es): ${invalidCc.join(', ')}` });
+    }
+    if (invalidBcc.length > 0) {
+      return res.status(400).json({ success: false, error: `Invalid BCC email address(es): ${invalidBcc.join(', ')}` });
+    }
 
-    if (!result.success) {
-      let failedLog = null;
-      if (result.attemptedDispatch && result.resolvedMeta) {
-        failedLog = db.addEmailLog({
-          fromName: result.resolvedMeta.fromName,
-          fromEmail: result.resolvedMeta.fromEmail,
-          to: result.resolvedMeta.recipients,
-          cc: result.resolvedMeta.cc.length > 0 ? result.resolvedMeta.cc : undefined,
-          bcc: result.resolvedMeta.bcc.length > 0 ? result.resolvedMeta.bcc : undefined,
-          replyTo: result.resolvedMeta.replyTo,
-          subject: result.resolvedMeta.subject,
-          message: result.resolvedMeta.message,
-          html: result.resolvedMeta.html,
-          logoUrl: result.resolvedMeta.logoUrl,
-          images: result.resolvedMeta.images,
-          buttons: result.resolvedMeta.buttons,
-          status: 'Failed',
-          error: result.error || 'Failed to send email.',
-          sentByUserId: user.userId,
-          sentByName: user.name
-        });
-      }
-
-      return res.status(result.statusCode || 400).json({
+    const totalRecipientsCount = toList.length + ccList.length + bccList.length;
+    if (totalRecipientsCount === 0) {
+      return res.status(400).json({ success: false, error: 'At least one valid recipient email address (To, CC, or BCC) is required.' });
+    }
+    if (toList.length + ccList.length > 45) {
+      return res.status(400).json({
         success: false,
-        error: result.error || 'Failed to send email.',
-        log: failedLog
+        error: 'Combined To and CC recipients cannot exceed 45. Place large lists in BCC for automatic batching.'
+      });
+    }
+    if (totalRecipientsCount > 500) {
+      return res.status(400).json({
+        success: false,
+        error: `Total recipients (${totalRecipientsCount}) exceed the 500-recipient limit per dispatch.`
       });
     }
 
-    const savedLog = db.addEmailLog({
-      resendId: result.data?.id,
-      fromName: result.data?.fromName || effectiveFromName,
-      fromEmail: result.data?.fromEmail || effectiveFromEmail,
-      to: result.data?.recipients || [],
-      cc: result.data?.cc && result.data.cc.length > 0 ? result.data.cc : undefined,
-      bcc: result.data?.bcc && result.data.bcc.length > 0 ? result.data.bcc : undefined,
-      replyTo: effectiveReplyTo || undefined,
-      subject: result.data?.subject || String(subject || '').trim(),
-      message: result.resolvedMeta?.message || String(message || '').trim() || '[Formatted Content]',
-      html: result.resolvedMeta?.html,
-      logoUrl: result.resolvedMeta?.logoUrl,
-      images: result.resolvedMeta?.images,
-      buttons: result.resolvedMeta?.buttons,
-      status: 'Sent',
-      sentByUserId: user.userId,
-      sentByName: user.name,
-      sentAt: result.data?.sentAt
-    });
+    // Resend enforces <= 50 recipients per API call (including fallback `to: [fromEmail]` when `to` is empty).
+    // Split BCC into safe batches so large CSV imports deliver without hitting the 50-recipient cap.
+    const firstBatchBccCap = Math.max(1, 48 - Math.max(1, toList.length) - ccList.length);
+    const batches: Array<{ to: string[]; cc: string[]; bcc: string[] }> = [];
+    if (bccList.length <= firstBatchBccCap) {
+      batches.push({ to: toList, cc: ccList, bcc: bccList });
+    } else {
+      batches.push({ to: toList, cc: ccList, bcc: bccList.slice(0, firstBatchBccCap) });
+      for (let i = firstBatchBccCap; i < bccList.length; i += 45) {
+        batches.push({ to: [], cc: [], bcc: bccList.slice(i, i + 45) });
+      }
+    }
 
-    const totalRecipientsCount =
-      (result.data?.recipients.length || 0) +
-      (result.data?.cc.length || 0) +
-      (result.data?.bcc.length || 0);
+    const user = (req as any).user;
+    const savedLogs: any[] = [];
+    let firstSuccessData: any = null;
+    let sentRecipientsSoFar = 0;
+
+    for (let idx = 0; idx < batches.length; idx++) {
+      const batch = batches[idx];
+      if (idx > 0) {
+        await new Promise(resolve => setTimeout(resolve, 120));
+      }
+
+      const result = await sendCouncilEmail({
+        to: batch.to,
+        cc: batch.cc,
+        bcc: batch.bcc,
+        subject,
+        html,
+        message,
+        replyTo: effectiveReplyTo || undefined,
+        fromName: effectiveFromName,
+        fromEmail: effectiveFromEmail,
+        logoUrl: effectiveLogoUrl || undefined,
+        images: Array.isArray(images) ? images : undefined,
+        buttons: Array.isArray(buttons) ? buttons : undefined,
+        siteUrl: siteSettings.siteUrl || 'https://nexgencouncil.bond'
+      });
+
+      if (!result.success) {
+        let failedLog = null;
+        if (result.attemptedDispatch && result.resolvedMeta) {
+          failedLog = db.addEmailLog({
+            fromName: result.resolvedMeta.fromName,
+            fromEmail: result.resolvedMeta.fromEmail,
+            to: result.resolvedMeta.recipients,
+            cc: result.resolvedMeta.cc.length > 0 ? result.resolvedMeta.cc : undefined,
+            bcc: result.resolvedMeta.bcc.length > 0 ? result.resolvedMeta.bcc : undefined,
+            replyTo: result.resolvedMeta.replyTo,
+            subject: result.resolvedMeta.subject,
+            message: result.resolvedMeta.message,
+            html: result.resolvedMeta.html,
+            logoUrl: result.resolvedMeta.logoUrl,
+            images: result.resolvedMeta.images,
+            buttons: result.resolvedMeta.buttons,
+            status: 'Failed',
+            error: result.error || 'Failed to send email.',
+            sentByUserId: user.userId,
+            sentByName: user.name
+          });
+          savedLogs.push(failedLog);
+        }
+
+        const errorDetail =
+          batches.length > 1 && idx > 0
+            ? `Batch ${idx + 1} of ${batches.length} failed after delivering to ${sentRecipientsSoFar} recipient(s): ${result.error || 'Failed to send email.'}`
+            : result.error || 'Failed to send email.';
+
+        return res.status(result.statusCode || 400).json({
+          success: false,
+          error: errorDetail,
+          batchesSent: idx,
+          totalRecipientsSent: sentRecipientsSoFar,
+          log: savedLogs[0] || failedLog,
+          logs: savedLogs
+        });
+      }
+
+      if (!firstSuccessData) {
+        firstSuccessData = result.data;
+      }
+
+      const batchRecipientsCount =
+        (result.data?.recipients.length || 0) +
+        (result.data?.cc.length || 0) +
+        (result.data?.bcc.length || 0);
+      sentRecipientsSoFar += batchRecipientsCount;
+
+      const savedLog = db.addEmailLog({
+        resendId: result.data?.id,
+        fromName: result.data?.fromName || effectiveFromName,
+        fromEmail: result.data?.fromEmail || effectiveFromEmail,
+        to: result.data?.recipients || [],
+        cc: result.data?.cc && result.data.cc.length > 0 ? result.data.cc : undefined,
+        bcc: result.data?.bcc && result.data.bcc.length > 0 ? result.data.bcc : undefined,
+        replyTo: effectiveReplyTo || undefined,
+        subject: result.data?.subject || String(subject || '').trim(),
+        message: result.resolvedMeta?.message || String(message || '').trim() || '[Formatted Content]',
+        html: result.resolvedMeta?.html,
+        logoUrl: result.resolvedMeta?.logoUrl,
+        images: result.resolvedMeta?.images,
+        buttons: result.resolvedMeta?.buttons,
+        status: 'Sent',
+        sentByUserId: user.userId,
+        sentByName: user.name,
+        sentAt: result.data?.sentAt
+      });
+      savedLogs.push(savedLog);
+    }
 
     db.logActivity({
       userId: user.userId,
@@ -5280,15 +5350,18 @@ app.post('/api/send-email', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_
       userRole: user.role,
       action: 'EMAIL_SENT',
       entityType: 'Email',
-      entityId: result.data?.id,
-      details: `Sent email "${result.data?.subject}" from "${savedLog.fromName} <${savedLog.fromEmail}>" to ${totalRecipientsCount} recipient(s) (To: ${result.data?.recipients.length || 0}, CC: ${result.data?.cc.length || 0}, BCC: ${result.data?.bcc.length || 0}).`,
+      entityId: firstSuccessData?.id,
+      details: `Sent email "${firstSuccessData?.subject}" from "${effectiveFromName} <${effectiveFromEmail}>" to ${totalRecipientsCount} recipient(s) across ${batches.length} batch${batches.length > 1 ? 'es' : ''} (To: ${toList.length}, CC: ${ccList.length}, BCC: ${bccList.length}).`,
       ipAddress: req.ip || 'unknown'
     });
 
     return res.status(200).json({
       success: true,
-      data: result.data,
-      log: savedLog
+      batchesSent: batches.length,
+      totalRecipientsSent: sentRecipientsSoFar,
+      data: firstSuccessData,
+      log: savedLogs[0],
+      logs: savedLogs
     });
   } catch (err: any) {
     return res.status(500).json({

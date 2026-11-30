@@ -672,7 +672,7 @@ export function parseRecipientList(to?: string | string[]): { valid: string[]; i
   const rawItems = Array.isArray(to)
     ? to
     : String(to || '')
-        .split(',')
+        .split(/[,\r\n;]+/)
         .map(item => item.trim())
         .filter(Boolean);
 

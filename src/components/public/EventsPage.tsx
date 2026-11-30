@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext.tsx';
 import { useDocumentSEO } from '../../lib/seo.ts';
 import {
@@ -38,6 +38,9 @@ export const EventsPage: React.FC = () => {
     message?: string;
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const registrationSectionRef = useRef<HTMLDivElement>(null);
+  const shouldJumpToRegistrationRef = useRef<boolean>(false);
+  const jumpedAtRef = useRef<number>(0);
 
   const matchedEvent = selectedEventSlug
     ? events.find(
@@ -53,7 +56,20 @@ export const EventsPage: React.FC = () => {
   useEffect(() => {
     if (selectedEventSlug) {
       if (matchedEvent) {
+        try {
+          const pendingJumpId = sessionStorage.getItem('nexgen_focus_event_registration');
+          if (pendingJumpId && (pendingJumpId === matchedEvent.id || pendingJumpId === matchedEvent.slug)) {
+            sessionStorage.removeItem('nexgen_focus_event_registration');
+            shouldJumpToRegistrationRef.current = true;
+          }
+        } catch {
+          // ignore storage errors
+        }
+        const isDifferentEvent = !selectedEvent || selectedEvent.id !== matchedEvent.id;
         setSelectedEvent(matchedEvent);
+        if (isDifferentEvent) {
+          initFormStateForEvent(matchedEvent);
+        }
       }
     } else if (selectedEvent) {
       const latest = events.find(e => e.id === selectedEvent.id);
@@ -62,6 +78,29 @@ export const EventsPage: React.FC = () => {
       }
     }
   }, [selectedEventSlug, matchedEvent, events]);
+
+  // Auto-scroll modal directly to the registration form when opened via card CTA button
+  useEffect(() => {
+    if (!selectedEvent || !shouldJumpToRegistrationRef.current) return;
+    shouldJumpToRegistrationRef.current = false;
+    jumpedAtRef.current = Date.now();
+
+    const timer = window.setTimeout(() => {
+      const section = registrationSectionRef.current;
+      if (!section) return;
+      section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      const firstInput = section.querySelector<HTMLElement>(
+        'input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled])'
+      );
+      if (firstInput) {
+        window.setTimeout(() => {
+          firstInput.focus({ preventScroll: true });
+        }, 220);
+      }
+    }, 90);
+
+    return () => window.clearTimeout(timer);
+  }, [selectedEvent?.id]);
 
   const isNotFoundSlug = Boolean(selectedEventSlug && !isLoadingPublicData && !matchedEvent);
   const shouldSkipSeo = Boolean(selectedEventSlug && (isLoadingPublicData || !matchedEvent));
@@ -178,13 +217,16 @@ export const EventsPage: React.FC = () => {
     setCopiedCode(false);
   };
 
-  const openEventModal = (evt: EventItem) => {
+  const openEventModal = (evt: EventItem, focusRegistration = false) => {
+    shouldJumpToRegistrationRef.current = focusRegistration;
     setSelectedEvent(evt);
     setActivePage('events', evt.slug || evt.id);
     initFormStateForEvent(evt);
   };
 
   const closeEventModal = () => {
+    shouldJumpToRegistrationRef.current = false;
+    jumpedAtRef.current = 0;
     setSelectedEvent(null);
     setActivePage('events', null);
     setRsvpResult(null);
@@ -600,7 +642,7 @@ export const EventsPage: React.FC = () => {
                       {tab === 'Upcoming' && (
                         <button
                           type="button"
-                          onClick={() => openEventModal(evt)}
+                          onClick={() => openEventModal(evt, true)}
                           className="px-3.5 py-2 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors cursor-pointer shadow-xs"
                         >
                           {isFull ? (evt.waitlistEnabled ? 'Join Waitlist' : 'View Status') : 'RSVP / Register'}
@@ -669,6 +711,11 @@ export const EventsPage: React.FC = () => {
                       loading="lazy"
                       decoding="async"
                       referrerPolicy="no-referrer"
+                      onLoad={() => {
+                        if (jumpedAtRef.current && Date.now() - jumpedAtRef.current < 1500) {
+                          registrationSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }
+                      }}
                       onError={(e) => {
                         const container = e.currentTarget.parentElement;
                         if (container) container.style.display = 'none';
@@ -708,7 +755,7 @@ export const EventsPage: React.FC = () => {
                 const activeForm = resolveEventRegistrationForm(selectedEvent);
                 if (activeForm.enabled === false) {
                   return (
-                    <div className="border-t border-slate-200 pt-4">
+                    <div ref={registrationSectionRef} className="border-t border-slate-200 pt-4 scroll-mt-4">
                       <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-slate-700 text-xs text-center space-y-1">
                         <p className="font-semibold text-sm text-slate-900">Registration Closed Online</p>
                         <p>Online registration for this gathering is currently paused by the event organizer.</p>
@@ -718,7 +765,7 @@ export const EventsPage: React.FC = () => {
                 }
 
                 return (
-                  <div className="border-t border-slate-200 pt-4">
+                  <div ref={registrationSectionRef} className="border-t border-slate-200 pt-4 scroll-mt-4">
                     {rsvpResult ? (
                       <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs space-y-3 text-center">
                         <CheckCircle2 className="w-7 h-7 text-emerald-600 mx-auto" />

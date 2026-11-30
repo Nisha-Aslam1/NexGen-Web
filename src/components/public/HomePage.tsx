@@ -681,8 +681,12 @@ export const HomePage: React.FC = () => {
                     </button>
                     <button
                       onClick={() => {
-                        setActivePage('volunteer');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                        try {
+                          sessionStorage.setItem('nexgen_focus_event_registration', evt.id);
+                        } catch {
+                          // ignore storage errors
+                        }
+                        setActivePage('events', evt.slug || evt.id);
                       }}
                       className="px-3.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold transition-colors cursor-pointer"
                     >
@@ -1161,13 +1165,18 @@ export const HomePage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
+                  const targetEvent = selectedEvent;
                   setSelectedEvent(null);
-                  setActivePage('volunteer');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                  try {
+                    sessionStorage.setItem('nexgen_focus_event_registration', targetEvent.id);
+                  } catch {
+                    // ignore storage errors
+                  }
+                  setActivePage('events', targetEvent.slug || targetEvent.id);
                 }}
                 className="px-5 py-2.5 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors shadow-md cursor-pointer"
               >
-                RSVP via Volunteer Registration
+                Open Registration Form
               </button>
             </div>
           </div>

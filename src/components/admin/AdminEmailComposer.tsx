@@ -40,7 +40,9 @@ import {
   RemoveFormatting,
   Lock,
   ExternalLink,
-  Plus
+  Plus,
+  FileSpreadsheet,
+  Calendar
 } from 'lucide-react';
 
 interface EmailPreset {
@@ -257,7 +259,7 @@ async function compressImageToDataUrl(
 
 function parseEmailAddresses(raw: string): { unique: string[]; valid: string[]; invalid: string[] } {
   const items = raw
-    .split(',')
+    .split(/[,\r\n;]+/)
     .map(s => s.trim().toLowerCase())
     .filter(Boolean);
 
@@ -266,6 +268,125 @@ function parseEmailAddresses(raw: string): { unique: string[]; valid: string[]; 
   const invalid = unique.filter(e => !EMAIL_REGEX.test(e));
 
   return { unique, valid, invalid };
+}
+
+function parseCsvRows(csvText: string): string[][] {
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = '';
+  let inQuotes = false;
+
+  const text = csvText.replace(/^\uFEFF/, '');
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          currentCell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        currentCell += ch;
+      }
+    } else {
+      if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        currentRow.push(currentCell);
+        currentCell = '';
+      } else if (ch === '\r') {
+        if (text[i + 1] === '\n') i++;
+        currentRow.push(currentCell);
+        rows.push(currentRow);
+        currentRow = [];
+        currentCell = '';
+      } else if (ch === '\n') {
+        currentRow.push(currentCell);
+        rows.push(currentRow);
+        currentRow = [];
+        currentCell = '';
+      } else {
+        currentCell += ch;
+      }
+    }
+  }
+  if (currentCell.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentCell);
+    rows.push(currentRow);
+  }
+  return rows.filter(r => r.some(cell => cell.trim() !== ''));
+}
+
+const CSV_EMAIL_FINDER_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+
+function extractEmailsFromCsvText(csvText: string): {
+  emails: string[];
+  rowsScanned: number;
+  duplicatesRemoved: number;
+  invalidSkipped: number;
+} {
+  const rows = parseCsvRows(csvText).slice(0, 5000);
+  if (rows.length === 0) {
+    return { emails: [], rowsScanned: 0, duplicatesRemoved: 0, invalidSkipped: 0 };
+  }
+
+  const normalizeCell = (raw: string) => raw.trim().replace(/^'/, '');
+
+  const firstRow = rows[0].map(cell => normalizeCell(cell).toLowerCase());
+  const emailColIndices = firstRow
+    .map((header, idx) =>
+      /(^|\b)(e-?mail|email\s*address|delegate\s*email|donor\s*email|recipient)(\b|$)/i.test(header)
+        ? idx
+        : -1
+    )
+    .filter(idx => idx >= 0);
+
+  const firstRowHasActualEmail = rows[0].some(cell => EMAIL_REGEX.test(normalizeCell(cell)));
+  const startRowIndex = !firstRowHasActualEmail && (emailColIndices.length > 0 || rows.length > 1) ? 1 : 0;
+
+  const seen = new Set<string>();
+  const emails: string[] = [];
+  let duplicatesRemoved = 0;
+  let invalidSkipped = 0;
+
+  for (let r = startRowIndex; r < rows.length; r++) {
+    const row = rows[r];
+    const targetCells =
+      emailColIndices.length > 0
+        ? emailColIndices.map(idx => normalizeCell(row[idx] || ''))
+        : row.map(cell => normalizeCell(cell));
+
+    for (const cellText of targetCells) {
+      if (!cellText) continue;
+      const matches = cellText.match(CSV_EMAIL_FINDER_REGEX);
+      if (matches && matches.length > 0) {
+        for (const m of matches) {
+          const clean = m.trim().toLowerCase();
+          if (!EMAIL_REGEX.test(clean)) {
+            invalidSkipped++;
+            continue;
+          }
+          if (seen.has(clean)) {
+            duplicatesRemoved++;
+          } else {
+            seen.add(clean);
+            emails.push(clean);
+          }
+        }
+      } else if (emailColIndices.length > 0 && cellText !== '-' && cellText.toLowerCase() !== 'n/a') {
+        invalidSkipped++;
+      }
+    }
+  }
+
+  return {
+    emails,
+    rowsScanned: Math.max(0, rows.length - startRowIndex),
+    duplicatesRemoved,
+    invalidSkipped
+  };
 }
 
 function escapeHtmlClient(text: string): string {
@@ -451,7 +572,7 @@ const EMAIL_TEXT_COLORS = [
 ];
 
 export const AdminEmailComposer: React.FC = () => {
-  const { addToast, settings, refreshData, currentUser } = useApp();
+  const { addToast, settings, refreshData, currentUser, events } = useApp();
 
   const [activeView, setActiveView] = useState<'compose' | 'history'>('compose');
 
@@ -473,6 +594,17 @@ export const AdminEmailComposer: React.FC = () => {
   const [toInput, setToInput] = useState<string>('');
   const [ccInput, setCcInput] = useState<string>('');
   const [bccInput, setBccInput] = useState<string>('');
+  const csvBccFileInputRef = useRef<HTMLInputElement>(null);
+  const [bccImportMode, setBccImportMode] = useState<'append' | 'replace'>('append');
+  const [csvImportSummary, setCsvImportSummary] = useState<{
+    sourceName: string;
+    addedCount: number;
+    duplicatesSkipped: number;
+    invalidSkipped: number;
+  } | null>(null);
+  const [isDraggingCsv, setIsDraggingCsv] = useState<boolean>(false);
+  const [selectedEventImportId, setSelectedEventImportId] = useState<string>('');
+  const [loadingEventRoster, setLoadingEventRoster] = useState<boolean>(false);
   const [replyTo, setReplyTo] = useState<string>(settings?.emailReplyTo || settings?.contactEmail || '');
   const [subject, setSubject] = useState<string>('');
   const [message, setMessage] = useState<string>('');
@@ -669,11 +801,130 @@ export const AdminEmailComposer: React.FC = () => {
     syncEditorFromDom();
   };
 
-  // Parse comma-separated To, CC, and BCC recipients live
+  // Parse comma-, semicolon-, or newline-separated To, CC, and BCC recipients live
   const parsedTo = useMemo(() => parseEmailAddresses(toInput), [toInput]);
   const parsedCc = useMemo(() => parseEmailAddresses(ccInput), [ccInput]);
   const parsedBcc = useMemo(() => parseEmailAddresses(bccInput), [bccInput]);
   const totalValidRecipients = parsedTo.valid.length + parsedCc.valid.length + parsedBcc.valid.length;
+
+  const estimatedBatchCount = useMemo(() => {
+    if (totalValidRecipients === 0) return 0;
+    const firstBatchBccCap = Math.max(1, 48 - Math.max(1, parsedTo.valid.length) - parsedCc.valid.length);
+    if (parsedBcc.valid.length <= firstBatchBccCap) return 1;
+    return 1 + Math.ceil((parsedBcc.valid.length - firstBatchBccCap) / 45);
+  }, [totalValidRecipients, parsedTo.valid.length, parsedCc.valid.length, parsedBcc.valid.length]);
+
+  const applyImportedEmailsToBcc = useCallback(
+    (
+      incomingEmails: string[],
+      sourceName: string,
+      extraMeta: { duplicatesSkipped?: number; invalidSkipped?: number } = {}
+    ) => {
+      const existing = bccImportMode === 'append' ? parsedBcc.valid : [];
+      const mergedSet = new Set<string>(existing);
+      let addedCount = 0;
+      let mergeDupes = extraMeta.duplicatesSkipped || 0;
+
+      for (const email of incomingEmails) {
+        const clean = email.trim().toLowerCase();
+        if (!EMAIL_REGEX.test(clean)) continue;
+        if (mergedSet.has(clean)) {
+          mergeDupes++;
+        } else {
+          mergedSet.add(clean);
+          addedCount++;
+        }
+      }
+
+      const finalList = Array.from(mergedSet);
+      setBccInput(finalList.join(', '));
+      setCsvImportSummary({
+        sourceName,
+        addedCount,
+        duplicatesSkipped: mergeDupes,
+        invalidSkipped: extraMeta.invalidSkipped || 0
+      });
+
+      if (finalList.length > 500) {
+        addToast(
+          `Loaded ${finalList.length} BCC emails (max 500 per dispatch — please trim or split into two sends).`,
+          'info'
+        );
+      } else {
+        addToast(
+          `Added ${addedCount} email${addedCount === 1 ? '' : 's'} to BCC from ${sourceName}${
+            mergeDupes > 0 ? ` (${mergeDupes} duplicate${mergeDupes === 1 ? '' : 's'} skipped)` : ''
+          }.`,
+          'success'
+        );
+      }
+    },
+    [bccImportMode, parsedBcc.valid, addToast]
+  );
+
+  const handleImportCsvFile = async (file: File) => {
+    if (!file) return;
+    const isCsv =
+      /\.csv$/i.test(file.name) ||
+      file.type === 'text/csv' ||
+      file.type === 'application/vnd.ms-excel' ||
+      file.type === 'text/plain';
+    if (!isCsv) {
+      addToast('Please upload a valid .csv file exported from Events or spreadsheets.', 'error');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      addToast('CSV file is larger than 2 MB. Please split the file before importing.', 'error');
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const extracted = extractEmailsFromCsvText(text);
+      if (extracted.emails.length === 0) {
+        addToast(`No valid email addresses were found inside "${file.name}".`, 'error');
+        return;
+      }
+      applyImportedEmailsToBcc(extracted.emails, file.name, {
+        duplicatesSkipped: extracted.duplicatesRemoved,
+        invalidSkipped: extracted.invalidSkipped
+      });
+    } catch {
+      addToast(`Could not read "${file.name}". Please ensure it is a valid UTF-8 CSV file.`, 'error');
+    }
+  };
+
+  const handleImportEventRosterToBcc = async (eventId: string) => {
+    if (!eventId) return;
+    setSelectedEventImportId(eventId);
+    setLoadingEventRoster(true);
+    try {
+      const res = await authFetch(`/api/event-registrations?eventId=${encodeURIComponent(eventId)}`);
+      const data = await parseJsonResponse<any>(res);
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not load event registrations.');
+      }
+      const regs = Array.isArray(data.registrations) ? data.registrations : [];
+      const activeEmails = regs
+        .filter((r: any) => r.status !== 'Cancelled' && typeof r.attendeeEmail === 'string')
+        .map((r: any) => r.attendeeEmail.trim().toLowerCase())
+        .filter((e: string) => EMAIL_REGEX.test(e));
+
+      const matchedEvt = events.find(ev => ev.id === eventId);
+      const sourceLabel = matchedEvt ? `Event: ${matchedEvt.title}` : 'Event Roster';
+
+      if (activeEmails.length === 0) {
+        addToast('No active delegate email addresses found for this event.', 'info');
+        return;
+      }
+
+      applyImportedEmailsToBcc(activeEmails, sourceLabel);
+    } catch (err: any) {
+      addToast(err?.message || 'Unable to load event delegate emails.', 'error');
+    } finally {
+      setLoadingEventRoster(false);
+    }
+  };
 
   const filteredHistory = useMemo(() => {
     return historyLogs.filter(log => {
@@ -1205,8 +1456,15 @@ export const AdminEmailComposer: React.FC = () => {
       return;
     }
 
-    if (totalValidRecipients > 50) {
-      const errMsg = `Total recipients (${totalValidRecipients}) exceed the 50-recipient limit per send.`;
+    if (parsedTo.valid.length + parsedCc.valid.length > 45) {
+      const errMsg = 'Combined To and CC recipients cannot exceed 45. Put bulk recipient lists in BCC for automatic batching.';
+      setStatusBanner({ type: 'error', title: 'To/CC Limit Exceeded', detail: errMsg });
+      addToast(errMsg, 'error');
+      return;
+    }
+
+    if (totalValidRecipients > 500) {
+      const errMsg = `Total recipients (${totalValidRecipients}) exceed the 500-recipient limit per dispatch.`;
       setStatusBanner({ type: 'error', title: 'Recipient Limit Exceeded', detail: errMsg });
       addToast(errMsg, 'error');
       return;
@@ -1263,7 +1521,9 @@ export const AdminEmailComposer: React.FC = () => {
 
       const payload = await parseJsonResponse<any>(res);
 
-      if (payload.log) {
+      if (Array.isArray(payload.logs) && payload.logs.length > 0) {
+        setHistoryLogs(prev => [...payload.logs, ...prev]);
+      } else if (payload.log) {
         setHistoryLogs(prev => [payload.log, ...prev]);
       } else {
         loadHistory();
@@ -1274,26 +1534,33 @@ export const AdminEmailComposer: React.FC = () => {
       }
 
       const msgId = payload.data?.id;
-      const recipientCount =
-        (payload.data?.recipients?.length || 0) +
-        (payload.data?.cc?.length || 0) +
-        (payload.data?.bcc?.length || 0) || totalValidRecipients;
+      const batchesSent = Number(payload.batchesSent || 1);
+      const recipientCount = Number(payload.totalRecipientsSent || 0) || totalValidRecipients;
 
       setStatusBanner({
         type: 'success',
         title: `Email Sent Successfully to ${recipientCount} Recipient${recipientCount > 1 ? 's' : ''}`,
         detail: `Dispatched from ${activeFromName} <${activeFromEmail}>${
           parsedBcc.valid.length > 0 ? ` • ${parsedBcc.valid.length} BCC` : ''
-        }${parsedCc.valid.length > 0 ? ` • ${parsedCc.valid.length} CC` : ''}.`,
+        }${parsedCc.valid.length > 0 ? ` • ${parsedCc.valid.length} CC` : ''}${
+          batchesSent > 1 ? ` • Auto-delivered across ${batchesSent} privacy BCC batches` : ''
+        }.`,
         messageId: msgId
       });
 
-      addToast(`Email delivered! ID: ${msgId}`, 'success');
+      addToast(
+        batchesSent > 1
+          ? `Delivered to ${recipientCount} recipients in ${batchesSent} BCC batches!`
+          : `Email delivered! ID: ${msgId}`,
+        'success'
+      );
 
       // Reset composer fields
       setToInput('');
       setCcInput('');
       setBccInput('');
+      setCsvImportSummary(null);
+      setSelectedEventImportId('');
       setSubject('');
       setEditorHtmlProgrammatically('', '');
       setEmailImages([]);
@@ -1641,12 +1908,15 @@ export const AdminEmailComposer: React.FC = () => {
                         )}
                         <span
                           className={`px-2 py-0.5 rounded-full font-semibold ${
-                            totalValidRecipients > 50
+                            totalValidRecipients > 500
                               ? 'bg-rose-100 text-rose-700'
+                              : estimatedBatchCount > 1
+                              ? 'bg-indigo-100 text-indigo-800'
                               : 'bg-slate-100 text-slate-600'
                           }`}
                         >
-                          Total: {totalValidRecipients}/50
+                          Total: {totalValidRecipients}/500
+                          {estimatedBatchCount > 1 ? ` (${estimatedBatchCount} BCC batches)` : ''}
                         </span>
                       </div>
                     </div>
@@ -1672,51 +1942,70 @@ export const AdminEmailComposer: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {/* CC */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label htmlFor="email-cc" className="font-semibold text-slate-700">
-                          CC (Carbon Copy)
-                        </label>
-                        {parsedCc.unique.length > 0 && (
-                          <span
-                            className={`text-[11px] font-semibold ${
-                              parsedCc.invalid.length > 0 ? 'text-rose-600' : 'text-emerald-700'
-                            }`}
-                          >
-                            {parsedCc.valid.length} valid
-                            {parsedCc.invalid.length > 0 ? ` • ${parsedCc.invalid.length} invalid` : ''}
-                          </span>
-                        )}
-                      </div>
-                      <input
-                        id="email-cc"
-                        type="text"
-                        disabled={isSending}
-                        value={ccInput}
-                        onChange={(e) => setCcInput(e.target.value)}
-                        placeholder="cc1@example.com, cc2@example.com"
-                        className={`w-full px-3.5 py-2 rounded-xl border text-slate-900 focus:outline-none focus:ring-2 ${
-                          parsedCc.invalid.length > 0
-                            ? 'border-rose-300 focus:ring-rose-200 bg-rose-50/30'
-                            : 'border-slate-300 focus:ring-indigo-300'
-                        }`}
-                      />
-                      {parsedCc.invalid.length > 0 && (
-                        <p className="text-[11px] text-rose-600 mt-1 font-medium">
-                          Invalid CC: {parsedCc.invalid.join(', ')}
-                        </p>
+                  {/* CC */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label htmlFor="email-cc" className="font-semibold text-slate-700">
+                        CC (Carbon Copy — Optional)
+                      </label>
+                      {parsedCc.unique.length > 0 && (
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            parsedCc.invalid.length > 0 ? 'text-rose-600' : 'text-emerald-700'
+                          }`}
+                        >
+                          {parsedCc.valid.length} valid
+                          {parsedCc.invalid.length > 0 ? ` • ${parsedCc.invalid.length} invalid` : ''}
+                        </span>
                       )}
                     </div>
+                    <input
+                      id="email-cc"
+                      type="text"
+                      disabled={isSending}
+                      value={ccInput}
+                      onChange={(e) => setCcInput(e.target.value)}
+                      placeholder="cc1@example.com, cc2@example.com"
+                      className={`w-full px-3.5 py-2 rounded-xl border text-slate-900 focus:outline-none focus:ring-2 ${
+                        parsedCc.invalid.length > 0
+                          ? 'border-rose-300 focus:ring-rose-200 bg-rose-50/30'
+                          : 'border-slate-300 focus:ring-indigo-300'
+                      }`}
+                    />
+                    {parsedCc.invalid.length > 0 && (
+                      <p className="text-[11px] text-rose-600 mt-1 font-medium">
+                        Invalid CC: {parsedCc.invalid.join(', ')}
+                      </p>
+                    )}
+                  </div>
 
-                    {/* BCC */}
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label htmlFor="email-bcc" className="font-semibold text-slate-700 flex items-center gap-1">
-                          <Lock className="w-3 h-3 text-indigo-900" />
-                          <span>BCC (Hidden Recipients)</span>
-                        </label>
+                  {/* BCC + CSV / Event Roster Bulk Importer */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      if (!isSending) setIsDraggingCsv(true);
+                    }}
+                    onDragLeave={() => setIsDraggingCsv(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDraggingCsv(false);
+                      if (isSending) return;
+                      const droppedFile = e.dataTransfer.files?.[0];
+                      if (droppedFile) handleImportCsvFile(droppedFile);
+                    }}
+                    className={`p-3.5 rounded-2xl border transition-colors space-y-2.5 ${
+                      isDraggingCsv
+                        ? 'border-indigo-500 bg-indigo-50/70'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label htmlFor="email-bcc" className="font-semibold text-slate-800 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 text-indigo-900" />
+                        <span>BCC (Hidden Recipients — CSV &amp; Bulk Ready)</span>
+                      </label>
+
+                      <div className="flex flex-wrap items-center gap-2">
                         {parsedBcc.unique.length > 0 && (
                           <span
                             className={`text-[11px] font-semibold ${
@@ -1727,26 +2016,137 @@ export const AdminEmailComposer: React.FC = () => {
                             {parsedBcc.invalid.length > 0 ? ` • ${parsedBcc.invalid.length} invalid` : ''}
                           </span>
                         )}
+
+                        {bccInput.trim() && (
+                          <button
+                            type="button"
+                            disabled={isSending}
+                            onClick={() => {
+                              setBccInput('');
+                              setCsvImportSummary(null);
+                              setSelectedEventImportId('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" /> Clear BCC
+                          </button>
+                        )}
                       </div>
-                      <input
-                        id="email-bcc"
-                        type="text"
-                        disabled={isSending}
-                        value={bccInput}
-                        onChange={(e) => setBccInput(e.target.value)}
-                        placeholder="bcc1@example.com, bcc2@example.com"
-                        className={`w-full px-3.5 py-2 rounded-xl border text-slate-900 focus:outline-none focus:ring-2 ${
-                          parsedBcc.invalid.length > 0
-                            ? 'border-rose-300 focus:ring-rose-200 bg-rose-50/30'
-                            : 'border-slate-300 focus:ring-indigo-300'
-                        }`}
-                      />
-                      {parsedBcc.invalid.length > 0 && (
-                        <p className="text-[11px] text-rose-600 mt-1 font-medium">
-                          Invalid BCC: {parsedBcc.invalid.join(', ')}
-                        </p>
-                      )}
                     </div>
+
+                    {/* CSV Upload & Event Roster Import Toolbar */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={csvBccFileInputRef}
+                        type="file"
+                        accept=".csv,text/csv"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleImportCsvFile(file);
+                          e.target.value = '';
+                        }}
+                      />
+
+                      <button
+                        type="button"
+                        disabled={isSending}
+                        onClick={() => csvBccFileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-950 text-white text-[11px] font-semibold hover:bg-indigo-900 transition-colors cursor-pointer shadow-xs disabled:opacity-50"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Import CSV to BCC</span>
+                      </button>
+
+                      {events.length > 0 && (
+                        <div className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded-xl px-2.5 py-1">
+                          <Calendar className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                          <select
+                            aria-label="Import attendees from an event into BCC"
+                            disabled={isSending || loadingEventRoster}
+                            value={selectedEventImportId}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (val) handleImportEventRosterToBcc(val);
+                            }}
+                            className="bg-transparent text-[11px] font-medium text-slate-700 focus:outline-none cursor-pointer max-w-[190px]"
+                          >
+                            <option value="">
+                              {loadingEventRoster ? 'Loading delegates...' : 'Or load Event Delegates...'}
+                            </option>
+                            {events.map(evt => (
+                              <option key={evt.id} value={evt.id}>
+                                {evt.title} ({evt.registeredCount || 0})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="inline-flex items-center bg-white border border-slate-200 rounded-lg p-0.5 ml-auto text-[10px] font-semibold">
+                        <button
+                          type="button"
+                          onClick={() => setBccImportMode('append')}
+                          className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                            bccImportMode === 'append' ? 'bg-indigo-950 text-white' : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                          title="Add imported emails to existing BCC list"
+                        >
+                          Merge
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBccImportMode('replace')}
+                          className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                            bccImportMode === 'replace' ? 'bg-indigo-950 text-white' : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                          title="Replace existing BCC list on import"
+                        >
+                          Replace
+                        </button>
+                      </div>
+                    </div>
+
+                    {csvImportSummary && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-900">
+                        <span className="flex items-center gap-1.5 font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          <span>
+                            Loaded <strong>{csvImportSummary.addedCount}</strong> email{csvImportSummary.addedCount === 1 ? '' : 's'} from{' '}
+                            <span className="underline">{csvImportSummary.sourceName}</span>
+                            {csvImportSummary.duplicatesSkipped > 0 ? ` • ${csvImportSummary.duplicatesSkipped} duplicate(s) skipped` : ''}
+                            {csvImportSummary.invalidSkipped > 0 ? ` • ${csvImportSummary.invalidSkipped} invalid skipped` : ''}
+                          </span>
+                        </span>
+                        {estimatedBatchCount > 1 && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-950 text-white">
+                            Auto-sends in {estimatedBatchCount} private batches
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    <textarea
+                      id="email-bcc"
+                      rows={parsedBcc.valid.length > 3 ? 3 : 2}
+                      disabled={isSending}
+                      value={bccInput}
+                      onChange={(e) => setBccInput(e.target.value)}
+                      placeholder="Paste emails or drag & drop / import any exported .csv file here (all recipients stay hidden from each other)"
+                      className={`w-full px-3.5 py-2 rounded-xl border bg-white text-slate-900 focus:outline-none focus:ring-2 resize-y ${
+                        parsedBcc.invalid.length > 0
+                          ? 'border-rose-300 focus:ring-rose-200 bg-rose-50/30'
+                          : 'border-slate-300 focus:ring-indigo-300'
+                      }`}
+                    />
+                    {parsedBcc.invalid.length > 0 && (
+                      <p className="text-[11px] text-rose-600 font-medium">
+                        Invalid BCC: {parsedBcc.invalid.join(', ')}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-slate-500">
+                      Privacy protected: recipients in BCC cannot see each other&apos;s email addresses. Lists over 45 recipients automatically send in private batches.
+                    </p>
                   </div>
                 </div>
 
