@@ -33,7 +33,14 @@ import {
   AppointmentLetter,
   AppointmentLetterStatus,
   EffectiveAppointmentStatus,
-  AppointmentType
+  AppointmentType,
+  EventFormField,
+  EventFormFieldType,
+  EventRegistrationFormConfig,
+  EventRegistration,
+  EventRegistrationStatus,
+  DonationRecord,
+  DonationStatus
 } from '../src/types.ts';
 import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoClearCollections, isMongoConnected } from './mongo.ts';
 
@@ -178,6 +185,8 @@ export interface DatabaseSchema {
   meetingCaptures?: MeetingCapture[];
   signatories?: SignatoryProfile[];
   appointmentLetters?: AppointmentLetter[];
+  eventRegistrations?: EventRegistration[];
+  donations?: DonationRecord[];
   minValidTokenIssuedAt?: number;
 }
 
@@ -763,7 +772,9 @@ function getSeedData(): DatabaseSchema {
     meetingCaptures: [],
     supportConversations: [],
     signatories: [],
-    appointmentLetters: []
+    appointmentLetters: [],
+    eventRegistrations: [],
+    donations: []
   };
 }
 
@@ -806,6 +817,81 @@ class Database {
     }
     if (!Array.isArray(this.data.faqs)) {
       this.data.faqs = getDefaultSeedFaqs();
+    }
+    if (!Array.isArray(this.data.eventRegistrations)) {
+      this.data.eventRegistrations = [];
+    }
+    if (!Array.isArray(this.data.donations)) {
+      this.data.donations = [];
+    }
+    this.backfillLegacyDonationsFromContacts();
+  }
+
+  private backfillLegacyDonationsFromContacts() {
+    if (!Array.isArray(this.data.contacts) || !Array.isArray(this.data.donations)) return;
+    const causeMap: Record<string, string> = {
+      'women-empowerment': 'Women Leadership & Micro-Enterprise',
+      'youth-scholarships': 'Youth Leadership & Scholarships',
+      'flood-relief': 'Emergency Relief & Community Aid',
+      'civic-advocacy': 'Civic Education & Grassroots Camps'
+    };
+
+    let changed = false;
+    for (const c of this.data.contacts) {
+      const subj = String(c.subject || '');
+      const msg = String(c.message || '');
+      const isDonationContact =
+        subj.startsWith('Donation Confirmation') || msg.includes('Donation Confirmation Record');
+      if (!isDonationContact) continue;
+
+      const legacyId = `don_legacy_${c.id}`;
+      const alreadyExists = this.data.donations.some(
+        d => d.id === legacyId || d.legacyContactId === c.id
+      );
+      if (alreadyExists) continue;
+
+      const causeMatch = msg.match(/Cause Pillar:\s*(.+)/i);
+      const amountMatch = msg.match(/Amount:\s*PKR\s*([\d,]+(?:\.\d+)?)/i) || subj.match(/PKR\s*([\d,]+(?:\.\d+)?)/i);
+      const channelMatch = msg.match(/Payment Channel:\s*(.+)/i);
+      const tidMatch = msg.match(/Transaction ID\s*\/\s*TID:\s*(.+)/i);
+      const noteMatch = msg.match(/Donor Note:\s*([\s\S]+)/i);
+
+      const rawCauseId = (causeMatch?.[1] || 'women-empowerment').trim();
+      const causeTitle = causeMap[rawCauseId] || rawCauseId;
+      const parsedAmount = Number(String(amountMatch?.[1] || '0').replace(/,/g, '')) || 0;
+      const rawTid = (tidMatch?.[1] || '').trim();
+      const cleanTid = rawTid && rawTid.toLowerCase() !== 'not provided' ? rawTid : undefined;
+      const createdIso = c.createdAt || new Date().toISOString();
+      const year = new Date(createdIso).getFullYear() || new Date().getFullYear();
+      const shortSuffix = String(c.id).replace(/[^a-zA-Z0-9]/g, '').slice(-4).toUpperCase().padStart(4, '0');
+
+      const record: DonationRecord = {
+        id: legacyId,
+        referenceCode: `NXG-DON-${year}-${shortSuffix}`,
+        donorName: c.name || 'Donor',
+        donorEmail: c.email || '',
+        donorPhone: c.phone || undefined,
+        causeId: rawCauseId,
+        causeTitle,
+        amountPkr: parsedAmount,
+        paymentMethod: (channelMatch?.[1] || 'Direct Transfer').trim(),
+        transactionId: cleanTid,
+        donorNote: noteMatch?.[1]?.trim() || undefined,
+        status: 'Pending Verification',
+        source: 'Legacy Sync',
+        legacyContactId: c.id,
+        createdAt: createdIso,
+        updatedAt: createdIso
+      };
+
+      this.data.donations.push(record);
+      changed = true;
+    }
+
+    if (changed) {
+      this.data.donations.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
     }
   }
 
@@ -3466,7 +3552,90 @@ class Database {
     if (out.waitlistEnabled !== undefined) {
       out.waitlistEnabled = Boolean(out.waitlistEnabled);
     }
+    if (out.registrationForm !== undefined) {
+      out.registrationForm = this.sanitizeRegistrationFormConfig(out.registrationForm);
+    }
     return out;
+  }
+
+  public sanitizeRegistrationFormConfig(raw: any): EventRegistrationFormConfig | undefined {
+    if (!raw || typeof raw !== 'object') return undefined;
+    const allowedTypes = new Set<EventFormFieldType>([
+      'text',
+      'email',
+      'phone',
+      'number',
+      'textarea',
+      'select',
+      'radio',
+      'checkbox',
+      'multi_checkbox',
+      'date',
+      'url'
+    ]);
+    const allowedSysKeys = new Set(['fullName', 'email', 'phone', 'organization', 'city']);
+
+    const rawFields = Array.isArray(raw.fields) ? raw.fields.slice(0, 30) : [];
+    const fields: EventFormField[] = [];
+    const seenIds = new Set<string>();
+
+    for (let i = 0; i < rawFields.length; i++) {
+      const f = rawFields[i];
+      if (!f || typeof f !== 'object') continue;
+      const label = typeof f.label === 'string' ? f.label.trim().slice(0, 140) : '';
+      if (!label) continue;
+
+      const rawType = typeof f.type === 'string' ? f.type.trim() : 'text';
+      const type: EventFormFieldType = allowedTypes.has(rawType as EventFormFieldType)
+        ? (rawType as EventFormFieldType)
+        : 'text';
+
+      let id = typeof f.id === 'string'
+        ? f.id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 60)
+        : '';
+      if (!id || seenIds.has(id)) {
+        id = `fld_${i + 1}_${Math.random().toString(36).slice(2, 6)}`;
+      }
+      seenIds.add(id);
+
+      const options = Array.isArray(f.options)
+        ? f.options
+            .map((o: unknown) => (typeof o === 'string' ? o.trim().slice(0, 140) : ''))
+            .filter(Boolean)
+            .slice(0, 40)
+        : undefined;
+
+      const sysKey =
+        typeof f.systemKey === 'string' && allowedSysKeys.has(f.systemKey)
+          ? (f.systemKey as EventFormField['systemKey'])
+          : undefined;
+
+      fields.push({
+        id,
+        label,
+        type,
+        required: Boolean(f.required),
+        placeholder: typeof f.placeholder === 'string' ? f.placeholder.trim().slice(0, 180) : undefined,
+        helpText: typeof f.helpText === 'string' ? f.helpText.trim().slice(0, 260) : undefined,
+        options: options && options.length > 0 ? options : undefined,
+        width: f.width === 'half' ? 'half' : 'full',
+        systemKey: sysKey
+      });
+    }
+
+    return {
+      enabled: raw.enabled !== false,
+      formTitle: typeof raw.formTitle === 'string' ? raw.formTitle.trim().slice(0, 140) : undefined,
+      formSubtitle: typeof raw.formSubtitle === 'string' ? raw.formSubtitle.trim().slice(0, 400) : undefined,
+      submitButtonLabel:
+        typeof raw.submitButtonLabel === 'string' ? raw.submitButtonLabel.trim().slice(0, 80) : undefined,
+      confirmationMessage:
+        typeof raw.confirmationMessage === 'string' ? raw.confirmationMessage.trim().slice(0, 500) : undefined,
+      requireTermsAgreement: Boolean(raw.requireTermsAgreement),
+      termsText: typeof raw.termsText === 'string' ? raw.termsText.trim().slice(0, 320) : undefined,
+      fields,
+      updatedAt: new Date().toISOString()
+    };
   }
 
   createEvent(eventData: Omit<EventItem, 'id'>) {
@@ -3547,6 +3716,360 @@ class Database {
     this.data.events = this.data.events.filter(e => e.id !== id);
     this.save();
     mongoDelete('events', id).catch(() => {});
+  }
+
+  // --- Event Registrations (Dynamic Delegate Forms) ---
+  getEventRegistrations(eventId?: string): EventRegistration[] {
+    this.ensureMeetingArrays();
+    let list = [...(this.data.eventRegistrations || [])];
+    if (eventId && eventId.trim() && eventId !== 'all') {
+      list = list.filter(r => r.eventId === eventId);
+    }
+    return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  getEventRegistrationById(id: string): EventRegistration | null {
+    this.ensureMeetingArrays();
+    return (this.data.eventRegistrations || []).find(r => r.id === id) || null;
+  }
+
+  registerEventWithForm(
+    eventId: string,
+    payload: {
+      fullName: string;
+      email: string;
+      phone?: string;
+      organization?: string;
+      city?: string;
+      answers: Record<string, string | string[] | boolean>;
+      fieldLabels: Record<string, string>;
+    }
+  ): {
+    status: 'ok' | 'waitlisted' | 'full' | 'not_found' | 'duplicate';
+    event?: EventItem;
+    registration?: EventRegistration;
+  } {
+    this.ensureMeetingArrays();
+    const cleanId = (eventId || '').trim().toLowerCase();
+    const idx = this.data.events.findIndex(
+      e => e.id.toLowerCase() === cleanId || (e.slug && e.slug.toLowerCase() === cleanId)
+    );
+    if (idx === -1) return { status: 'not_found' };
+
+    const evt = this.data.events[idx];
+    const cleanEmail = payload.email.trim().toLowerCase();
+
+    const duplicate = (this.data.eventRegistrations || []).find(
+      r =>
+        r.eventId === evt.id &&
+        r.status !== 'Cancelled' &&
+        r.email.trim().toLowerCase() === cleanEmail
+    );
+    if (duplicate) {
+      return { status: 'duplicate', event: evt, registration: duplicate };
+    }
+
+    const cap = Number(evt.capacity || 0);
+    const currentReg = Number(evt.registeredCount || 0);
+    let isWaitlisted = false;
+
+    if (cap > 0 && currentReg >= cap) {
+      if (!evt.waitlistEnabled) {
+        return { status: 'full', event: evt };
+      }
+      isWaitlisted = true;
+    }
+
+    const now = new Date().toISOString();
+    const year = new Date().getFullYear();
+    const codeToken = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const registrationCode = `NXG-EVT-${year}-${codeToken}`;
+
+    const registration: EventRegistration = {
+      id: `ereg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      registrationCode,
+      eventId: evt.id,
+      eventTitle: evt.title,
+      eventDate: evt.date,
+      eventLocation: evt.location,
+      fullName: payload.fullName.trim(),
+      email: cleanEmail,
+      phone: payload.phone?.trim() || undefined,
+      organization: payload.organization?.trim() || undefined,
+      city: payload.city?.trim() || undefined,
+      answers: payload.answers || {},
+      fieldLabels: payload.fieldLabels || {},
+      status: isWaitlisted ? 'Waitlisted' : 'Confirmed',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const updatedEvent: EventItem = {
+      ...evt,
+      registeredCount: currentReg + 1,
+      updatedAt: now
+    };
+
+    this.data.events[idx] = updatedEvent;
+    this.data.eventRegistrations!.unshift(registration);
+    this.save();
+    mongoUpsert('events', updatedEvent.id, updatedEvent).catch(() => {});
+    mongoUpsert('eventRegistrations', registration.id, registration).catch(() => {});
+
+    return {
+      status: isWaitlisted ? 'waitlisted' : 'ok',
+      event: updatedEvent,
+      registration
+    };
+  }
+
+  updateEventRegistration(
+    id: string,
+    updates: { status?: EventRegistrationStatus; notes?: string }
+  ): EventRegistration | null {
+    this.ensureMeetingArrays();
+    const list = this.data.eventRegistrations || [];
+    const idx = list.findIndex(r => r.id === id);
+    if (idx === -1) return null;
+
+    const existing = list[idx];
+    const now = new Date().toISOString();
+    const nextStatus = updates.status || existing.status;
+
+    if (nextStatus !== existing.status) {
+      const evtIdx = this.data.events.findIndex(e => e.id === existing.eventId);
+      if (evtIdx !== -1) {
+        const evt = this.data.events[evtIdx];
+        const cur = Number(evt.registeredCount || 0);
+        let nextCount = cur;
+        if (existing.status !== 'Cancelled' && nextStatus === 'Cancelled') {
+          nextCount = Math.max(0, cur - 1);
+        } else if (existing.status === 'Cancelled' && nextStatus !== 'Cancelled') {
+          nextCount = cur + 1;
+        }
+        if (nextCount !== cur) {
+          this.data.events[evtIdx] = { ...evt, registeredCount: nextCount, updatedAt: now };
+          mongoUpsert('events', evt.id, this.data.events[evtIdx]).catch(() => {});
+        }
+      }
+    }
+
+    const updated: EventRegistration = {
+      ...existing,
+      status: nextStatus,
+      checkedInAt:
+        nextStatus === 'Checked In' && !existing.checkedInAt ? now : existing.checkedInAt,
+      notes: updates.notes !== undefined ? updates.notes.trim() : existing.notes,
+      updatedAt: now
+    };
+
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('eventRegistrations', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  deleteEventRegistration(id: string): boolean {
+    this.ensureMeetingArrays();
+    const list = this.data.eventRegistrations || [];
+    const target = list.find(r => r.id === id);
+    if (!target) return false;
+
+    if (target.status !== 'Cancelled') {
+      const evtIdx = this.data.events.findIndex(e => e.id === target.eventId);
+      if (evtIdx !== -1) {
+        const evt = this.data.events[evtIdx];
+        const nextCount = Math.max(0, Number(evt.registeredCount || 0) - 1);
+        this.data.events[evtIdx] = {
+          ...evt,
+          registeredCount: nextCount,
+          updatedAt: new Date().toISOString()
+        };
+        mongoUpsert('events', evt.id, this.data.events[evtIdx]).catch(() => {});
+      }
+    }
+
+    this.data.eventRegistrations = list.filter(r => r.id !== id);
+    this.save();
+    mongoDelete('eventRegistrations', id).catch(() => {});
+    return true;
+  }
+
+  applyEventFormToUpcoming(
+    formConfig: EventRegistrationFormConfig,
+    targetEventIds?: string[]
+  ): number {
+    const cleanConfig = this.sanitizeRegistrationFormConfig(formConfig);
+    if (!cleanConfig) return 0;
+
+    const now = new Date().toISOString();
+    let count = 0;
+    const idSet = Array.isArray(targetEventIds) && targetEventIds.length > 0 ? new Set(targetEventIds) : null;
+
+    this.data.events = this.data.events.map(evt => {
+      const shouldUpdate = idSet ? idSet.has(evt.id) : evt.status === 'Upcoming';
+      if (!shouldUpdate) return evt;
+      count++;
+      const updated = {
+        ...evt,
+        registrationForm: cleanConfig,
+        updatedAt: now
+      };
+      mongoUpsert('events', updated.id, updated).catch(() => {});
+      return updated;
+    });
+
+    if (count > 0) {
+      this.save();
+    }
+    return count;
+  }
+
+  // --- Donations Registry ---
+  getDonations(): DonationRecord[] {
+    this.ensureMeetingArrays();
+    return [...(this.data.donations || [])].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  getDonationById(id: string): DonationRecord | null {
+    this.ensureMeetingArrays();
+    return (this.data.donations || []).find(d => d.id === id) || null;
+  }
+
+  createDonation(data: {
+    donorName: string;
+    donorEmail: string;
+    donorPhone?: string;
+    causeId: string;
+    causeTitle: string;
+    amountPkr: number;
+    paymentMethod: string;
+    transactionId?: string;
+    donorNote?: string;
+    source?: DonationRecord['source'];
+    status?: DonationStatus;
+    verifiedBy?: string;
+    adminNotes?: string;
+  }): DonationRecord {
+    this.ensureMeetingArrays();
+    const now = new Date().toISOString();
+    const year = new Date().getFullYear();
+    const codeToken = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const status: DonationStatus = data.status || 'Pending Verification';
+    const isAlreadyVerified = status === 'Verified' || status === 'Receipt Sent';
+
+    const record: DonationRecord = {
+      id: `don_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      referenceCode: `NXG-DON-${year}-${codeToken}`,
+      donorName: data.donorName.trim(),
+      donorEmail: data.donorEmail.trim().toLowerCase(),
+      donorPhone: data.donorPhone?.trim() || undefined,
+      causeId: data.causeId.trim(),
+      causeTitle: data.causeTitle.trim(),
+      amountPkr: Math.max(1, Math.round(Number(data.amountPkr) || 0)),
+      paymentMethod: data.paymentMethod.trim(),
+      transactionId: data.transactionId?.trim() || undefined,
+      donorNote: data.donorNote?.trim() || undefined,
+      status,
+      adminNotes: data.adminNotes?.trim() || undefined,
+      verifiedBy: isAlreadyVerified ? data.verifiedBy || 'Council Secretariat' : undefined,
+      verifiedAt: isAlreadyVerified ? now : undefined,
+      receiptSentAt: status === 'Receipt Sent' ? now : undefined,
+      receiptCount: status === 'Receipt Sent' ? 1 : 0,
+      source: data.source || 'Donate Page',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.data.donations!.unshift(record);
+    this.save();
+    mongoUpsert('donations', record.id, record).catch(() => {});
+    return record;
+  }
+
+  updateDonation(
+    id: string,
+    updates: {
+      status?: DonationStatus;
+      adminNotes?: string;
+      amountPkr?: number;
+      transactionId?: string;
+      causeId?: string;
+      causeTitle?: string;
+      paymentMethod?: string;
+      verifiedBy?: string;
+    }
+  ): DonationRecord | null {
+    this.ensureMeetingArrays();
+    const list = this.data.donations || [];
+    const idx = list.findIndex(d => d.id === id);
+    if (idx === -1) return null;
+
+    const existing = list[idx];
+    const now = new Date().toISOString();
+    const nextStatus = updates.status || existing.status;
+    const becomesVerified =
+      (nextStatus === 'Verified' || nextStatus === 'Receipt Sent') && !existing.verifiedAt;
+
+    const updated: DonationRecord = {
+      ...existing,
+      status: nextStatus,
+      adminNotes: updates.adminNotes !== undefined ? updates.adminNotes.trim() : existing.adminNotes,
+      amountPkr:
+        updates.amountPkr !== undefined && Number.isFinite(Number(updates.amountPkr)) && Number(updates.amountPkr) > 0
+          ? Math.round(Number(updates.amountPkr))
+          : existing.amountPkr,
+      transactionId:
+        updates.transactionId !== undefined ? updates.transactionId.trim() || undefined : existing.transactionId,
+      causeId: updates.causeId ? updates.causeId.trim() : existing.causeId,
+      causeTitle: updates.causeTitle ? updates.causeTitle.trim() : existing.causeTitle,
+      paymentMethod: updates.paymentMethod ? updates.paymentMethod.trim() : existing.paymentMethod,
+      verifiedBy: becomesVerified ? updates.verifiedBy || 'Council Secretariat' : existing.verifiedBy,
+      verifiedAt: becomesVerified ? now : existing.verifiedAt,
+      updatedAt: now
+    };
+
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('donations', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  markDonationReceiptSent(id: string, actorName: string): DonationRecord | null {
+    this.ensureMeetingArrays();
+    const list = this.data.donations || [];
+    const idx = list.findIndex(d => d.id === id);
+    if (idx === -1) return null;
+
+    const existing = list[idx];
+    const now = new Date().toISOString();
+    const updated: DonationRecord = {
+      ...existing,
+      status: existing.status === 'Flagged' ? 'Flagged' : 'Receipt Sent',
+      verifiedAt: existing.verifiedAt || now,
+      verifiedBy: existing.verifiedBy || actorName,
+      receiptSentAt: now,
+      receiptCount: (existing.receiptCount || 0) + 1,
+      updatedAt: now
+    };
+
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('donations', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  deleteDonation(id: string): boolean {
+    this.ensureMeetingArrays();
+    const list = this.data.donations || [];
+    const exists = list.some(d => d.id === id);
+    if (!exists) return false;
+    this.data.donations = list.filter(d => d.id !== id);
+    this.save();
+    mongoDelete('donations', id).catch(() => {});
+    return true;
   }
 
   // --- News ---
@@ -4799,6 +5322,12 @@ class Database {
       unreadInquiries: this.data.contacts.filter(
         c => this.normalizeTicketStatus(c) === 'Open' || c.status === 'Unread'
       ).length,
+      totalDonations: (this.data.donations || []).length,
+      pendingDonations: (this.data.donations || []).filter(d => d.status === 'Pending Verification').length,
+      totalVerifiedDonationsAmount: (this.data.donations || [])
+        .filter(d => d.status === 'Verified' || d.status === 'Receipt Sent')
+        .reduce((acc, d) => acc + (Number(d.amountPkr) || 0), 0),
+      totalEventRegistrations: (this.data.eventRegistrations || []).filter(r => r.status !== 'Cancelled').length,
       recentActivity: this.data.activityLogs.slice(0, 8),
       monthlyApplications,
       interestDistribution

@@ -168,6 +168,14 @@ export async function initMongo(targetUri?: string): Promise<boolean> {
       await dbInstance.collection('appointmentLetters').createIndex({ verificationToken: 1 }, { unique: true });
       await dbInstance.collection('appointmentLetters').createIndex({ referenceCode: 1 });
       await dbInstance.collection('appointmentLetters').createIndex({ issuedAt: -1 });
+      await dbInstance.collection('eventRegistrations').createIndex({ id: 1 }, { unique: true });
+      await dbInstance.collection('eventRegistrations').createIndex({ eventId: 1 });
+      await dbInstance.collection('eventRegistrations').createIndex({ registrationCode: 1 });
+      await dbInstance.collection('eventRegistrations').createIndex({ createdAt: -1 });
+      await dbInstance.collection('donations').createIndex({ id: 1 }, { unique: true });
+      await dbInstance.collection('donations').createIndex({ referenceCode: 1 });
+      await dbInstance.collection('donations').createIndex({ status: 1 });
+      await dbInstance.collection('donations').createIndex({ createdAt: -1 });
     } catch (idxErr) {
       console.warn('[MongoDB] Index creation notice:', idxErr);
     }
@@ -304,6 +312,8 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const meetingCaptures = await dbInstance.collection('meetingCaptures').find({}).sort({ createdAt: -1 }).toArray();
     const signatories = await dbInstance.collection('signatories').find({}).toArray();
     const appointmentLetters = await dbInstance.collection('appointmentLetters').find({}).sort({ issuedAt: -1 }).toArray();
+    const eventRegistrations = await dbInstance.collection('eventRegistrations').find({}).sort({ createdAt: -1 }).toArray();
+    const donations = await dbInstance.collection('donations').find({}).sort({ createdAt: -1 }).toArray();
 
     const settingsDoc = await dbInstance.collection('settings').findOne({ _id: 'global_settings' as any });
 
@@ -366,7 +376,9 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
       meetingCaptures: meetingCaptures.length > 0 ? (stripMongoId(meetingCaptures) as any) : (fallbackData.meetingCaptures || []),
       supportConversations: stripMongoId(supportConversations) as any,
       signatories: signatories.length > 0 ? (stripMongoId(signatories) as any) : (fallbackData.signatories || []),
-      appointmentLetters: stripMongoId(appointmentLetters) as any
+      appointmentLetters: stripMongoId(appointmentLetters) as any,
+      eventRegistrations: stripMongoId(eventRegistrations) as any,
+      donations: stripMongoId(donations) as any
     };
   } catch (err: any) {
     console.error('[MongoDB] Error loading collections from MongoDB, using fallback state:', err.message);
@@ -581,7 +593,9 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       meetingCaptures: schema.meetingCaptures || [],
       supportConversations: schema.supportConversations || [],
       signatories: schema.signatories || [],
-      appointmentLetters: schema.appointmentLetters || []
+      appointmentLetters: schema.appointmentLetters || [],
+      eventRegistrations: schema.eventRegistrations || [],
+      donations: schema.donations || []
     };
 
     for (const [colName, items] of Object.entries(collectionsMap)) {

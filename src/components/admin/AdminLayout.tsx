@@ -36,7 +36,8 @@ import {
   HelpCircle,
   CreditCard,
   ScrollText,
-  BadgeCheck
+  BadgeCheck,
+  HeartHandshake
 } from 'lucide-react';
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -50,6 +51,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     lastSyncTime,
     pendingApplicationsCount,
     pendingMembershipApplicationsCount,
+    pendingDonationsCount,
     unreadContactsCount,
     triggerRealtimeSync,
     addToast
@@ -107,6 +109,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { tab: 'applications', label: 'Applications', icon: FileCheck2, badge: pendingApplicationsCount },
     { tab: 'volunteers', label: 'Volunteers', icon: Users },
     { tab: 'memberships', label: 'Memberships', icon: BadgeCheck, badge: pendingMembershipApplicationsCount },
+    { tab: 'donations', label: 'Donations', icon: HeartHandshake, badge: pendingDonationsCount },
     { tab: 'id-cards', label: 'ID Card Records', icon: CreditCard },
     { tab: 'appointment-letters', label: 'Appointment Letters', icon: ScrollText },
     { tab: 'programs', label: 'Programs', icon: Award },

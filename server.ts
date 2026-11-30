@@ -10,7 +10,8 @@ import { generateSecret, generateURI, verifySync } from 'otplib';
 import QRCode from 'qrcode';
 import { createServer as createViteServer } from 'vite';
 import { db } from './server/db.ts';
-import { Role } from './src/types.ts';
+import { Role, EventRegistrationStatus, DonationStatus } from './src/types.ts';
+import { resolveEventRegistrationForm } from './src/lib/eventFormDefaults.ts';
 import {
   initMongo,
   getMongoStatus,
@@ -3419,17 +3420,137 @@ app.get('/api/events', (req, res) => {
 
 const eventRsvpLimiter = rateLimit(30, 15 * 60 * 1000, 'event_rsvp');
 
-app.post('/api/events/:id/rsvp', eventRsvpLimiter, (req, res) => {
-  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+function escapeCsvCell(raw: unknown): string {
+  const str = String(raw ?? '').replace(/\r?\n/g, ' ');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
 
-  if (name.length < 2 || !isValidEmailAddress(email)) {
+app.post('/api/events/:id/rsvp', eventRsvpLimiter, (req, res) => {
+  const targetEvent = db.getEventBySlug(req.params.id);
+  if (!targetEvent || targetEvent.status === 'Draft') {
+    return res.status(404).json({ error: 'Event not found.' });
+  }
+
+  const formConfig = resolveEventRegistrationForm(targetEvent);
+  const rawBody = req.body && typeof req.body === 'object' ? req.body : {};
+  const hasDynamicPayload = rawBody.answers && typeof rawBody.answers === 'object' && !Array.isArray(rawBody.answers);
+  const rawAnswers: Record<string, unknown> = hasDynamicPayload ? rawBody.answers : {};
+
+  const sanitizedAnswers: Record<string, string | string[] | boolean> = {};
+  const fieldLabels: Record<string, string> = {};
+
+  let fullName = typeof rawBody.name === 'string' ? rawBody.name.trim().slice(0, 120) : '';
+  let email = typeof rawBody.email === 'string' ? rawBody.email.trim().toLowerCase().slice(0, 160) : '';
+  let phone = typeof rawBody.phone === 'string' ? rawBody.phone.trim().slice(0, 60) : '';
+  let organization = typeof rawBody.organization === 'string' ? rawBody.organization.trim().slice(0, 160) : '';
+  let city = typeof rawBody.city === 'string' ? rawBody.city.trim().slice(0, 100) : '';
+
+  if (hasDynamicPayload) {
+    for (const field of formConfig.fields) {
+      fieldLabels[field.id] = field.label;
+      const rawVal = rawAnswers[field.id];
+
+      if (field.type === 'checkbox') {
+        const boolVal = rawVal === true || rawVal === 'true';
+        if (field.required && !boolVal) {
+          return res.status(400).json({ error: `Please check the required confirmation: "${field.label}".` });
+        }
+        sanitizedAnswers[field.id] = boolVal;
+        continue;
+      }
+
+      if (field.type === 'multi_checkbox') {
+        const arrVal = Array.isArray(rawVal)
+          ? rawVal
+              .filter((v): v is string => typeof v === 'string')
+              .map(v => v.trim().slice(0, 140))
+              .filter(Boolean)
+              .slice(0, 20)
+          : [];
+        if (field.required && arrVal.length === 0) {
+          return res.status(400).json({ error: `Please select at least one option for "${field.label}".` });
+        }
+        sanitizedAnswers[field.id] = arrVal;
+        continue;
+      }
+
+      const strVal = typeof rawVal === 'string' || typeof rawVal === 'number'
+        ? String(rawVal).trim().slice(0, 2000)
+        : '';
+
+      if (field.required && !strVal) {
+        return res.status(400).json({ error: `Please fill out the required field: "${field.label}".` });
+      }
+
+      if (strVal) {
+        if (field.type === 'email' && !isValidEmailAddress(strVal)) {
+          return res.status(400).json({ error: `Please provide a valid email address for "${field.label}".` });
+        }
+        if (field.type === 'number' && !Number.isFinite(Number(strVal))) {
+          return res.status(400).json({ error: `Please enter a valid number for "${field.label}".` });
+        }
+        if (field.type === 'url') {
+          try {
+            const parsedUrl = new URL(strVal);
+            if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+              return res.status(400).json({ error: `Please enter a valid http/https URL for "${field.label}".` });
+            }
+          } catch {
+            return res.status(400).json({ error: `Please enter a valid URL for "${field.label}".` });
+          }
+        }
+      }
+
+      sanitizedAnswers[field.id] = strVal;
+
+      const lowerLabel = field.label.toLowerCase();
+      if (field.systemKey === 'fullName' || (!fullName && lowerLabel.includes('name'))) {
+        if (strVal) fullName = strVal.slice(0, 120);
+      } else if (field.systemKey === 'email' || (!email && (field.type === 'email' || lowerLabel.includes('email')))) {
+        if (strVal) email = strVal.toLowerCase().slice(0, 160);
+      } else if (field.systemKey === 'phone' || (!phone && (field.type === 'phone' || lowerLabel.includes('phone') || lowerLabel.includes('whatsapp')))) {
+        if (strVal) phone = strVal.slice(0, 60);
+      } else if (field.systemKey === 'organization' || (!organization && (lowerLabel.includes('university') || lowerLabel.includes('organization') || lowerLabel.includes('institution')))) {
+        if (strVal) organization = strVal.slice(0, 160);
+      } else if (field.systemKey === 'city' || (!city && lowerLabel.includes('city'))) {
+        if (strVal) city = strVal.slice(0, 100);
+      }
+    }
+
+    if (formConfig.requireTermsAgreement && rawBody.termsAccepted !== true) {
+      return res.status(400).json({ error: 'Please accept the event participation terms to complete registration.' });
+    }
+  } else {
+    if (fullName) sanitizedAnswers['fld_full_name'] = fullName;
+    if (email) sanitizedAnswers['fld_email'] = email;
+    fieldLabels['fld_full_name'] = 'Full Name';
+    fieldLabels['fld_email'] = 'Email Address';
+  }
+
+  if (fullName.length < 2 || !isValidEmailAddress(email)) {
     return res.status(400).json({ error: 'Please provide your full name and a valid email address.' });
   }
 
-  const outcome = db.registerEventRsvp(req.params.id);
+  const outcome = db.registerEventWithForm(targetEvent.id, {
+    fullName,
+    email,
+    phone,
+    organization,
+    city,
+    answers: sanitizedAnswers,
+    fieldLabels
+  });
+
   if (outcome.status === 'not_found' || !outcome.event) {
     return res.status(404).json({ error: 'Event not found.' });
+  }
+  if (outcome.status === 'duplicate' && outcome.registration) {
+    return res.status(409).json({
+      error: `This email address is already registered for "${outcome.event.title}" (Pass Code: ${outcome.registration.registrationCode}).`,
+      registration: outcome.registration,
+      event: outcome.event
+    });
   }
   if (outcome.status === 'full') {
     return res.status(409).json({
@@ -3440,23 +3561,25 @@ app.post('/api/events/:id/rsvp', eventRsvpLimiter, (req, res) => {
 
   db.logActivity({
     userId: 'public_visitor',
-    userName: name.slice(0, 80),
+    userName: fullName.slice(0, 80),
     userRole: 'DELEGATE',
     action: outcome.status === 'waitlisted' ? 'EVENT_WAITLISTED' : 'EVENT_RSVP',
     entityType: 'Event',
     entityId: outcome.event.id,
-    details: `${name.slice(0, 80)} (${email}) ${outcome.status === 'waitlisted' ? 'joined waitlist' : 'reserved seat'} for "${outcome.event.title}" (${outcome.event.registeredCount || 0}/${outcome.event.capacity || '∞'}).`,
+    details: `${fullName.slice(0, 80)} (${email}) ${outcome.status === 'waitlisted' ? 'joined waitlist' : 'registered'} [${outcome.registration?.registrationCode}] for "${outcome.event.title}" (${outcome.event.registeredCount || 0}/${outcome.event.capacity || '∞'}).`,
     ipAddress: getClientIp(req)
   });
 
   res.status(201).json({
     ok: true,
     status: outcome.status,
+    registrationCode: outcome.registration?.registrationCode,
+    registration: outcome.registration,
     event: outcome.event,
     message:
       outcome.status === 'waitlisted'
         ? 'Event capacity is currently full — your seat request has been placed on the priority waitlist.'
-        : 'Your delegate seat has been reserved successfully.'
+        : formConfig.confirmationMessage || 'Your delegate seat has been reserved successfully.'
   });
 });
 
@@ -3498,7 +3621,8 @@ app.post('/api/events', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINA
     capacity: parsedCapacity,
     registeredCount: parsedRegistered,
     showCapacity: body.showCapacity !== undefined ? Boolean(body.showCapacity) : true,
-    waitlistEnabled: Boolean(body.waitlistEnabled)
+    waitlistEnabled: Boolean(body.waitlistEnabled),
+    registrationForm: body.registrationForm || undefined
   });
 
   const { record: syncedEvent } = await syncEntityImageFilename('event', eventItem.id);
@@ -3517,6 +3641,28 @@ app.post('/api/events', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINA
   });
 
   res.status(201).json(finalEvent);
+});
+
+app.post('/api/events/apply-form-template', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), (req, res) => {
+  const { registrationForm, targetEventIds } = req.body || {};
+  if (!registrationForm || typeof registrationForm !== 'object') {
+    return res.status(400).json({ error: 'Valid registration form configuration is required.' });
+  }
+  const updatedCount = db.applyEventFormToUpcoming(
+    registrationForm,
+    Array.isArray(targetEventIds) ? targetEventIds : undefined
+  );
+  const user = (req as any).user;
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'EVENT_FORM_TEMPLATE_APPLIED',
+    entityType: 'Event',
+    details: `Applied registration form template across ${updatedCount} event(s).`,
+    ipAddress: getClientIp(req)
+  });
+  res.json({ ok: true, updatedCount });
 });
 
 app.put('/api/events/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), async (req, res) => {
@@ -3540,6 +3686,130 @@ app.put('/api/events/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORD
 
 app.delete('/api/events/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), (req, res) => {
   db.deleteEvent(req.params.id);
+  res.json({ ok: true });
+});
+
+// 6b. Event Registrations Directory (Admin Management)
+app.get('/api/event-registrations', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR', 'VOLUNTEER_MANAGER', 'VIEWER']), (req, res) => {
+  const eventId = typeof req.query.eventId === 'string' ? req.query.eventId.trim() : undefined;
+  const status = typeof req.query.status === 'string' ? req.query.status.trim() : undefined;
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+
+  let list = db.getEventRegistrations(eventId);
+  if (status && status !== 'All') {
+    list = list.filter(r => r.status === status);
+  }
+  if (search) {
+    list = list.filter(r =>
+      r.fullName.toLowerCase().includes(search) ||
+      r.email.toLowerCase().includes(search) ||
+      r.registrationCode.toLowerCase().includes(search) ||
+      r.eventTitle.toLowerCase().includes(search) ||
+      (r.phone || '').toLowerCase().includes(search) ||
+      (r.organization || '').toLowerCase().includes(search) ||
+      (r.city || '').toLowerCase().includes(search)
+    );
+  }
+  res.json(list);
+});
+
+app.get('/api/event-registrations/export/csv', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const eventId = typeof req.query.eventId === 'string' ? req.query.eventId.trim() : undefined;
+  const list = db.getEventRegistrations(eventId);
+
+  const customColumnsMap = new Map<string, string>();
+  list.forEach(reg => {
+    Object.entries(reg.fieldLabels || {}).forEach(([fid, label]) => {
+      if (!customColumnsMap.has(fid)) {
+        customColumnsMap.set(fid, label);
+      }
+    });
+  });
+  const customColEntries = Array.from(customColumnsMap.entries());
+
+  const headers = [
+    'Pass Code',
+    'Event Title',
+    'Full Name',
+    'Email',
+    'Phone',
+    'Organization',
+    'City',
+    'Status',
+    'Registered At',
+    ...customColEntries.map(([, label]) => label)
+  ];
+
+  const rows = list.map(r => {
+    const base = [
+      r.registrationCode,
+      r.eventTitle,
+      r.fullName,
+      r.email,
+      r.phone || '',
+      r.organization || '',
+      r.city || '',
+      r.status,
+      r.createdAt
+    ];
+    const customVals = customColEntries.map(([fid]) => {
+      const val = r.answers?.[fid];
+      if (Array.isArray(val)) return val.join('; ');
+      if (typeof val === 'boolean') return val ? 'Yes' : 'No';
+      return val ?? '';
+    });
+    return [...base, ...customVals].map(escapeCsvCell).join(',');
+  });
+
+  const csv = [headers.map(escapeCsvCell).join(','), ...rows].join('\n');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="nexgen-event-registrations.csv"');
+  res.send(csv);
+});
+
+app.patch('/api/event-registrations/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const { status, notes } = req.body || {};
+  const allowedStatuses: EventRegistrationStatus[] = ['Confirmed', 'Waitlisted', 'Checked In', 'Cancelled'];
+  const nextStatus = allowedStatuses.includes(status) ? (status as EventRegistrationStatus) : undefined;
+  if (status !== undefined && !nextStatus) {
+    return res.status(400).json({ error: 'Invalid registration status.' });
+  }
+  const cleanNotes = typeof notes === 'string' ? notes.slice(0, 1000) : undefined;
+  const updated = db.updateEventRegistration(req.params.id, {
+    status: nextStatus,
+    notes: cleanNotes
+  });
+  if (!updated) return res.status(404).json({ error: 'Registration record not found.' });
+
+  const user = (req as any).user;
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'EVENT_REGISTRATION_UPDATED',
+    entityType: 'EventRegistration',
+    entityId: updated.id,
+    details: `Updated delegate ${updated.fullName} (${updated.registrationCode}) status to ${updated.status}.`,
+    ipAddress: getClientIp(req)
+  });
+  res.json(updated);
+});
+
+app.delete('/api/event-registrations/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), (req, res) => {
+  const target = db.getEventRegistrationById(req.params.id);
+  const ok = db.deleteEventRegistration(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Registration record not found.' });
+  const user = (req as any).user;
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'EVENT_REGISTRATION_DELETED',
+    entityType: 'EventRegistration',
+    entityId: req.params.id,
+    details: `Removed registration ${target?.registrationCode || req.params.id} (${target?.fullName || ''}).`,
+    ipAddress: getClientIp(req)
+  });
   res.json({ ok: true });
 });
 
@@ -4005,6 +4275,377 @@ app.post('/api/support-tickets/:ticketNumber/visitor-reply', (req, res) => {
 
 app.get(['/api/contact', '/api/contacts'], requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_MANAGER', 'COMMUNICATIONS_OFFICER', 'VIEWER']), (req, res) => {
   res.json(db.getContacts());
+});
+
+// 10b. Donations Submission & Secretariat Verification Registry
+const donationSubmitLimiter = rateLimit(20, 15 * 60 * 1000, 'donation_submit');
+
+app.post('/api/donations', donationSubmitLimiter, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const donorName = typeof body.donorName === 'string' ? body.donorName.trim().slice(0, 120) : '';
+  const donorEmail = typeof body.donorEmail === 'string' ? body.donorEmail.trim().toLowerCase().slice(0, 160) : '';
+  const donorPhone = typeof body.donorPhone === 'string' ? body.donorPhone.trim().slice(0, 50) : '';
+  const causeId = typeof body.causeId === 'string' ? body.causeId.trim().slice(0, 80) : 'women-empowerment';
+  const causeTitle = typeof body.causeTitle === 'string' && body.causeTitle.trim()
+    ? body.causeTitle.trim().slice(0, 140)
+    : causeId;
+  const amountPkr = Number(body.amountPkr);
+  const paymentMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim().slice(0, 160) : '';
+  const transactionId = typeof body.transactionId === 'string' ? body.transactionId.trim().slice(0, 100) : '';
+  const donorNote = typeof body.donorNote === 'string' ? body.donorNote.trim().slice(0, 1000) : '';
+
+  if (donorName.length < 2 || !isValidEmailAddress(donorEmail)) {
+    return res.status(400).json({ error: 'Please provide your full name and a valid email address.' });
+  }
+  if (!Number.isFinite(amountPkr) || amountPkr <= 0 || amountPkr > 50000000) {
+    return res.status(400).json({ error: 'Please provide a valid donation amount in PKR.' });
+  }
+  if (!paymentMethod) {
+    return res.status(400).json({ error: 'Please select the payment channel used.' });
+  }
+
+  const donation = db.createDonation({
+    donorName,
+    donorEmail,
+    donorPhone: donorPhone || undefined,
+    causeId,
+    causeTitle,
+    amountPkr,
+    paymentMethod,
+    transactionId: transactionId || undefined,
+    donorNote: donorNote || undefined,
+    source: 'Donate Page',
+    status: 'Pending Verification'
+  });
+
+  db.logActivity({
+    userId: 'public_visitor',
+    userName: donorName,
+    userRole: 'DONOR',
+    action: 'DONATION_SUBMITTED',
+    entityType: 'Donation',
+    entityId: donation.id,
+    details: `Donation confirmation ${donation.referenceCode}: PKR ${donation.amountPkr.toLocaleString()} for "${donation.causeTitle}" via ${donation.paymentMethod}${donation.transactionId ? ` (TID: ${donation.transactionId})` : ''}.`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.status(201).json({
+    ok: true,
+    id: donation.id,
+    referenceCode: donation.referenceCode,
+    donation,
+    message: 'Your donation confirmation has been recorded for secretariat verification.'
+  });
+});
+
+app.post('/api/donations/manual', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const donorName = typeof body.donorName === 'string' ? body.donorName.trim().slice(0, 120) : '';
+  const donorEmail = typeof body.donorEmail === 'string' ? body.donorEmail.trim().toLowerCase().slice(0, 160) : '';
+  const donorPhone = typeof body.donorPhone === 'string' ? body.donorPhone.trim().slice(0, 50) : '';
+  const causeId = typeof body.causeId === 'string' ? body.causeId.trim().slice(0, 80) : 'women-empowerment';
+  const causeTitle = typeof body.causeTitle === 'string' && body.causeTitle.trim()
+    ? body.causeTitle.trim().slice(0, 140)
+    : causeId;
+  const amountPkr = Number(body.amountPkr);
+  const paymentMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim().slice(0, 160) : 'Cash / Direct Deposit';
+  const transactionId = typeof body.transactionId === 'string' ? body.transactionId.trim().slice(0, 100) : '';
+  const donorNote = typeof body.donorNote === 'string' ? body.donorNote.trim().slice(0, 1000) : '';
+  const adminNotes = typeof body.adminNotes === 'string' ? body.adminNotes.trim().slice(0, 1000) : '';
+  const allowedStatuses: DonationStatus[] = ['Pending Verification', 'Verified', 'Receipt Sent', 'Flagged'];
+  const status: DonationStatus = allowedStatuses.includes(body.status) ? body.status : 'Verified';
+
+  if (donorName.length < 2 || !isValidEmailAddress(donorEmail)) {
+    return res.status(400).json({ error: 'Donor full name and valid email address are required.' });
+  }
+  if (!Number.isFinite(amountPkr) || amountPkr <= 0 || amountPkr > 50000000) {
+    return res.status(400).json({ error: 'Please enter a valid positive donation amount in PKR.' });
+  }
+
+  const actor = (req as any).user as AuthSession;
+  const donation = db.createDonation({
+    donorName,
+    donorEmail,
+    donorPhone: donorPhone || undefined,
+    causeId,
+    causeTitle,
+    amountPkr,
+    paymentMethod,
+    transactionId: transactionId || undefined,
+    donorNote: donorNote || undefined,
+    adminNotes: adminNotes || undefined,
+    source: 'Admin Manual',
+    status,
+    verifiedBy: actor?.name || 'Council Secretariat'
+  });
+
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'DONATION_MANUAL_ADDED',
+    entityType: 'Donation',
+    entityId: donation.id,
+    details: `Recorded manual donation ${donation.referenceCode}: PKR ${donation.amountPkr.toLocaleString()} from ${donation.donorName} (${donation.status}).`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.status(201).json(donation);
+});
+
+app.get('/api/donations', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'CONTENT_MANAGER', 'VIEWER']), (req, res) => {
+  const status = typeof req.query.status === 'string' ? req.query.status.trim() : '';
+  const causeId = typeof req.query.causeId === 'string' ? req.query.causeId.trim() : '';
+  const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+
+  let list = db.getDonations();
+  if (status && status !== 'All') {
+    list = list.filter(d => d.status === status);
+  }
+  if (causeId && causeId !== 'All') {
+    list = list.filter(d => d.causeId === causeId);
+  }
+  if (search) {
+    list = list.filter(d =>
+      d.donorName.toLowerCase().includes(search) ||
+      d.donorEmail.toLowerCase().includes(search) ||
+      d.referenceCode.toLowerCase().includes(search) ||
+      d.causeTitle.toLowerCase().includes(search) ||
+      (d.transactionId || '').toLowerCase().includes(search) ||
+      (d.donorPhone || '').toLowerCase().includes(search)
+    );
+  }
+  res.json(list);
+});
+
+app.get('/api/donations/export/csv', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const list = db.getDonations();
+  const headers = [
+    'Reference Code',
+    'Donor Name',
+    'Donor Email',
+    'Phone',
+    'Cause Pillar',
+    'Amount (PKR)',
+    'Payment Channel',
+    'Transaction ID (TID)',
+    'Status',
+    'Source',
+    'Submitted At',
+    'Verified At',
+    'Verified By',
+    'Donor Note',
+    'Admin Notes'
+  ];
+  const rows = list.map(d =>
+    [
+      d.referenceCode,
+      d.donorName,
+      d.donorEmail,
+      d.donorPhone || '',
+      d.causeTitle,
+      d.amountPkr,
+      d.paymentMethod,
+      d.transactionId || '',
+      d.status,
+      d.source,
+      d.createdAt,
+      d.verifiedAt || '',
+      d.verifiedBy || '',
+      d.donorNote || '',
+      d.adminNotes || ''
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+
+  const csv = [headers.map(escapeCsvCell).join(','), ...rows].join('\n');
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="nexgen-donations-ledger.csv"');
+  res.send(csv);
+});
+
+app.patch('/api/donations/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const allowedStatuses: DonationStatus[] = ['Pending Verification', 'Verified', 'Receipt Sent', 'Flagged'];
+  const nextStatus = allowedStatuses.includes(body.status) ? (body.status as DonationStatus) : undefined;
+  if (body.status !== undefined && !nextStatus) {
+    return res.status(400).json({ error: 'Invalid donation status.' });
+  }
+  if (body.amountPkr !== undefined) {
+    const num = Number(body.amountPkr);
+    if (!Number.isFinite(num) || num <= 0 || num > 50000000) {
+      return res.status(400).json({ error: 'Amount must be a positive PKR number.' });
+    }
+  }
+
+  const actor = (req as any).user as AuthSession;
+  const updated = db.updateDonation(req.params.id, {
+    status: nextStatus,
+    adminNotes: typeof body.adminNotes === 'string' ? body.adminNotes.slice(0, 1000) : undefined,
+    amountPkr: body.amountPkr !== undefined ? Number(body.amountPkr) : undefined,
+    transactionId: typeof body.transactionId === 'string' ? body.transactionId.slice(0, 100) : undefined,
+    causeId: typeof body.causeId === 'string' ? body.causeId.slice(0, 80) : undefined,
+    causeTitle: typeof body.causeTitle === 'string' ? body.causeTitle.slice(0, 140) : undefined,
+    paymentMethod: typeof body.paymentMethod === 'string' ? body.paymentMethod.slice(0, 160) : undefined,
+    verifiedBy: actor?.name || 'Council Secretariat'
+  });
+
+  if (!updated) return res.status(404).json({ error: 'Donation record not found.' });
+
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'DONATION_UPDATED',
+    entityType: 'Donation',
+    entityId: updated.id,
+    details: `Updated donation ${updated.referenceCode} (${updated.donorName} — PKR ${updated.amountPkr.toLocaleString()}) to ${updated.status}.`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.json(updated);
+});
+
+app.post('/api/donations/:id/send-receipt', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), async (req, res) => {
+  const existing = db.getDonationById(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Donation record not found.' });
+  if (!isValidEmailAddress(existing.donorEmail)) {
+    return res.status(400).json({ error: 'Donor record does not have a valid email address.' });
+  }
+
+  const actor = (req as any).user as AuthSession;
+  const customNote = typeof req.body?.customNote === 'string' ? req.body.customNote.trim().slice(0, 600) : '';
+  const settings = db.getSettings();
+  const emailConfig = db.getEmailSenderConfig();
+  const siteUrl = settings.siteUrl || 'https://nexgencouncil.bond';
+
+  const escapeHtml = (s: string) =>
+    s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  const safeDonor = escapeHtml(existing.donorName);
+  const safeCause = escapeHtml(existing.causeTitle);
+  const safeMethod = escapeHtml(existing.paymentMethod);
+  const safeTid = escapeHtml(existing.transactionId || 'Recorded via Secretariat');
+  const safeRef = escapeHtml(existing.referenceCode);
+  const formattedDate = new Date(existing.createdAt).toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric'
+  });
+
+  const subject = `Official Donation Receipt & Thank You — ${existing.referenceCode} | NexGen Council`;
+  const plainMessage = [
+    `Dear ${existing.donorName},`,
+    '',
+    `Thank you for your generous contribution of PKR ${existing.amountPkr.toLocaleString()} to NexGen Women Empowerment & Youth Leadership Council.`,
+    '',
+    `Official Receipt Reference: ${existing.referenceCode}`,
+    `Supported Cause: ${existing.causeTitle}`,
+    `Amount Verified: PKR ${existing.amountPkr.toLocaleString()}`,
+    `Payment Channel: ${existing.paymentMethod}`,
+    `Transaction ID / TID: ${existing.transactionId || 'Recorded via Secretariat'}`,
+    `Date Recorded: ${formattedDate}`,
+    customNote ? `\nSecretariat Note: ${customNote}` : '',
+    '',
+    'Your generosity directly powers scholarships, women micro-enterprise grants, and grassroots community aid.',
+    '',
+    'With gratitude,',
+    'NexGen Council Secretariat'
+  ]
+    .filter(line => line !== '')
+    .join('\n');
+
+  const html = `
+    <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; background: #ffffff;">
+      <div style="background: #0f172a; color: #ffffff; padding: 24px 28px;">
+        <div style="font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: #34d399; font-weight: 700;">Official Donation Receipt</div>
+        <h1 style="margin: 6px 0 0; font-size: 22px; font-weight: 700;">Thank You, ${safeDonor}</h1>
+      </div>
+      <div style="padding: 26px 28px; color: #334155; font-size: 14px; line-height: 1.65;">
+        <p style="margin-top: 0;">Your generous gift has been verified by the <strong>NexGen Council Secretariat</strong>. Here are your official receipt details for your records:</p>
+        <table style="width: 100%; border-collapse: collapse; margin: 18px 0; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px;">
+          <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 12px;">Receipt Reference</td><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 700; color: #0f172a; font-family: monospace;">${safeRef}</td></tr>
+          <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 12px;">Amount Verified</td><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 700; color: #047857;">PKR ${existing.amountPkr.toLocaleString()}</td></tr>
+          <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 12px;">Cause Pillar</td><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 600;">${safeCause}</td></tr>
+          <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 12px;">Payment Channel</td><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0;">${safeMethod}</td></tr>
+          <tr><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-size: 12px;">Transaction ID</td><td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-family: monospace;">${safeTid}</td></tr>
+          <tr><td style="padding: 10px 14px; color: #64748b; font-size: 12px;">Date Recorded</td><td style="padding: 10px 14px;">${escapeHtml(formattedDate)}</td></tr>
+        </table>
+        ${customNote ? `<div style="background: #ecfdf5; border-left: 3px solid #10b981; padding: 12px 14px; margin: 16px 0; color: #065f46; font-size: 13px;">${escapeHtml(customNote)}</div>` : ''}
+        <p style="margin-bottom: 0; color: #475569; font-size: 13px;">With sincere gratitude,<br/><strong>NexGen Women Empowerment &amp; Youth Leadership Council</strong></p>
+      </div>
+    </div>
+  `;
+
+  const result = await sendCouncilEmail({
+    to: existing.donorEmail,
+    fromName: emailConfig.senderName || 'NexGen Council',
+    fromEmail: 'admin@nexgencouncil.bond',
+    replyTo: emailConfig.replyTo || settings.contactEmail || undefined,
+    subject,
+    message: plainMessage,
+    html,
+    logoUrl: emailConfig.logoUrl || undefined,
+    siteUrl
+  });
+
+  if (result.attemptedDispatch && result.resolvedMeta) {
+    db.addEmailLog({
+      resendId: result.data?.id,
+      fromName: result.resolvedMeta.fromName,
+      fromEmail: result.resolvedMeta.fromEmail,
+      to: result.resolvedMeta.recipients,
+      replyTo: result.resolvedMeta.replyTo,
+      subject: result.resolvedMeta.subject,
+      message: result.resolvedMeta.message,
+      html: result.resolvedMeta.html,
+      logoUrl: result.resolvedMeta.logoUrl,
+      status: result.success ? 'Sent' : 'Failed',
+      error: result.success ? undefined : result.error || 'Failed to send donation receipt email.',
+      sentByUserId: actor.userId,
+      sentByName: actor.name
+    });
+  }
+
+  if (!result.success) {
+    return res.status(502).json({
+      error: result.error || 'Could not dispatch receipt email. Please check email settings.',
+      emailSent: false
+    });
+  }
+
+  const updated = db.markDonationReceiptSent(existing.id, actor.name || 'Council Secretariat');
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'DONATION_RECEIPT_SENT',
+    entityType: 'Donation',
+    entityId: existing.id,
+    details: `Sent official receipt email for ${existing.referenceCode} to ${existing.donorEmail}.`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.json({ ok: true, emailSent: true, donation: updated });
+});
+
+app.delete('/api/donations/:id', requireAuth(['ADMIN']), (req, res) => {
+  const target = db.getDonationById(req.params.id);
+  const ok = db.deleteDonation(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Donation record not found.' });
+  const actor = (req as any).user as AuthSession;
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'DONATION_DELETED',
+    entityType: 'Donation',
+    entityId: req.params.id,
+    details: `Deleted donation record ${target?.referenceCode || req.params.id} (${target?.donorName || ''}).`,
+    ipAddress: getClientIp(req)
+  });
+  res.json({ ok: true });
 });
 
 app.patch(['/api/contact/:id', '/api/contacts/:id', '/api/contacts/:id/status', '/api/contacts/:id/ticket-status'], requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_MANAGER', 'COMMUNICATIONS_OFFICER']), (req, res) => {

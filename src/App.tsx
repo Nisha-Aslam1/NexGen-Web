@@ -32,6 +32,7 @@ const AdminDashboard = lazy(() => import('./components/admin/AdminDashboard.tsx'
 const AdminApplications = lazy(() => import('./components/admin/AdminApplications.tsx').then(m => ({ default: m.AdminApplications })));
 const AdminVolunteers = lazy(() => import('./components/admin/AdminVolunteers.tsx').then(m => ({ default: m.AdminVolunteers })));
 const AdminMemberships = lazy(() => import('./components/admin/AdminMemberships.tsx').then(m => ({ default: m.AdminMemberships })));
+const AdminDonations = lazy(() => import('./components/admin/AdminDonations.tsx').then(m => ({ default: m.AdminDonations })));
 const AdminPrograms = lazy(() => import('./components/admin/AdminPrograms.tsx').then(m => ({ default: m.AdminPrograms })));
 const AdminEvents = lazy(() => import('./components/admin/AdminEvents.tsx').then(m => ({ default: m.AdminEvents })));
 const AdminNews = lazy(() => import('./components/admin/AdminNews.tsx').then(m => ({ default: m.AdminNews })));
@@ -141,6 +142,7 @@ const AppContent: React.FC = () => {
               {adminTab === 'applications' && <AdminApplications />}
               {adminTab === 'volunteers' && <AdminVolunteers />}
               {adminTab === 'memberships' && <AdminMemberships />}
+              {adminTab === 'donations' && <AdminDonations />}
               {adminTab === 'id-cards' && <AdminIdCards />}
               {adminTab === 'appointment-letters' && <AdminAppointmentLetters />}
               {adminTab === 'programs' && <AdminPrograms />}

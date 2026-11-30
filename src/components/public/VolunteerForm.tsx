@@ -14,7 +14,6 @@ import {
   ShieldCheck,
   Send,
   AlertCircle,
-  Compass,
   RotateCcw,
   FileSearch,
   Printer,
@@ -45,6 +44,7 @@ interface FormData {
   interestAreas: string[];
   availableDays: string[];
   availableHours: string;
+  participationMode: string;
   preferredRole: string;
   previousOrganization: string;
 
@@ -75,6 +75,7 @@ const initialFormData: FormData = {
   interestAreas: [],
   availableDays: ['Saturday', 'Sunday'],
   availableHours: '5 - 10 hours/week',
+  participationMode: 'Hybrid (In-Person & Virtual)',
   preferredRole: '',
   previousOrganization: '',
   emergencyContactName: '',
@@ -84,7 +85,7 @@ const initialFormData: FormData = {
   confirmedAccurate: false
 };
 
-const PRIORITY_TRACKS: {
+const VOLUNTEER_ROLE_OPTIONS: {
   role: string;
   interestArea: string;
   cadence: string;
@@ -121,6 +122,11 @@ const PRIORITY_TRACKS: {
     summary: 'Organize grassroots welfare drives, clinic awareness booths, and district surveys.'
   }
 ];
+
+function isPresetVolunteerRole(role: string): boolean {
+  const normalized = role.trim().toLowerCase();
+  return VOLUNTEER_ROLE_OPTIONS.some(opt => opt.role.toLowerCase() === normalized);
+}
 
 const QUICK_CITIES = [
   'Sialkot',
@@ -215,6 +221,12 @@ export const VolunteerForm: React.FC = () => {
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [draftRestoredNotice, setDraftRestoredNotice] = useState<boolean>(() => Boolean(initialDraft));
+  const [isCustomRoleMode, setIsCustomRoleMode] = useState<boolean>(() =>
+    Boolean(
+      initialDraft?.formData?.preferredRole?.trim() &&
+        !isPresetVolunteerRole(initialDraft.formData.preferredRole)
+    )
+  );
 
   useDocumentSEO({
     title: 'Volunteer Application & Civic Enrollment | NexGen Council',
@@ -293,7 +305,8 @@ export const VolunteerForm: React.FC = () => {
     }
   };
 
-  const handleSelectPriorityTrack = (role: string, interestArea: string) => {
+  const handleSelectVolunteerTrack = (role: string, interestArea: string) => {
+    setIsCustomRoleMode(false);
     setFormData(prev => {
       const hasArea = prev.interestAreas.includes(interestArea);
       return {
@@ -308,7 +321,14 @@ export const VolunteerForm: React.FC = () => {
       delete next.interestAreas;
       return next;
     });
-    addToast(`Selected track: ${role}`, 'info');
+  };
+
+  const handleEnableCustomRole = () => {
+    setIsCustomRoleMode(true);
+    setFormData(prev => ({
+      ...prev,
+      preferredRole: isPresetVolunteerRole(prev.preferredRole) ? '' : prev.preferredRole
+    }));
   };
 
   const handleResetDraft = () => {
@@ -316,6 +336,7 @@ export const VolunteerForm: React.FC = () => {
       localStorage.removeItem(VOLUNTEER_DRAFT_STORAGE_KEY);
     } catch {}
     setFormData(initialFormData);
+    setIsCustomRoleMode(false);
     setStep(1);
     setErrors({});
     setSubmitError(null);
@@ -418,6 +439,13 @@ export const VolunteerForm: React.FC = () => {
         skillsCombined.push(formData.skillsOther.trim());
       }
 
+      const formattedAdditionalNote = [
+        formData.participationMode ? `Preferred Mode: ${formData.participationMode}` : '',
+        formData.additionalMessage.trim()
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
       const payload = {
         fullName: formData.fullName,
         email: formData.email,
@@ -438,7 +466,7 @@ export const VolunteerForm: React.FC = () => {
         previousOrganization: formData.previousOrganization,
         emergencyContactName: formData.emergencyContactName,
         emergencyContactPhone: formData.emergencyContactPhone,
-        additionalMessage: formData.additionalMessage,
+        additionalMessage: formattedAdditionalNote,
         agreedToTerms: formData.agreedToTerms,
         confirmedAccurate: formData.confirmedAccurate
       };
@@ -632,6 +660,7 @@ export const VolunteerForm: React.FC = () => {
               onClick={() => {
                 setSubmissionResult(null);
                 setFormData(initialFormData);
+                setIsCustomRoleMode(false);
                 setStep(1);
                 setActivePage('home');
               }}
@@ -646,9 +675,9 @@ export const VolunteerForm: React.FC = () => {
   }
 
   return (
-    <div className="max-w-6xl mx-auto px-4 sm:px-6 py-10 sm:py-14">
+    <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 sm:py-14">
       {/* Institutional Editorial Header */}
-      <div className="border-b border-slate-200 pb-8 mb-8 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+      <div className="border-b border-slate-200 pb-8 mb-6 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
         <div className="space-y-2.5 max-w-3xl">
           <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-indigo-800">
             NexGen Council · Civic &amp; Leadership Enrollment
@@ -689,82 +718,33 @@ export const VolunteerForm: React.FC = () => {
         </div>
       </div>
 
-      {/* 12-Column Asymmetric Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left Context & Track Selection Rail */}
-        <aside className="lg:col-span-4 lg:sticky lg:top-24 space-y-5">
-          {/* Interactive Priority Tracks */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h2 className="text-sm font-serif font-bold text-slate-900">
-                  Priority Volunteer Tracks
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Select a track below to pre-fill your preferred role and focus area.
-                </p>
-              </div>
-              <Compass className="w-4 h-4 text-indigo-700 shrink-0 mt-0.5" />
-            </div>
-
-            <div className="space-y-2">
-              {PRIORITY_TRACKS.map(track => {
-                const isSelected =
-                  formData.preferredRole.trim().toLowerCase() === track.role.toLowerCase();
-                return (
-                  <button
-                    key={track.role}
-                    type="button"
-                    onClick={() => handleSelectPriorityTrack(track.role, track.interestArea)}
-                    className={`w-full text-left p-3 rounded-xl border transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-indigo-50/80 border-indigo-700 text-slate-900'
-                        : 'bg-slate-50/60 border-slate-200 text-slate-800 hover:bg-white hover:border-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-slate-900">{track.role}</span>
-                      {isSelected && <CheckCircle2 className="w-4 h-4 text-indigo-800 shrink-0" />}
-                    </div>
-                    <p className="text-[11px] font-medium text-indigo-800 mt-0.5">{track.cadence}</p>
-                    <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">{track.summary}</p>
-                  </button>
-                );
-              })}
-            </div>
+      {/* Horizontal Enrollment Standards Strip */}
+      <div className="bg-slate-50 rounded-2xl border border-slate-200 mb-8 overflow-hidden">
+        <dl className="grid grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 text-xs">
+          <div className="px-5 py-3.5 flex flex-col gap-0.5">
+            <dt className="text-slate-500 font-medium flex items-center gap-1.5">
+              <Award className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>Weekly Commitment</span>
+            </dt>
+            <dd className="font-semibold text-slate-900 tabular-nums">5–10 hrs / week</dd>
           </div>
-
-          {/* Institutional Induction Dossier */}
-          <div className="bg-slate-50 rounded-2xl border border-slate-200 p-5 space-y-3">
-            <div className="flex items-center gap-2">
-              <Award className="w-4 h-4 text-amber-700" />
-              <h3 className="text-sm font-serif font-bold text-slate-900">
-                Enrollment Standards
-              </h3>
-            </div>
-            <dl className="divide-y divide-slate-200 text-xs">
-              <div className="py-2.5 flex items-center justify-between gap-3">
-                <dt className="text-slate-500">Weekly Commitment</dt>
-                <dd className="font-semibold text-slate-900 tabular-nums">5–10 hrs / week</dd>
-              </div>
-              <div className="py-2.5 flex items-center justify-between gap-3">
-                <dt className="text-slate-500">Membership Cost</dt>
-                <dd className="font-semibold text-emerald-800">100% Free of Charge</dd>
-              </div>
-              <div className="py-2.5 flex items-center justify-between gap-3">
-                <dt className="text-slate-500">Official Credentials</dt>
-                <dd className="font-semibold text-slate-900">QR-Verified ID &amp; Cert</dd>
-              </div>
-              <div className="pt-2.5 flex items-center justify-between gap-3">
-                <dt className="text-slate-500">Review Turnaround</dt>
-                <dd className="font-semibold text-slate-900 tabular-nums">3–5 Working Days</dd>
-              </div>
-            </dl>
+          <div className="px-5 py-3.5 flex flex-col gap-0.5">
+            <dt className="text-slate-500 font-medium">Enrollment Cost</dt>
+            <dd className="font-semibold text-emerald-800">100% Free of Charge</dd>
           </div>
-        </aside>
+          <div className="px-5 py-3.5 flex flex-col gap-0.5">
+            <dt className="text-slate-500 font-medium">Official Credentials</dt>
+            <dd className="font-semibold text-slate-900">QR-Verified ID &amp; Cert</dd>
+          </div>
+          <div className="px-5 py-3.5 flex flex-col gap-0.5">
+            <dt className="text-slate-500 font-medium">Review Turnaround</dt>
+            <dd className="font-semibold text-slate-900 tabular-nums">3–5 Working Days</dd>
+          </div>
+        </dl>
+      </div>
 
-        {/* Right 4-Step Application Form */}
-        <div className="lg:col-span-8 space-y-6">
+      {/* Centered 4-Step Application Form */}
+      <div className="space-y-6">
           {/* Interactive Stepper Progress Bar */}
           <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5">
             <div className="grid grid-cols-4 gap-2 sm:gap-3">
@@ -1115,6 +1095,80 @@ export const VolunteerForm: React.FC = () => {
                   </div>
 
                   <div>
+                    <div className="flex items-center justify-between gap-2 mb-2">
+                      <label className="block text-xs font-semibold text-slate-700">
+                        Which Volunteer Track / Role would you like to apply for? <span className="text-rose-500">*</span>
+                      </label>
+                      <span className="text-[11px] text-slate-500">
+                        Select a preset role or specify your own
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {VOLUNTEER_ROLE_OPTIONS.map(track => {
+                        const isSelected =
+                          !isCustomRoleMode &&
+                          formData.preferredRole.trim().toLowerCase() === track.role.toLowerCase();
+                        return (
+                          <button
+                            key={track.role}
+                            type="button"
+                            onClick={() => handleSelectVolunteerTrack(track.role, track.interestArea)}
+                            className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-indigo-50/90 border-indigo-700 text-slate-900'
+                                : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-slate-900">{track.role}</span>
+                              {isSelected && <CheckCircle2 className="w-4 h-4 text-indigo-800 shrink-0" />}
+                            </div>
+                            <p className="text-[11px] font-medium text-indigo-800 mt-0.5">{track.cadence}</p>
+                            <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">{track.summary}</p>
+                          </button>
+                        );
+                      })}
+
+                      <button
+                        type="button"
+                        onClick={handleEnableCustomRole}
+                        className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer ${
+                          isCustomRoleMode
+                            ? 'bg-indigo-50/90 border-indigo-700 text-slate-900'
+                            : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-50 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900">Other / Custom Role</span>
+                          {isCustomRoleMode && <CheckCircle2 className="w-4 h-4 text-indigo-800 shrink-0" />}
+                        </div>
+                        <p className="text-[11px] font-medium text-indigo-800 mt-0.5">Tailored Contribution</p>
+                        <p className="text-[11px] text-slate-600 mt-1 leading-relaxed">
+                          Propose a specialized volunteer role suited to your academic or field expertise.
+                        </p>
+                      </button>
+                    </div>
+
+                    {isCustomRoleMode && (
+                      <div className="mt-3">
+                        <input
+                          type="text"
+                          value={formData.preferredRole}
+                          onChange={e => updateField('preferredRole', e.target.value)}
+                          placeholder="Enter your custom volunteer role (e.g. Legal Aid Coordinator, Translator)"
+                          className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 transition-all ${
+                            errors.preferredRole
+                              ? 'border-rose-400 focus:ring-rose-200 bg-rose-50/30'
+                              : 'border-slate-300 focus:ring-indigo-200 focus:border-indigo-700'
+                          }`}
+                        />
+                      </div>
+                    )}
+                    {errors.preferredRole && <p className="text-rose-600 text-xs mt-1.5">{errors.preferredRole}</p>}
+                  </div>
+
+                  <div>
                     <div className="flex items-center justify-between gap-2 mb-1.5">
                       <label className="block text-xs font-semibold text-slate-700">
                         Why do you want to join NexGen Council? <span className="text-rose-500">*</span>
@@ -1253,20 +1307,17 @@ export const VolunteerForm: React.FC = () => {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                        Preferred Volunteer Role <span className="text-rose-500">*</span>
+                        Preferred Volunteering Mode
                       </label>
-                      <input
-                        type="text"
-                        value={formData.preferredRole}
-                        onChange={e => updateField('preferredRole', e.target.value)}
-                        placeholder="e.g. Workshop Facilitator, Campus Ambassador"
-                        className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none focus:ring-2 transition-all ${
-                          errors.preferredRole
-                            ? 'border-rose-400 focus:ring-rose-200 bg-rose-50/30'
-                            : 'border-slate-300 focus:ring-indigo-200 focus:border-indigo-700'
-                        }`}
-                      />
-                      {errors.preferredRole && <p className="text-rose-600 text-xs mt-1">{errors.preferredRole}</p>}
+                      <select
+                        value={formData.participationMode}
+                        onChange={e => updateField('participationMode', e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-200 bg-white"
+                      >
+                        <option value="Hybrid (In-Person & Virtual)">Hybrid (In-Person &amp; Virtual)</option>
+                        <option value="In-Person / Field Chapter">In-Person / Field Chapter</option>
+                        <option value="Virtual / Remote">Virtual / Remote</option>
+                      </select>
                     </div>
 
                     <div>
@@ -1509,6 +1560,5 @@ export const VolunteerForm: React.FC = () => {
           </div>
         </div>
       </div>
-    </div>
   );
 };

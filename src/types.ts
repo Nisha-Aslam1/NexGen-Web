@@ -228,6 +228,92 @@ export interface Program {
   createdAt: string;
 }
 
+export type EventFormFieldType =
+  | 'text'
+  | 'email'
+  | 'phone'
+  | 'number'
+  | 'textarea'
+  | 'select'
+  | 'radio'
+  | 'checkbox'
+  | 'multi_checkbox'
+  | 'date'
+  | 'url';
+
+export interface EventFormField {
+  id: string;
+  label: string;
+  type: EventFormFieldType;
+  required: boolean;
+  placeholder?: string;
+  helpText?: string;
+  options?: string[];
+  width?: 'full' | 'half';
+  systemKey?: 'fullName' | 'email' | 'phone' | 'organization' | 'city';
+}
+
+export interface EventRegistrationFormConfig {
+  enabled: boolean;
+  formTitle?: string;
+  formSubtitle?: string;
+  submitButtonLabel?: string;
+  confirmationMessage?: string;
+  requireTermsAgreement?: boolean;
+  termsText?: string;
+  fields: EventFormField[];
+  updatedAt?: string;
+}
+
+export type EventRegistrationStatus = 'Confirmed' | 'Waitlisted' | 'Checked In' | 'Cancelled';
+
+export interface EventRegistration {
+  id: string;
+  registrationCode: string;
+  eventId: string;
+  eventTitle: string;
+  eventDate?: string;
+  eventLocation?: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  organization?: string;
+  city?: string;
+  answers: Record<string, string | string[] | boolean>;
+  fieldLabels: Record<string, string>;
+  status: EventRegistrationStatus;
+  checkedInAt?: string;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type DonationStatus = 'Pending Verification' | 'Verified' | 'Receipt Sent' | 'Flagged';
+
+export interface DonationRecord {
+  id: string;
+  referenceCode: string;
+  donorName: string;
+  donorEmail: string;
+  donorPhone?: string;
+  causeId: string;
+  causeTitle: string;
+  amountPkr: number;
+  paymentMethod: string;
+  transactionId?: string;
+  donorNote?: string;
+  status: DonationStatus;
+  adminNotes?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  receiptSentAt?: string;
+  receiptCount?: number;
+  source: 'Donate Page' | 'Admin Manual' | 'Legacy Sync';
+  legacyContactId?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface EventItem {
   id: string;
   title: string;
@@ -247,6 +333,7 @@ export interface EventItem {
   registeredCount?: number;
   showCapacity?: boolean;
   waitlistEnabled?: boolean;
+  registrationForm?: EventRegistrationFormConfig;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -540,6 +627,10 @@ export interface DashboardStats {
   totalNewsPosts: number;
   totalInquiries: number;
   unreadInquiries: number;
+  totalDonations?: number;
+  pendingDonations?: number;
+  totalVerifiedDonationsAmount?: number;
+  totalEventRegistrations?: number;
   recentActivity: ActivityLog[];
   monthlyApplications: { month: string; count: number }[];
   interestDistribution: { name: string; count: number }[];

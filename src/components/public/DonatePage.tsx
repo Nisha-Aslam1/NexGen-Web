@@ -351,18 +351,8 @@ export const DonatePage: React.FC = () => {
 
     setIsSubmitting(true);
     try {
-      const compiledMessage = [
-        `Donation Confirmation Record`,
-        `Cause Pillar: ${selectedCause}`,
-        `Amount: PKR ${Number(cleanAmount).toLocaleString()}`,
-        `Payment Channel: ${paymentMethod}`,
-        `Transaction ID / TID: ${transactionId.trim() || 'Not provided'}`,
-        donorNote.trim() ? `Donor Note: ${donorNote.trim()}` : null
-      ]
-        .filter(Boolean)
-        .join('\n');
-
-      const res = await fetch('/api/contact?source=donate-page', {
+      const matchedCause = CAUSES.find(c => c.id === selectedCause);
+      const res = await fetch('/api/donations', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -370,13 +360,15 @@ export const DonatePage: React.FC = () => {
         },
         credentials: 'include',
         body: JSON.stringify({
-          name: donorName.trim(),
-          email: donorEmail.trim(),
-          phone: donorPhone.trim(),
-          subject: `Donation Confirmation — PKR ${Number(cleanAmount).toLocaleString()} (${selectedCause})`,
-          message: compiledMessage,
-          source: 'Contact Page',
-          channel: 'donate_page'
+          donorName: donorName.trim(),
+          donorEmail: donorEmail.trim(),
+          donorPhone: donorPhone.trim(),
+          causeId: selectedCause,
+          causeTitle: matchedCause?.title || selectedCause,
+          amountPkr: Number(cleanAmount),
+          paymentMethod,
+          transactionId: transactionId.trim(),
+          donorNote: donorNote.trim()
         })
       });
 
@@ -392,7 +384,7 @@ export const DonatePage: React.FC = () => {
         throw new Error(data.error || data.message || 'Unable to submit confirmation.');
       }
 
-      setReceiptRef(data.id || `DON-${Date.now().toString().slice(-6)}`);
+      setReceiptRef(data.referenceCode || data.id || `NXG-DON-${Date.now().toString().slice(-4)}`);
       addToast('Thank you! Your donation confirmation has been recorded.', 'success');
       setDonorName('');
       setDonorEmail('');

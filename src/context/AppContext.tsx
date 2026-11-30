@@ -46,6 +46,7 @@ export type AdminTab =
   | 'applications'
   | 'volunteers'
   | 'memberships'
+  | 'donations'
   | 'id-cards'
   | 'appointment-letters'
   | 'programs'
@@ -95,10 +96,10 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return tab !== 'users' && tab !== 'database';
   }
   if (norm === 'VOLUNTEER_MANAGER') {
-    return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'id-cards', 'appointment-letters', 'contacts', 'email', 'activity'].includes(tab);
+    return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'donations', 'id-cards', 'appointment-letters', 'contacts', 'email', 'activity'].includes(tab);
   }
   if (norm === 'CONTENT_MANAGER') {
-    return ['dashboard', 'meetings', 'analytics', 'programs', 'events', 'news', 'team', 'gallery', 'faqs', 'contacts', 'email', 'settings', 'activity'].includes(tab);
+    return ['dashboard', 'meetings', 'analytics', 'programs', 'events', 'news', 'team', 'gallery', 'faqs', 'donations', 'contacts', 'email', 'settings', 'activity'].includes(tab);
   }
   if (norm === 'COMMUNICATIONS_OFFICER') {
     return ['dashboard', 'contacts', 'email', 'news', 'gallery', 'faqs', 'analytics', 'activity'].includes(tab);
@@ -110,7 +111,7 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return ['dashboard', 'meetings', 'analytics', 'activity'].includes(tab);
   }
   if (norm === 'VIEWER') {
-    return ['dashboard', 'analytics', 'memberships', 'id-cards', 'appointment-letters', 'activity'].includes(tab);
+    return ['dashboard', 'analytics', 'memberships', 'donations', 'id-cards', 'appointment-letters', 'activity'].includes(tab);
   }
   return false;
 }
@@ -161,6 +162,7 @@ export function parsePathname(pathname: string, hash?: string): {
   if (clean === '/admin-login' || clean === '/login') return { page: 'admin-login' };
   if (clean === '/admin/meetings') return { page: 'admin', adminTab: 'meetings' };
   if (clean === '/admin/memberships') return { page: 'admin', adminTab: 'memberships' };
+  if (clean === '/admin/donations') return { page: 'admin', adminTab: 'donations' };
   if (clean === '/admin/id-cards') return { page: 'admin', adminTab: 'id-cards' };
   if (clean === '/admin/appointment-letters') return { page: 'admin', adminTab: 'appointment-letters' };
   if (clean === '/admin' || clean.startsWith('/admin/')) return { page: 'admin' };
@@ -250,6 +252,7 @@ interface AppContextType {
   lastSyncTime: Date;
   pendingApplicationsCount: number;
   pendingMembershipApplicationsCount: number;
+  pendingDonationsCount: number;
   unreadContactsCount: number;
   triggerRealtimeSync: (forceFullRefresh?: boolean) => Promise<void>;
 }
@@ -373,6 +376,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [lastSyncTime, setLastSyncTime] = useState<Date>(new Date());
   const [pendingApplicationsCount, setPendingApplicationsCount] = useState<number>(0);
   const [pendingMembershipApplicationsCount, setPendingMembershipApplicationsCount] = useState<number>(0);
+  const [pendingDonationsCount, setPendingDonationsCount] = useState<number>(0);
   const [unreadContactsCount, setUnreadContactsCount] = useState<number>(0);
 
   const addToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
@@ -411,6 +415,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }
           if (typeof stats.pendingMembershipApplications === 'number') {
             setPendingMembershipApplicationsCount(stats.pendingMembershipApplications);
+          }
+          if (typeof stats.pendingDonations === 'number') {
+            setPendingDonationsCount(stats.pendingDonations);
           }
           if (typeof stats.unreadInquiries === 'number') {
             setUnreadContactsCount(stats.unreadInquiries);
@@ -703,6 +710,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         lastSyncTime,
         pendingApplicationsCount,
         pendingMembershipApplicationsCount,
+        pendingDonationsCount,
         unreadContactsCount,
         triggerRealtimeSync
       }}

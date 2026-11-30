@@ -8,9 +8,13 @@ import {
   Users,
   Search,
   CheckCircle2,
+  Copy,
+  Check,
+  FileText,
   X
 } from 'lucide-react';
-import { EventItem } from '../../types.ts';
+import { EventItem, EventFormField } from '../../types.ts';
+import { resolveEventRegistrationForm } from '../../lib/eventFormDefaults.ts';
 import { NotFoundPage } from './NotFoundPage.tsx';
 import {
   buildAutoImageAlt,
@@ -25,10 +29,15 @@ export const EventsPage: React.FC = () => {
   const [tab, setTab] = useState<'Upcoming' | 'Past'>('Upcoming');
   const [search, setSearch] = useState('');
   const [selectedEvent, setSelectedEvent] = useState<EventItem | null>(null);
-  const [rsvpName, setRsvpName] = useState('');
-  const [rsvpEmail, setRsvpEmail] = useState('');
+  const [formAnswers, setFormAnswers] = useState<Record<string, string | string[] | boolean>>({});
+  const [termsAccepted, setTermsAccepted] = useState(false);
   const [submittingRsvp, setSubmittingRsvp] = useState(false);
-  const [rsvpResult, setRsvpResult] = useState<'ok' | 'waitlisted' | null>(null);
+  const [rsvpResult, setRsvpResult] = useState<{
+    status: 'ok' | 'waitlisted';
+    code?: string;
+    message?: string;
+  } | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const matchedEvent = selectedEventSlug
     ? events.find(
@@ -155,12 +164,24 @@ export const EventsPage: React.FC = () => {
     return matchesTab && matchesSearch;
   });
 
+  const initFormStateForEvent = (evt: EventItem) => {
+    const cfg = resolveEventRegistrationForm(evt);
+    const initial: Record<string, string | string[] | boolean> = {};
+    cfg.fields.forEach(f => {
+      if (f.type === 'checkbox') initial[f.id] = false;
+      else if (f.type === 'multi_checkbox') initial[f.id] = [];
+      else initial[f.id] = '';
+    });
+    setFormAnswers(initial);
+    setTermsAccepted(false);
+    setRsvpResult(null);
+    setCopiedCode(false);
+  };
+
   const openEventModal = (evt: EventItem) => {
     setSelectedEvent(evt);
     setActivePage('events', evt.slug || evt.id);
-    setRsvpResult(null);
-    setRsvpName('');
-    setRsvpEmail('');
+    initFormStateForEvent(evt);
   };
 
   const closeEventModal = () => {
@@ -169,17 +190,60 @@ export const EventsPage: React.FC = () => {
     setRsvpResult(null);
   };
 
+  const updateAnswer = (fieldId: string, val: string | string[] | boolean) => {
+    setFormAnswers(prev => ({ ...prev, [fieldId]: val }));
+  };
+
+  const toggleMultiCheckbox = (fieldId: string, option: string) => {
+    setFormAnswers(prev => {
+      const current = Array.isArray(prev[fieldId]) ? (prev[fieldId] as string[]) : [];
+      const exists = current.includes(option);
+      return {
+        ...prev,
+        [fieldId]: exists ? current.filter(item => item !== option) : [...current, option]
+      };
+    });
+  };
+
   const handleRsvpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedEvent) return;
+    const cfg = resolveEventRegistrationForm(selectedEvent);
+
+    for (const field of cfg.fields) {
+      const val = formAnswers[field.id];
+      if (field.type === 'checkbox') {
+        if (field.required && val !== true) {
+          addToast(`Please check "${field.label}" to continue.`, 'error');
+          return;
+        }
+      } else if (field.type === 'multi_checkbox') {
+        if (field.required && (!Array.isArray(val) || val.length === 0)) {
+          addToast(`Please select at least one option for "${field.label}".`, 'error');
+          return;
+        }
+      } else {
+        const str = typeof val === 'string' ? val.trim() : '';
+        if (field.required && !str) {
+          addToast(`Please fill in "${field.label}".`, 'error');
+          return;
+        }
+      }
+    }
+
+    if (cfg.requireTermsAgreement && !termsAccepted) {
+      addToast('Please accept the event participation terms before submitting.', 'error');
+      return;
+    }
+
     setSubmittingRsvp(true);
     try {
       const res = await fetch(`/api/events/${selectedEvent.id}/rsvp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: rsvpName.trim(),
-          email: rsvpEmail.trim()
+          answers: formAnswers,
+          termsAccepted
         })
       });
       const data = await res.json();
@@ -189,14 +253,173 @@ export const EventsPage: React.FC = () => {
       if (data.event) {
         setSelectedEvent(data.event);
       }
-      setRsvpResult(data.status === 'waitlisted' ? 'waitlisted' : 'ok');
-      addToast(data.message || 'Your attendance reservation has been recorded!', 'success');
+      setRsvpResult({
+        status: data.status === 'waitlisted' ? 'waitlisted' : 'ok',
+        code: data.registrationCode || data.registration?.registrationCode,
+        message: data.message
+      });
+      addToast(data.message || 'Your delegate registration has been recorded!', 'success');
       await refreshData();
     } catch (err: any) {
       addToast(err.message || 'Unable to register right now.', 'error');
     } finally {
       setSubmittingRsvp(false);
     }
+  };
+
+  const copyRegistrationCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2000);
+    } catch {
+      addToast('Copy not supported in this browser — please note your code manually.', 'info');
+    }
+  };
+
+  const renderDynamicField = (field: EventFormField) => {
+    const val = formAnswers[field.id];
+    const colClass = field.width === 'half' ? 'sm:col-span-1 col-span-2' : 'col-span-2';
+    const baseInputClass =
+      'w-full px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-300 focus:border-indigo-500';
+
+    if (field.type === 'checkbox') {
+      return (
+        <div key={field.id} className={colClass}>
+          <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer hover:bg-slate-50">
+            <input
+              type="checkbox"
+              checked={Boolean(val)}
+              onChange={e => updateAnswer(field.id, e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded text-indigo-950"
+            />
+            <span className="text-xs text-slate-700 leading-snug">
+              <strong className="font-semibold text-slate-900">
+                {field.label}
+                {field.required && <span className="text-rose-600 ml-0.5">*</span>}
+              </strong>
+              {field.helpText && <span className="block text-[11px] text-slate-500 mt-0.5">{field.helpText}</span>}
+            </span>
+          </label>
+        </div>
+      );
+    }
+
+    if (field.type === 'multi_checkbox') {
+      const selectedArr = Array.isArray(val) ? val : [];
+      return (
+        <div key={field.id} className={`${colClass} space-y-1.5`}>
+          <label className="block text-xs font-semibold text-slate-800">
+            {field.label}
+            {field.required && <span className="text-rose-600 ml-0.5">*</span>}
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {(field.options || []).map(opt => {
+              const checked = selectedArr.includes(opt);
+              return (
+                <label
+                  key={opt}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs cursor-pointer transition-colors ${
+                    checked
+                      ? 'border-indigo-500 bg-indigo-50/70 text-indigo-950 font-medium'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleMultiCheckbox(field.id, opt)}
+                    className="w-3.5 h-3.5 rounded text-indigo-950"
+                  />
+                  <span>{opt}</span>
+                </label>
+              );
+            })}
+          </div>
+          {field.helpText && <p className="text-[11px] text-slate-500">{field.helpText}</p>}
+        </div>
+      );
+    }
+
+    if (field.type === 'radio') {
+      return (
+        <div key={field.id} className={`${colClass} space-y-1.5`}>
+          <label className="block text-xs font-semibold text-slate-800">
+            {field.label}
+            {field.required && <span className="text-rose-600 ml-0.5">*</span>}
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {(field.options || []).map(opt => {
+              const active = val === opt;
+              return (
+                <label
+                  key={opt}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs cursor-pointer transition-colors ${
+                    active
+                      ? 'border-indigo-600 bg-indigo-50/80 text-indigo-950 font-semibold'
+                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name={`evt_field_${field.id}`}
+                    value={opt}
+                    checked={active}
+                    onChange={() => updateAnswer(field.id, opt)}
+                    className="w-3.5 h-3.5 text-indigo-950"
+                  />
+                  <span>{opt}</span>
+                </label>
+              );
+            })}
+          </div>
+          {field.helpText && <p className="text-[11px] text-slate-500">{field.helpText}</p>}
+        </div>
+      );
+    }
+
+    return (
+      <div key={field.id} className={`${colClass} space-y-1`}>
+        <label className="block text-xs font-semibold text-slate-800">
+          {field.label}
+          {field.required && <span className="text-rose-600 ml-0.5">*</span>}
+        </label>
+        {field.type === 'textarea' ? (
+          <textarea
+            rows={3}
+            required={field.required}
+            value={typeof val === 'string' ? val : ''}
+            onChange={e => updateAnswer(field.id, e.target.value)}
+            placeholder={field.placeholder || ''}
+            className={`${baseInputClass} resize-y`}
+          />
+        ) : field.type === 'select' ? (
+          <select
+            required={field.required}
+            value={typeof val === 'string' ? val : ''}
+            onChange={e => updateAnswer(field.id, e.target.value)}
+            className={baseInputClass}
+          >
+            <option value="">Select an option...</option>
+            {(field.options || []).map(opt => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            type={field.type === 'phone' ? 'tel' : field.type}
+            required={field.required}
+            value={typeof val === 'string' ? val : ''}
+            onChange={e => updateAnswer(field.id, e.target.value)}
+            placeholder={field.placeholder || ''}
+            className={`${baseInputClass} ${field.type === 'number' || field.type === 'phone' || field.type === 'date' ? 'tabular-nums' : ''}`}
+          />
+        )}
+        {field.helpText && <p className="text-[11px] text-slate-500">{field.helpText}</p>}
+      </div>
+    );
   };
 
   const renderCapacityBlock = (evt: EventItem) => {
@@ -480,64 +703,107 @@ export const EventsPage: React.FC = () => {
                 {selectedEvent.description}
               </p>
 
-              {/* RSVP Form or Confirmation */}
-              {selectedEvent.status === 'Upcoming' && (
-                <div className="border-t border-slate-200 pt-4">
-                  {rsvpResult ? (
-                    <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs space-y-1 text-center">
-                      <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto" />
-                      <p className="font-semibold text-sm">
-                        {rsvpResult === 'waitlisted' ? 'Added to Priority Waitlist' : 'Attendance Confirmed'}
-                      </p>
-                      <p>
-                        {rsvpResult === 'waitlisted'
-                          ? 'Your details have been recorded on the waitlist and the coordinator team will notify you if a seat opens.'
-                          : 'Your delegate seat has been reserved cleanly in our council directory.'}
-                      </p>
+              {/* Dynamic Admin-Designed Registration Form or Confirmation */}
+              {selectedEvent.status === 'Upcoming' && (() => {
+                const activeForm = resolveEventRegistrationForm(selectedEvent);
+                if (activeForm.enabled === false) {
+                  return (
+                    <div className="border-t border-slate-200 pt-4">
+                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-slate-700 text-xs text-center space-y-1">
+                        <p className="font-semibold text-sm text-slate-900">Registration Closed Online</p>
+                        <p>Online registration for this gathering is currently paused by the event organizer.</p>
+                      </div>
                     </div>
-                  ) : selectedIsFull && !selectedEvent.waitlistEnabled ? (
-                    <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs text-center space-y-1">
-                      <p className="font-semibold text-sm">Delegate Capacity Reached</p>
-                      <p>All {selectedCap} seats for this session are currently filled.</p>
-                    </div>
-                  ) : (
-                    <form onSubmit={handleRsvpSubmit} className="space-y-3">
-                      <span className="text-xs font-semibold text-slate-800 block">
-                        {selectedIsFull && selectedEvent.waitlistEnabled
-                          ? 'Session Full — Join Priority Waitlist'
-                          : 'Quick Delegate Registration'}
-                      </span>
-                      <input
-                        type="text"
-                        required
-                        value={rsvpName}
-                        onChange={e => setRsvpName(e.target.value)}
-                        placeholder="Your Full Name"
-                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-indigo-200"
-                      />
-                      <input
-                        type="email"
-                        required
-                        value={rsvpEmail}
-                        onChange={e => setRsvpEmail(e.target.value)}
-                        placeholder="Your Email Address"
-                        className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs focus:ring-2 focus:ring-indigo-200"
-                      />
-                      <button
-                        type="submit"
-                        disabled={submittingRsvp}
-                        className="w-full py-2.5 bg-indigo-950 hover:bg-indigo-900 text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer shadow-xs disabled:opacity-50"
-                      >
-                        {submittingRsvp
-                          ? 'Recording Registration...'
-                          : selectedIsFull && selectedEvent.waitlistEnabled
-                          ? 'Join Event Waitlist'
-                          : 'Confirm Delegate RSVP'}
-                      </button>
-                    </form>
-                  )}
-                </div>
-              )}
+                  );
+                }
+
+                return (
+                  <div className="border-t border-slate-200 pt-4">
+                    {rsvpResult ? (
+                      <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs space-y-3 text-center">
+                        <CheckCircle2 className="w-7 h-7 text-emerald-600 mx-auto" />
+                        <div className="space-y-1">
+                          <p className="font-bold text-sm">
+                            {rsvpResult.status === 'waitlisted' ? 'Added to Priority Waitlist' : 'Delegate Registration Confirmed'}
+                          </p>
+                          <p className="text-emerald-900/90 leading-relaxed max-w-md mx-auto">
+                            {rsvpResult.message}
+                          </p>
+                        </div>
+                        {rsvpResult.code && (
+                          <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-emerald-200 text-slate-900 shadow-xs">
+                            <span className="text-[11px] text-slate-500">Pass Code:</span>
+                            <code className="font-mono font-bold text-xs tracking-wide">{rsvpResult.code}</code>
+                            <button
+                              type="button"
+                              onClick={() => copyRegistrationCode(rsvpResult.code!)}
+                              className="p-1 rounded-md hover:bg-slate-100 text-slate-600 cursor-pointer"
+                              title="Copy pass code"
+                            >
+                              {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ) : selectedIsFull && !selectedEvent.waitlistEnabled ? (
+                      <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs text-center space-y-1">
+                        <p className="font-semibold text-sm">Delegate Capacity Reached</p>
+                        <p>All {selectedCap} seats for this session are currently filled.</p>
+                      </div>
+                    ) : (
+                      <form onSubmit={handleRsvpSubmit} className="space-y-4">
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <FileText className="w-4 h-4 text-indigo-800 shrink-0" />
+                            <h4 className="text-sm font-serif font-bold text-slate-900">
+                              {selectedIsFull && selectedEvent.waitlistEnabled
+                                ? 'Session Full — Join Priority Waitlist'
+                                : activeForm.formTitle || 'Delegate Registration Form'}
+                            </h4>
+                          </div>
+                          {activeForm.formSubtitle && (
+                            <p className="text-[11px] text-slate-500 leading-relaxed">
+                              {activeForm.formSubtitle}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          {activeForm.fields.map(field => renderDynamicField(field))}
+                        </div>
+
+                        {activeForm.requireTermsAgreement && (
+                          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={termsAccepted}
+                              onChange={e => setTermsAccepted(e.target.checked)}
+                              className="mt-0.5 w-4 h-4 rounded text-indigo-950"
+                            />
+                            <span className="text-[11px] text-slate-700 leading-snug">
+                              {activeForm.termsText ||
+                                'I confirm the details provided are accurate and agree to abide by the NexGen Council event guidelines.'}
+                              <span className="text-rose-600 ml-0.5">*</span>
+                            </span>
+                          </label>
+                        )}
+
+                        <button
+                          type="submit"
+                          disabled={submittingRsvp}
+                          className="w-full py-2.5 bg-indigo-950 hover:bg-indigo-900 text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer shadow-xs disabled:opacity-50"
+                        >
+                          {submittingRsvp
+                            ? 'Recording Registration...'
+                            : selectedIsFull && selectedEvent.waitlistEnabled
+                            ? 'Join Event Waitlist'
+                            : activeForm.submitButtonLabel || 'Confirm Delegate Registration'}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Sticky Footer */}

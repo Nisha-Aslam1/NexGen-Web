@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp, ActivePage } from '../context/AppContext.tsx';
 import {
   Menu,
   X,
   ChevronRight,
+  ChevronDown,
   UserCheck,
   Search,
   Sparkles
@@ -15,14 +16,16 @@ export const Navbar: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
-  const navItems: { label: string; page: ActivePage }[] = [
+  const navItems: { label: string; page: ActivePage; compactOverflow?: boolean }[] = [
     { label: 'Home', page: 'home' },
-    { label: 'About', page: 'about' },
+    { label: 'About', page: 'about', compactOverflow: true },
     { label: 'Programs', page: 'programs' },
     { label: 'Events', page: 'events' },
     { label: 'News', page: 'news' },
-    { label: 'Gallery', page: 'gallery' },
+    { label: 'Gallery', page: 'gallery', compactOverflow: true },
     { label: 'Leadership', page: 'team' },
     { label: 'Membership', page: 'membership' },
     { label: 'Donate', page: 'donate' },
@@ -32,9 +35,14 @@ export const Navbar: React.FC = () => {
   // Global Ctrl+K / Cmd+K (and '/' when not typing in an input) to open Search
   useEffect(() => {
     const handleGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMoreMenuOpen(false);
+      }
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setMobileMenuOpen(false);
+        setMoreMenuOpen(false);
         setSearchOpen(prev => !prev);
         return;
       }
@@ -52,6 +60,7 @@ export const Navbar: React.FC = () => {
         }
         e.preventDefault();
         setMobileMenuOpen(false);
+        setMoreMenuOpen(false);
         setSearchOpen(true);
       }
     };
@@ -60,17 +69,30 @@ export const Navbar: React.FC = () => {
     return () => window.removeEventListener('keydown', handleGlobalKey);
   }, []);
 
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [moreMenuOpen]);
+
   const navigateTo = (page: ActivePage) => {
     setActivePage(page);
     setMobileMenuOpen(false);
+    setMoreMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const showBanner = settings?.announcementBanner?.enabled && !bannerDismissed;
+  const isMoreActive = activePage === 'about' || activePage === 'gallery' || activePage === 'faq';
 
   return (
     <>
-      <header className="sticky top-0 z-40 w-full max-w-full overflow-x-clip bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-2xs">
+      <header className="sticky top-0 z-40 w-full max-w-full bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-2xs">
         {/* Top Announcement Banner */}
         {showBanner && (
           <div className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white text-xs py-1.5 px-3 sm:px-4 border-b border-indigo-900/50">
@@ -104,7 +126,7 @@ export const Navbar: React.FC = () => {
 
         {/* Main Navigation Bar */}
         <div className="w-full max-w-7xl mx-auto px-3 sm:px-5 lg:px-6">
-          <div className="flex items-center justify-between h-16 gap-2 min-w-0">
+          <div className="flex items-center justify-between h-16 gap-3 xl:gap-5">
             {/* Brand Logo & Title */}
             <button
               onClick={() => navigateTo('home')}
@@ -140,16 +162,17 @@ export const Navbar: React.FC = () => {
             </button>
 
             {/* Desktop Navigation Links */}
-            <nav className="hidden lg:flex items-center gap-0.5 min-w-0">
+            <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 shrink-0">
               {navItems.map(item => {
                 const isActive = activePage === item.page || (item.page === 'membership' && activePage === 'membership-apply');
                 const isDonate = item.page === 'donate';
                 const isMembership = item.page === 'membership';
+                const responsiveVisibility = item.compactOverflow ? 'hidden xl:inline-flex' : 'inline-flex';
                 return (
                   <button
                     key={item.page}
                     onClick={() => navigateTo(item.page)}
-                    className={`px-1.5 xl:px-2 py-1.5 rounded-lg text-[12px] xl:text-[13px] font-medium tracking-tight transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`${responsiveVisibility} items-center px-2 py-1.5 rounded-lg text-[12.5px] xl:text-[13px] font-medium tracking-tight transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       isActive
                         ? 'bg-slate-100 text-indigo-950 font-semibold shadow-2xs'
                         : isDonate
@@ -163,10 +186,56 @@ export const Navbar: React.FC = () => {
                   </button>
                 );
               })}
+
+              {/* Compact More Dropdown for lg screens (1024px-1279px) so Contact/Donate never collide with Search */}
+              <div className="relative xl:hidden" ref={moreMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen(prev => !prev)}
+                  className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[12.5px] font-medium tracking-tight transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                    isMoreActive || moreMenuOpen
+                      ? 'bg-slate-100 text-indigo-950 font-semibold'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                  }`}
+                  aria-expanded={moreMenuOpen}
+                  aria-haspopup="menu"
+                >
+                  <span>More</span>
+                  <ChevronDown className={`w-3.5 h-3.5 transition-transform ${moreMenuOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {moreMenuOpen && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-44 rounded-xl bg-white border border-slate-200 shadow-lg py-1.5 z-50"
+                  >
+                    {[
+                      { label: 'About Us', page: 'about' as ActivePage },
+                      { label: 'Photo Gallery', page: 'gallery' as ActivePage },
+                      { label: 'FAQ & Help', page: 'faq' as ActivePage }
+                    ].map(sub => (
+                      <button
+                        key={sub.page}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => navigateTo(sub.page)}
+                        className={`w-full text-left px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer flex items-center justify-between ${
+                          activePage === sub.page
+                            ? 'bg-indigo-50 text-indigo-950 font-semibold'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <span>{sub.label}</span>
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </nav>
 
-            {/* Desktop Action Buttons - Proportional & Sleek */}
-            <div className="hidden lg:flex items-center gap-1.5 shrink-0">
+            {/* Desktop Action Buttons - Clearly separated from Nav Links */}
+            <div className="hidden lg:flex items-center gap-2 shrink-0 pl-2 xl:pl-3 border-l border-slate-200/90">
               {/* Universal Global Search Trigger */}
               <button
                 type="button"
