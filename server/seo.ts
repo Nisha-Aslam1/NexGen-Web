@@ -2197,15 +2197,12 @@ export function injectSeoIntoHtml(
 
   // 2. Build Injected Tags
   const tags: string[] = [
-    `<meta name="application-name" content="NexGen Council" />`,
-    `<meta name="apple-mobile-web-app-title" content="NexGen Council" />`,
     `<meta name="theme-color" content="#1e1b4b" />`,
     `<meta name="description" content="${safeDesc}" />`,
     `<meta name="keywords" content="${safeKeywords}" />`,
     `<link rel="canonical" href="${safeCanonical}" />`,
     `<link rel="alternate" hreflang="en" href="${safeCanonical}" />`,
     `<link rel="alternate" hreflang="x-default" href="${safeCanonical}" />`,
-    `<link rel="manifest" href="/site.webmanifest" />`,
     `<meta name="robots" content="${escapeHtml(resolvedRobots)}" />`,
     `<meta property="og:locale" content="en_US" />`,
     `<meta property="og:site_name" content="NexGen Council" />`,
