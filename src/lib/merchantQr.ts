@@ -135,6 +135,48 @@ function parseTlvTags(raw: string): Array<{ tag: string; value: string }> {
 }
 
 /**
+ * Rebuilds the static EMVCo / SBP Raast Merchant QR string (Tag 01 = '11', no fixed amount)
+ * with updated Merchant Till ID / Title + recomputed CRC-16 checksum (Tag 63).
+ */
+export function buildStaticMerchantQrPayload(opts?: {
+  merchantTillNumber?: string;
+  merchantTitle?: string;
+}): string {
+  const baseTags = parseTlvTags(OFFICIAL_MERCHANT_STATIC_QR_PAYLOAD).filter(
+    t => t.tag !== '63' && t.tag !== '54'
+  );
+  const cleanTill = (opts?.merchantTillNumber || '').replace(/\s+/g, '').trim();
+  const cleanTitle = (opts?.merchantTitle || '').trim();
+
+  const updatedTags: Array<{ tag: string; value: string }> = [];
+  for (const entry of baseTags) {
+    if (entry.tag === '01') {
+      updatedTags.push({ tag: '01', value: '11' });
+      continue;
+    }
+    if (entry.tag === '59' && cleanTitle && cleanTitle.length <= 25 && !cleanTitle.includes('/')) {
+      updatedTags.push({ tag: '59', value: cleanTitle });
+      continue;
+    }
+    if (entry.tag === '62' && cleanTill) {
+      const subTags = parseTlvTags(entry.value).map(sub =>
+        sub.tag === '07' ? { tag: '07', value: cleanTill } : sub
+      );
+      updatedTags.push({
+        tag: '62',
+        value: subTags.map(s => formatTlv(s.tag, s.value)).join('')
+      });
+      continue;
+    }
+    updatedTags.push(entry);
+  }
+
+  const bodyWithCrcPrefix = updatedTags.map(t => formatTlv(t.tag, t.value)).join('') + '6304';
+  const crc = computeEmvCrc16(bodyWithCrcPrefix);
+  return `${bodyWithCrcPrefix}${crc}`;
+}
+
+/**
  * Rebuilds the EMVCo / SBP Raast Merchant QR string with Tag 01 = '12' (dynamic)
  * and Tag 54 = Transaction Amount (e.g. "2000") + recomputed CRC-16 checksum (Tag 63),
  * so wallet/banking scanners automatically pre-fill the Membership Fee amount!
@@ -193,20 +235,124 @@ export function buildPrefilledMerchantQrPayload(opts: {
   return `${bodyWithCrcPrefix}${crc}`;
 }
 
-export async function generateQrDataUrl(payload: string, width = 440): Promise<string> {
-  return QRCode.toDataURL(payload, {
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function loadImageSafe(src: string): Promise<HTMLImageElement | null> {
+  if (typeof Image === 'undefined' || !src) return Promise.resolve(null);
+  return new Promise(resolve => {
+    const img = new Image();
+    if (/^https?:\/\//i.test(src) && typeof window !== 'undefined' && !src.startsWith(window.location.origin)) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+export async function generateQrDataUrl(
+  payload: string,
+  width = 440,
+  opts?: { logoUrl?: string | null }
+): Promise<string> {
+  // Use High ('H' = 30% damage recovery) so centered Council logo badge never breaks QR scanning
+  const baseQrUrl = await QRCode.toDataURL(payload, {
     width,
-    margin: 2,
-    errorCorrectionLevel: 'M',
+    margin: 3,
+    errorCorrectionLevel: 'H',
     color: {
       dark: '#0f172a',
       light: '#ffffff'
     }
   });
+
+  const logoSrc = opts?.logoUrl === undefined ? '/logo.png' : opts.logoUrl;
+  if (!logoSrc || typeof document === 'undefined') {
+    return baseQrUrl;
+  }
+
+  const [qrImg, logoImg] = await Promise.all([loadImageSafe(baseQrUrl), loadImageSafe(logoSrc)]);
+  if (!qrImg || !logoImg) {
+    return baseQrUrl;
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = width;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return baseQrUrl;
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(qrImg, 0, 0, width, width);
+
+  // Badge occupies ~23% of width (~5.3% of canvas area), leaving huge safety margin under 30% Level H recovery
+  const badgeSize = Math.round(width * 0.23);
+  const badgeX = Math.round((width - badgeSize) / 2);
+  const badgeY = Math.round((width - badgeSize) / 2);
+  const badgeRadius = Math.round(badgeSize * 0.22);
+
+  // Crisp pure-white shield so surrounding QR modules maintain sharp quiet contrast
+  ctx.save();
+  drawRoundedRectPath(ctx, badgeX, badgeY, badgeSize, badgeSize, badgeRadius);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+
+  // Subtle inset institutional frame inside the white shield
+  const frameInset = Math.max(3, Math.round(width * 0.008));
+  drawRoundedRectPath(
+    ctx,
+    badgeX + frameInset,
+    badgeY + frameInset,
+    badgeSize - frameInset * 2,
+    badgeSize - frameInset * 2,
+    Math.max(4, badgeRadius - frameInset)
+  );
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = Math.max(1.5, Math.round(width * 0.004));
+  ctx.stroke();
+
+  // Draw Council logo centered cleanly inside the shield
+  const logoPadding = frameInset + Math.max(4, Math.round(width * 0.01));
+  const maxLogoW = badgeSize - logoPadding * 2;
+  const maxLogoH = badgeSize - logoPadding * 2;
+  const aspect = logoImg.naturalWidth && logoImg.naturalHeight ? logoImg.naturalWidth / logoImg.naturalHeight : 1;
+  let drawW = maxLogoW;
+  let drawH = maxLogoH;
+  if (aspect > 1) {
+    drawH = drawW / aspect;
+  } else {
+    drawW = drawH * aspect;
+  }
+  const drawX = Math.round((width - drawW) / 2);
+  const drawY = Math.round((width - drawH) / 2);
+  ctx.drawImage(logoImg, drawX, drawY, drawW, drawH);
+  ctx.restore();
+
+  return canvas.toDataURL('image/png');
 }
 
 /**
  * Generates a high-contrast branded PNG card with wide white quiet zone around the QR code
+ * and the NexGen Council emblem in both the header and center of the QR code,
  * so "Save to Gallery" & "Share QR to Payment App" scan reliably inside Easypaisa / JazzCash / Bank apps.
  */
 export async function generateBrandedMerchantQrPng(opts: {
@@ -215,8 +361,10 @@ export async function generateBrandedMerchantQrPng(opts: {
   tillNumber: string;
   merchantTitle: string;
   invoiceNumber?: string;
+  logoUrl?: string | null;
 }): Promise<{ dataUrl: string; file: File }> {
-  const qrDataUrl = await generateQrDataUrl(opts.payload, 520);
+  const logoSrc = opts.logoUrl === undefined ? '/logo.png' : opts.logoUrl;
+  const qrDataUrl = await generateQrDataUrl(opts.payload, 520, { logoUrl: logoSrc });
 
   const canvas = document.createElement('canvas');
   const W = 720;
@@ -244,25 +392,40 @@ export async function generateBrandedMerchantQrPng(opts: {
   ctx.fillStyle = '#10b981';
   ctx.fillRect(0, 138, W, 8);
 
+  const headerLogo = logoSrc ? await loadImageSafe(logoSrc) : null;
+  if (headerLogo) {
+    const badgeX = 36;
+    const badgeY = 27;
+    const badgeSize = 84;
+    ctx.save();
+    drawRoundedRectPath(ctx, badgeX, badgeY, badgeSize, badgeSize, 18);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = '#fcd34d';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    const pad = 6;
+    ctx.drawImage(headerLogo, badgeX + pad, badgeY + pad, badgeSize - pad * 2, badgeSize - pad * 2);
+    ctx.restore();
+  }
+
+  const textCenterX = headerLogo ? 416 : W / 2;
+
   ctx.fillStyle = '#fcd34d';
   ctx.font = 'bold 20px Arial, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('NEXGEN COUNCIL • OFFICIAL MERCHANT QR', W / 2, 52);
+  ctx.fillText('NEXGEN COUNCIL • OFFICIAL MERCHANT QR', textCenterX, 52);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 34px Georgia, serif';
-  ctx.fillText(`Payable Fee: PKR ${Number(opts.amountPkr).toLocaleString()}`, W / 2, 102);
+  ctx.fillText(`Payable Fee: PKR ${Number(opts.amountPkr).toLocaleString()}`, textCenterX, 102);
 
   // Draw QR with wide white quiet zone
-  await new Promise<void>((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      ctx.drawImage(img, 100, 180, 520, 520);
-      resolve();
-    };
-    img.onerror = reject;
-    img.src = qrDataUrl;
-  });
+  const qrImg = await loadImageSafe(qrDataUrl);
+  if (qrImg) {
+    ctx.drawImage(qrImg, 100, 180, 520, 520);
+  }
 
   // Footer info box
   ctx.fillStyle = '#f8fafc';
@@ -273,6 +436,7 @@ export async function generateBrandedMerchantQrPng(opts: {
 
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 26px Arial, sans-serif';
+  ctx.textAlign = 'center';
   ctx.fillText(`Merchant Till ID: ${opts.tillNumber}`, W / 2, 766);
 
   ctx.fillStyle = '#475569';

@@ -37,6 +37,7 @@ import {
   PAKISTAN_PAYMENT_APPS,
   MobileWalletAppOption,
   buildPrefilledMerchantQrPayload,
+  buildStaticMerchantQrPayload,
   generateQrDataUrl,
   generateBrandedMerchantQrPng,
   isAndroidDevice,
@@ -305,6 +306,7 @@ export const MembershipForm: React.FC = () => {
   const [paymentNote, setPaymentNote] = useState<string>('');
   const [qrViewMode, setQrViewMode] = useState<'prefilled' | 'static' | 'card'>('prefilled');
   const [prefilledQrDataUrl, setPrefilledQrDataUrl] = useState<string>('');
+  const [staticQrDataUrl, setStaticQrDataUrl] = useState<string>('');
   const [brandedQrUrl, setBrandedQrUrl] = useState<string>('');
   const [brandedQrFile, setBrandedQrFile] = useState<File | null>(null);
   const [showAppChooser, setShowAppChooser] = useState<boolean>(false);
@@ -336,9 +338,20 @@ export const MembershipForm: React.FC = () => {
       merchantTitle: paymentConfig.merchantAccountTitle
     });
 
+    const staticPayload = buildStaticMerchantQrPayload({
+      merchantTillNumber: paymentConfig.merchantTillNumber,
+      merchantTitle: paymentConfig.merchantAccountTitle
+    });
+
     generateQrDataUrl(payload, 440)
       .then(url => {
         if (active) setPrefilledQrDataUrl(url);
+      })
+      .catch(() => {});
+
+    generateQrDataUrl(staticPayload, 440)
+      .then(url => {
+        if (active) setStaticQrDataUrl(url);
       })
       .catch(() => {});
 
@@ -2108,7 +2121,12 @@ export const MembershipForm: React.FC = () => {
                                 qrViewMode === 'card' && paymentConfig.merchantCardImageUrl
                                   ? paymentConfig.merchantCardImageUrl
                                   : qrViewMode === 'static'
-                                  ? paymentConfig.qrImageUrl || '/assets/donation-qr-easypaisa.png'
+                                  ? (paymentConfig.qrImageUrl &&
+                                    paymentConfig.qrImageUrl !== '/assets/donation-qr-easypaisa.png'
+                                      ? paymentConfig.qrImageUrl
+                                      : staticQrDataUrl ||
+                                        paymentConfig.qrImageUrl ||
+                                        '/assets/donation-qr-easypaisa.png')
                                   : prefilledQrDataUrl || paymentConfig.qrImageUrl || '/assets/donation-qr-easypaisa.png'
                               }
                               alt="Easypaisa / Raast Merchant QR Code — NexGen Council"

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext.tsx';
 import { useDocumentSEO } from '../../lib/seo.ts';
 import { buildImageObjectSchema } from '../../lib/imageSeo.ts';
+import { OFFICIAL_MERCHANT_STATIC_QR_PAYLOAD, generateQrDataUrl } from '../../lib/merchantQr.ts';
 import {
   HeartHandshake,
   QrCode,
@@ -133,6 +134,19 @@ export const DonatePage: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showPosterModal, setShowPosterModal] = useState(false);
   const [qrViewMode, setQrViewMode] = useState<'qr' | 'card'>('qr');
+  const [logoedQrUrl, setLogoedQrUrl] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    generateQrDataUrl(OFFICIAL_MERCHANT_STATIC_QR_PAYLOAD, 512)
+      .then(url => {
+        if (active) setLogoedQrUrl(url);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Donation confirmation receipt form state
   const [donorName, setDonorName] = useState('');
@@ -692,7 +706,7 @@ export const DonatePage: React.FC = () => {
                 {qrViewMode === 'qr' ? (
                   <div className="w-64 h-64 sm:w-72 sm:h-72 bg-white rounded-xl border border-slate-200 p-2.5 shadow-2xs flex items-center justify-center">
                     <img
-                      src={QR_IMAGE_PATH}
+                      src={logoedQrUrl || QR_IMAGE_PATH}
                       alt="Scan to Donate Easypaisa Raast QR Code — NexGen Council Merchant Till 992191268"
                       title="Scan to Donate Easypaisa & Raast QR Code — NexGen Council Till 992191268"
                       width={512}
@@ -762,7 +776,7 @@ export const DonatePage: React.FC = () => {
               {/* QR Utility Actions */}
               <div className="grid grid-cols-2 gap-3">
                 <a
-                  href={qrViewMode === 'card' ? EASYPAISA_QR_CARD_PATH : QR_IMAGE_PATH}
+                  href={qrViewMode === 'card' ? EASYPAISA_QR_CARD_PATH : logoedQrUrl || QR_IMAGE_PATH}
                   download={
                     qrViewMode === 'card'
                       ? 'NexGen-Council-Easypaisa-Raast-QR-Card.jpeg'
