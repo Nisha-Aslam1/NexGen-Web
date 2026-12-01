@@ -4497,6 +4497,7 @@ class Database {
     sender: string;
     subject: string;
     bodySnippet: string;
+    rawText?: string;
     provider: PaymentAlertRecord['provider'];
     parsedAmountPkr?: number;
     parsedTid?: string;
@@ -4520,6 +4521,7 @@ class Database {
       sender: payload.sender.trim(),
       subject: payload.subject.trim(),
       bodySnippet: payload.bodySnippet.slice(0, 1200),
+      rawText: (payload.rawText || payload.bodySnippet || '').slice(0, 4000),
       provider: payload.provider,
       parsedAmountPkr: payload.parsedAmountPkr,
       parsedTid: payload.parsedTid,

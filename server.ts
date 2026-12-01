@@ -50,6 +50,7 @@ import {
   sendCouncilEmail,
   parseRecipientList,
   buildVolunteerApprovalEmail,
+  buildMembershipApplicationReceivedEmail,
   buildMembershipApprovalEmail,
   buildAppointmentLetterEmail,
   sanitizeSenderName,
@@ -1500,6 +1501,62 @@ app.post('/api/memberships/apply', async (req, res) => {
         dispatchPaymentReceiptEmail(linkedPayment).catch(() => {});
       }
     }
+  }
+
+  if (isValidEmailAddress(application.email)) {
+    void (async () => {
+      try {
+        const settings = db.getSettings();
+        const emailConfig = db.getEmailSenderConfig();
+        const siteUrl = settings.siteUrl || 'https://nexgencouncil.bond';
+        const tpl = buildMembershipApplicationReceivedEmail({
+          memberName: application.fullName,
+          referenceCode: application.referenceCode,
+          membershipTier: application.membershipTier,
+          committee: application.preferredCommittee,
+          city: application.city,
+          invoiceNumber: linkedPayment?.invoiceNumber,
+          receiptNumber: linkedPayment?.receiptNumber,
+          amountPkr: linkedPayment?.amountPkr,
+          paymentChannel: linkedPayment?.channel,
+          transactionId: linkedPayment?.transactionId,
+          paymentStatus: linkedPayment?.status,
+          merchantTillNumber: payCfg.merchantTillNumber,
+          siteUrl
+        });
+        const result = await sendCouncilEmail({
+          to: application.email,
+          fromName: emailConfig.senderName || 'NexGen Council',
+          fromEmail: 'admin@nexgencouncil.bond',
+          replyTo: emailConfig.replyTo || settings.contactEmail || undefined,
+          subject: tpl.subject,
+          html: tpl.html,
+          message: tpl.message,
+          buttons: tpl.buttons,
+          logoUrl: emailConfig.logoUrl || '/logo.png',
+          siteUrl
+        });
+        if (result.attemptedDispatch && result.resolvedMeta) {
+          db.addEmailLog({
+            resendId: result.data?.id,
+            fromName: result.resolvedMeta.fromName,
+            fromEmail: result.resolvedMeta.fromEmail,
+            to: result.resolvedMeta.recipients,
+            replyTo: result.resolvedMeta.replyTo,
+            subject: result.resolvedMeta.subject,
+            message: result.resolvedMeta.message,
+            html: result.resolvedMeta.html,
+            logoUrl: result.resolvedMeta.logoUrl,
+            buttons: result.resolvedMeta.buttons,
+            status: result.success ? 'Sent' : 'Failed',
+            error: result.success ? undefined : result.error || 'Failed to send membership confirmation email.',
+            sentByUserId: 'system_membership_intake',
+            sentByName: 'Membership Secretariat System',
+            sentAt: result.data?.sentAt
+          });
+        }
+      } catch {}
+    })();
   }
 
   db.logActivity({
@@ -3423,7 +3480,7 @@ app.patch('/api/admin/membership-applications/:id/status', requireAuth(['ADMIN',
       html: template.html,
       message: template.message,
       buttons: template.buttons,
-      logoUrl: emailConfig.logoUrl || undefined,
+      logoUrl: emailConfig.logoUrl || '/logo.png',
       siteUrl: settings.siteUrl || 'https://nexgencouncil.bond'
     });
 
@@ -4959,6 +5016,7 @@ async function dispatchPaymentReceiptEmail(
 
   const settings = db.getSettings();
   const emailConfig = db.getEmailSenderConfig();
+  const payCfg = db.getPaymentConfig();
   const siteUrl = settings.siteUrl || 'https://nexgencouncil.bond';
 
   const tpl = buildPaymentReceiptEmail({
@@ -4967,8 +5025,10 @@ async function dispatchPaymentReceiptEmail(
     receiptNumber: ensured.receiptNumber || ensured.invoiceNumber,
     referenceCode: ensured.referenceCode,
     purpose: ensured.purpose,
+    customNote,
     amountPkr: ensured.amountPkr,
     channel: ensured.channel,
+    merchantTillNumber: payCfg.merchantTillNumber,
     transactionId: ensured.transactionId,
     verifiedAt: ensured.verifiedAt || ensured.updatedAt,
     verificationMethod: ensured.verificationMethod,
@@ -4983,7 +5043,8 @@ async function dispatchPaymentReceiptEmail(
     subject: tpl.subject,
     message: tpl.message,
     html: tpl.html,
-    logoUrl: emailConfig.logoUrl || undefined,
+    buttons: tpl.buttons,
+    logoUrl: emailConfig.logoUrl || '/logo.png',
     siteUrl
   });
 
@@ -4998,10 +5059,12 @@ async function dispatchPaymentReceiptEmail(
       message: result.resolvedMeta.message,
       html: result.resolvedMeta.html,
       logoUrl: result.resolvedMeta.logoUrl,
+      buttons: result.resolvedMeta.buttons,
       status: result.success ? 'Sent' : 'Failed',
       error: result.success ? undefined : result.error || 'Failed to dispatch payment receipt email.',
       sentByUserId: actor?.userId || 'system_payment_verifier',
-      sentByName: actor?.name || 'Automated Payment System'
+      sentByName: actor?.name || 'Automated Payment System',
+      sentAt: result.data?.sentAt
     });
   }
 
@@ -5284,6 +5347,7 @@ app.post('/api/payments/email-webhook', paymentWebhookLimiter, async (req, res) 
     sender,
     subject,
     bodySnippet: parsed.snippet,
+    rawText: parsed.normalizedText,
     provider: parsed.provider,
     parsedAmountPkr: parsed.amountPkr,
     parsedTid: parsed.tid,
@@ -5431,18 +5495,27 @@ app.post('/api/admin/payments/manual', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER'
     adminNotes: adminNotes || undefined
   });
 
+  const alertId = typeof body.alertId === 'string' ? body.alertId.trim() : '';
+  let finalCreated = created;
+  if (alertId && status === 'Verified') {
+    const matchedRes = db.manuallyMatchAlertToPayment(alertId, created.id, actor.name);
+    if (matchedRes?.payment) {
+      finalCreated = matchedRes.payment;
+    }
+  }
+
   db.logActivity({
     userId: actor.userId,
     userName: actor.name,
     userRole: actor.role,
     action: 'PAYMENT_MANUAL_CREATED',
     entityType: 'Payment',
-    entityId: created.id,
-    details: `Recorded manual payment ${created.invoiceNumber} (${created.payerName}, PKR ${created.amountPkr.toLocaleString()}, ${created.status}).`,
+    entityId: finalCreated.id,
+    details: `Recorded manual payment ${finalCreated.invoiceNumber} (${finalCreated.payerName}, PKR ${finalCreated.amountPkr.toLocaleString()}, ${finalCreated.status})${alertId ? ' from email alert' : ''}.`,
     ipAddress: getClientIp(req)
   });
 
-  res.status(201).json(created);
+  res.status(201).json(finalCreated);
 });
 
 app.patch('/api/admin/payments/:id/decision', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), async (req, res) => {
@@ -5528,6 +5601,7 @@ app.post('/api/admin/payments/ingest-test-email', requireAuth(['ADMIN']), async 
     sender,
     subject,
     bodySnippet: parsed.snippet,
+    rawText: parsed.normalizedText,
     provider: parsed.provider,
     parsedAmountPkr: parsed.amountPkr,
     parsedTid: parsed.tid,

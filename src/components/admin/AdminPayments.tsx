@@ -52,10 +52,14 @@ export const AdminPayments: React.FC = () => {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('All');
   const [sourceFilter, setSourceFilter] = useState<string>('All');
+  const [alertSearch, setAlertSearch] = useState('');
+  const [alertProviderFilter, setAlertProviderFilter] = useState<string>('All');
+  const [alertMatchFilter, setAlertMatchFilter] = useState<string>('All');
 
   // Interactive Modals
   const [receiptModalData, setReceiptModalData] = useState<PrintablePaymentReceiptData | null>(null);
   const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
+  const [viewingAlert, setViewingAlert] = useState<PaymentAlertRecord | null>(null);
   const [decisionTarget, setDecisionTarget] = useState<{
     payment: PaymentRecord;
     decision: 'Verified' | 'Rejected';
@@ -78,7 +82,8 @@ export const AdminPayments: React.FC = () => {
     transactionId: '',
     referenceCode: '',
     status: 'Verified' as PaymentStatus,
-    adminNotes: ''
+    adminNotes: '',
+    alertId: ''
   });
   const [savingManual, setSavingManual] = useState(false);
 
@@ -164,9 +169,9 @@ const WEBHOOK_SECRET = "${secret}";
 
 function forwardNewPaymentAlerts() {
   const props = PropertiesService.getScriptProperties();
-  // Search recent payment notification emails (last 2 days)
-  const query = 'newer_than:2d (easypaisa OR jazzcash OR raast OR "transaction id" OR "tid" OR "payment received" OR "funds received" OR "trx id" OR "money received" OR nayapay OR sadapay OR meezan OR hbl OR ubl OR mcb)';
-  const threads = GmailApp.search(query, 0, 25);
+  // Search recent payment notification emails (last 7 days, excluding NexGen outbound receipts)
+  const query = 'newer_than:7d (easypaisa OR telenorbank OR "992191268" OR jazzcash OR raast OR "transaction id" OR "trx id" OR "tid" OR "payment received" OR "funds received" OR "amount received" OR nayapay OR sadapay OR meezan OR hbl OR ubl OR mcb) -subject:"Official Payment Receipt"';
+  const threads = GmailApp.search(query, 0, 40);
 
   for (let i = 0; i < threads.length; i++) {
     const messages = threads[i].getMessages();
@@ -371,9 +376,13 @@ function authorizeAndTestWebhook() {
         transactionId: '',
         referenceCode: '',
         status: 'Verified',
-        adminNotes: ''
+        adminNotes: '',
+        alertId: ''
       });
       addToast(`Recorded invoice ${data.invoiceNumber}!`, 'success');
+      if (manualForm.alertId) {
+        await loadData();
+      }
       triggerRealtimeSync(false);
     } catch (err: any) {
       addToast(err.message || 'Could not record payment.', 'error');
@@ -490,15 +499,60 @@ function authorizeAndTestWebhook() {
     });
   }, [payments, search, statusFilter, sourceFilter]);
 
+  const filteredAlerts = useMemo(() => {
+    const q = alertSearch.trim().toLowerCase();
+    return alerts.filter(a => {
+      if (alertProviderFilter !== 'All' && a.provider !== alertProviderFilter) return false;
+      if (alertMatchFilter !== 'All' && (a.matchedStatus || 'Unmatched') !== alertMatchFilter) return false;
+      if (!q) return true;
+      return (
+        (a.subject || '').toLowerCase().includes(q) ||
+        (a.sender || '').toLowerCase().includes(q) ||
+        (a.parsedTid || '').toLowerCase().includes(q) ||
+        (a.parsedSenderAccount || '').toLowerCase().includes(q) ||
+        (a.bodySnippet || '').toLowerCase().includes(q) ||
+        (a.rawText || '').toLowerCase().includes(q) ||
+        String(a.parsedAmountPkr || '').includes(q)
+      );
+    });
+  }, [alerts, alertSearch, alertProviderFilter, alertMatchFilter]);
+
+  const openLogPaymentFromAlert = (a: PaymentAlertRecord) => {
+    setManualForm({
+      payerName: '',
+      payerEmail: '',
+      payerPhone: a.parsedSenderAccount || '',
+      payerCity: 'Sialkot',
+      sourceType: 'membership',
+      purpose: 'Official Council Membership Fee',
+      amountPkr: a.parsedAmountPkr || config?.membershipFeePkr || 2000,
+      channel:
+        a.provider === 'Easypaisa'
+          ? 'Easypaisa Merchant QR'
+          : a.provider === 'JazzCash'
+          ? 'JazzCash'
+          : 'Raast / Bank Transfer',
+      transactionId: a.parsedTid || '',
+      referenceCode: '',
+      status: 'Verified',
+      adminNotes: `Recorded from ${a.provider} email alert (${a.subject || a.sender || 'Webhook'}).`,
+      alertId: a.id
+    });
+    setViewingAlert(null);
+    setShowManualModal(true);
+  };
+
   const stats = useMemo(() => {
     const verifiedList = payments.filter(p => p.status === 'Verified');
     const pendingList = payments.filter(p => p.status === 'Pending Verification');
     const unmatchedAlerts = alerts.filter(a => a.matchedStatus === 'Unmatched');
+    const easypaisaAlerts = alerts.filter(a => a.provider === 'Easypaisa').length;
     return {
       totalCollected: verifiedList.reduce((acc, p) => acc + (Number(p.amountPkr) || 0), 0),
       verifiedCount: verifiedList.length,
       pendingCount: pendingList.length,
-      unmatchedAlertsCount: unmatchedAlerts.length
+      unmatchedAlertsCount: unmatchedAlerts.length,
+      easypaisaAlertsCount: easypaisaAlerts
     };
   }, [payments, alerts]);
 
@@ -532,7 +586,21 @@ function authorizeAndTestWebhook() {
           <button
             type="button"
             onClick={() => {
-              setManualForm(prev => ({ ...prev, amountPkr: config?.membershipFeePkr || 2000 }));
+              setManualForm({
+                payerName: '',
+                payerEmail: '',
+                payerPhone: '',
+                payerCity: 'Sialkot',
+                sourceType: 'membership',
+                purpose: 'Official Council Membership Fee',
+                amountPkr: config?.membershipFeePkr || 2000,
+                channel: 'Easypaisa Merchant QR',
+                transactionId: '',
+                referenceCode: '',
+                status: 'Verified',
+                adminNotes: '',
+                alertId: ''
+              });
               setShowManualModal(true);
             }}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer shadow-xs"
@@ -628,10 +696,10 @@ function authorizeAndTestWebhook() {
           }`}
         >
           <Mail className="w-3.5 h-3.5" />
-          <span>Incoming Email Alerts</span>
+          <span>Fetched Payment Emails ({alerts.length})</span>
           {stats.unmatchedAlertsCount > 0 && (
             <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold">
-              {stats.unmatchedAlertsCount}
+              {stats.unmatchedAlertsCount} new
             </span>
           )}
         </button>
@@ -889,25 +957,67 @@ function authorizeAndTestWebhook() {
       {/* TAB 2: INCOMING EMAIL ALERTS FEED */}
       {subTab === 'alerts' && (
         <div className="space-y-4">
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="font-serif font-bold text-base text-slate-900">
-                Captured Payment Alert Emails (Gmail Webhook Feed)
-              </h2>
-              <p className="text-xs text-slate-500">
-                Every Easypaisa, JazzCash, Raast, or bank alert forwarded by your Google Apps Script appears here automatically.
-              </p>
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-serif font-bold text-base text-slate-900">
+                  Fetched Easypaisa &amp; Bank Payment Emails (Gmail Live Feed)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  All Easypaisa ({stats.easypaisaAlertsCount}), JazzCash, Raast, and bank payment alert emails fetched from Gmail are stored here with full email text &amp; TID extraction.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {isSuperOrAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTestEmailModal(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Terminal className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Paste / Fetch Test Email</span>
+                  </button>
+                )}
+              </div>
             </div>
-            {isSuperOrAdmin && (
-              <button
-                type="button"
-                onClick={() => setShowTestEmailModal(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold cursor-pointer"
-              >
-                <Terminal className="w-3.5 h-3.5 text-amber-300" />
-                <span>Paste / Test Email Parser</span>
-              </button>
-            )}
+
+            <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={alertSearch}
+                  onChange={e => setAlertSearch(e.target.value)}
+                  placeholder="Search Easypaisa email, TID, PKR amount, sender phone..."
+                  className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-indigo-300"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={alertProviderFilter}
+                  onChange={e => setAlertProviderFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium bg-white"
+                >
+                  <option value="All">All Providers ({alerts.length})</option>
+                  <option value="Easypaisa">Easypaisa ({stats.easypaisaAlertsCount})</option>
+                  <option value="JazzCash">JazzCash</option>
+                  <option value="Raast">Raast / NayaPay / SadaPay</option>
+                  <option value="Bank">Bank Transfer</option>
+                  <option value="Other">Other</option>
+                </select>
+
+                <select
+                  value={alertMatchFilter}
+                  onChange={e => setAlertMatchFilter(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-medium bg-white"
+                >
+                  <option value="All">All Match States</option>
+                  <option value="Unmatched">Unmatched ({stats.unmatchedAlertsCount})</option>
+                  <option value="Matched">Matched</option>
+                </select>
+              </div>
+            </div>
           </div>
 
           <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
@@ -917,27 +1027,37 @@ function authorizeAndTestWebhook() {
                   <tr>
                     <th className="py-3 px-4 font-semibold">Provider &amp; Time</th>
                     <th className="py-3 px-4 font-semibold">Parsed Amount &amp; TID</th>
-                    <th className="py-3 px-4 font-semibold">Subject &amp; Alert Snippet</th>
+                    <th className="py-3 px-4 font-semibold">Subject &amp; Fetched Email Body</th>
                     <th className="py-3 px-4 font-semibold">Match Status</th>
                     <th className="py-3 px-4 font-semibold text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700">
-                  {alerts.length === 0 ? (
+                  {filteredAlerts.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="py-12 text-center text-slate-400">
-                        No payment emails captured yet. Configure the 24/7 Apps Script under &quot;24/7 Apps Script &amp; QR Setup&quot; or click &quot;Paste / Test Email Parser&quot;.
+                        {alerts.length === 0
+                          ? 'No payment emails fetched yet. Configure your Gmail Apps Script in "24/7 Apps Script & QR Setup" or click "Paste / Fetch Test Email".'
+                          : 'No fetched emails match your current filter.'}
                       </td>
                     </tr>
                   ) : (
-                    alerts.map(a => (
+                    filteredAlerts.map(a => (
                       <tr key={a.id} className="hover:bg-slate-50/70">
                         <td className="py-3.5 px-4 whitespace-nowrap">
-                          <span className="inline-block px-2 py-0.5 rounded bg-indigo-50 text-indigo-900 font-bold text-[10.5px] border border-indigo-100">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded font-bold text-[10.5px] border ${
+                              a.provider === 'Easypaisa'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : a.provider === 'JazzCash'
+                                ? 'bg-rose-50 text-rose-800 border-rose-200'
+                                : 'bg-indigo-50 text-indigo-900 border-indigo-100'
+                            }`}
+                          >
                             {a.provider}
                           </span>
                           <span className="text-[10.5px] text-slate-500 block mt-1">
-                            {new Date(a.receivedAt).toLocaleString()}
+                            {new Date(a.emailDate || a.receivedAt).toLocaleString()}
                           </span>
                         </td>
                         <td className="py-3.5 px-4 whitespace-nowrap">
@@ -947,11 +1067,25 @@ function authorizeAndTestWebhook() {
                           <span className="font-mono text-[11px] text-slate-800 block mt-0.5">
                             TID: {a.parsedTid || 'Not detected'}
                           </span>
+                          {a.parsedSenderAccount && (
+                            <span className="font-mono text-[10.5px] text-slate-500 block mt-0.5">
+                              Sender: {a.parsedSenderAccount}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 max-w-md">
-                          <strong className="text-slate-900 block truncate">{a.subject}</strong>
+                          <button
+                            type="button"
+                            onClick={() => setViewingAlert(a)}
+                            className="font-bold text-slate-900 hover:text-indigo-800 text-left block truncate max-w-full cursor-pointer"
+                            title="Click to read complete fetched email"
+                          >
+                            {a.subject || 'Payment Notification'}
+                          </button>
                           <span className="text-[10.5px] text-slate-500 block truncate">From: {a.sender}</span>
-                          <p className="text-[11px] text-slate-600 line-clamp-2 mt-1">{a.bodySnippet}</p>
+                          <p className="text-[11px] text-slate-600 line-clamp-2 mt-1">
+                            {a.rawText || a.bodySnippet}
+                          </p>
                         </td>
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           {a.matchedStatus === 'Matched' ? (
@@ -973,18 +1107,36 @@ function authorizeAndTestWebhook() {
                         </td>
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setViewingAlert(a)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                              title="Read Full Email"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
                             {a.matchedStatus === 'Unmatched' && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setMatchingAlert(a);
-                                  setSelectedMatchPaymentId(pendingPaymentsList[0]?.id || '');
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-[11px] font-semibold cursor-pointer"
-                              >
-                                <Link2 className="w-3.5 h-3.5" />
-                                <span>Link to Invoice</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMatchingAlert(a);
+                                    setSelectedMatchPaymentId(pendingPaymentsList[0]?.id || '');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <Link2 className="w-3.5 h-3.5" />
+                                  <span>Link Invoice</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openLogPaymentFromAlert(a)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Log Payment</span>
+                                </button>
+                              </>
                             )}
                             {isSuperOrAdmin && (
                               <button
@@ -1356,9 +1508,17 @@ function authorizeAndTestWebhook() {
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl my-8 text-xs">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="font-serif font-bold text-lg text-slate-900">Record Manual Fee / Payment</h3>
+              <h3 className="font-serif font-bold text-lg text-slate-900">
+                {manualForm.alertId ? 'Log Payment from Fetched Email' : 'Record Manual Fee / Payment'}
+              </h3>
               <button onClick={() => setShowManualModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
             </div>
+
+            {manualForm.alertId && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-medium">
+                Pre-filled from fetched payment email alert — saving will automatically mark this email alert as <strong>Matched</strong>.
+              </div>
+            )}
 
             <form onSubmit={handleCreateManualPayment} className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1610,6 +1770,124 @@ function authorizeAndTestWebhook() {
               alt="Payment Screenshot Proof"
               className="w-full max-h-[75vh] object-contain rounded-2xl border border-slate-200 bg-slate-50"
             />
+          </div>
+        </div>
+      )}
+
+      {/* FULL FETCHED EMAIL READER MODAL */}
+      {viewingAlert && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setViewingAlert(null)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-2xl w-full p-6 space-y-4 shadow-2xl my-8 text-xs"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div>
+                <div className="flex items-center gap-2 mb-1">
+                  <span
+                    className={`inline-block px-2.5 py-0.5 rounded font-bold text-[10.5px] border ${
+                      viewingAlert.provider === 'Easypaisa'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : viewingAlert.provider === 'JazzCash'
+                        ? 'bg-rose-50 text-rose-800 border-rose-200'
+                        : 'bg-indigo-50 text-indigo-900 border-indigo-100'
+                    }`}
+                  >
+                    {viewingAlert.provider}
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                      viewingAlert.matchedStatus === 'Matched'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-900'
+                    }`}
+                  >
+                    {viewingAlert.matchedStatus || 'Unmatched'}
+                  </span>
+                </div>
+                <h3 className="font-serif font-bold text-lg text-slate-900">
+                  {viewingAlert.subject || 'Fetched Payment Email'}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  From: <strong className="text-slate-700">{viewingAlert.sender || 'Unknown'}</strong> ·{' '}
+                  {new Date(viewingAlert.emailDate || viewingAlert.receivedAt).toLocaleString()}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewingAlert(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer text-sm p-1"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-2xl p-3.5">
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Amount</span>
+                <strong className="text-emerald-800 text-sm">
+                  {viewingAlert.parsedAmountPkr ? `PKR ${viewingAlert.parsedAmountPkr.toLocaleString()}` : 'Not detected'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Transaction ID</span>
+                <strong className="font-mono text-indigo-950">{viewingAlert.parsedTid || 'Not detected'}</strong>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Sender A/C</span>
+                <strong className="font-mono text-slate-800">{viewingAlert.parsedSenderAccount || '—'}</strong>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Linked Invoice</span>
+                <strong className="font-mono text-slate-800">{viewingAlert.matchedInvoiceNumber || 'Unlinked'}</strong>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-bold uppercase tracking-wider text-[10px] text-slate-500 mb-1.5">
+                Complete Fetched Email Body
+              </label>
+              <pre className="bg-slate-950 text-slate-100 rounded-2xl p-4 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap max-h-72 overflow-y-auto border border-slate-800">
+                {viewingAlert.rawText || viewingAlert.bodySnippet || 'No text body available.'}
+              </pre>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              {viewingAlert.matchedStatus === 'Unmatched' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewingAlert(null);
+                      setMatchingAlert(viewingAlert);
+                      setSelectedMatchPaymentId(pendingPaymentsList[0]?.id || '');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-950 border border-indigo-200 font-bold cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>Link to Pending Invoice</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openLogPaymentFromAlert(viewingAlert)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Record Verified Payment from Email</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setViewingAlert(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

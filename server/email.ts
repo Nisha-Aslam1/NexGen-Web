@@ -162,7 +162,13 @@ const ALLOWED_EMAIL_TAGS = new Set([
   'blockquote',
   'a',
   'hr',
-  'font'
+  'font',
+  'table',
+  'thead',
+  'tbody',
+  'tr',
+  'td',
+  'th'
 ]);
 
 const VOID_EMAIL_TAGS = new Set(['br', 'hr']);
@@ -177,12 +183,28 @@ const ALLOWED_CSS_PROPERTIES = new Set([
   'text-decoration',
   'text-align',
   'line-height',
+  'letter-spacing',
+  'text-transform',
+  'display',
+  'width',
+  'max-width',
+  'vertical-align',
   'margin',
   'margin-top',
   'margin-bottom',
+  'margin-left',
+  'margin-right',
   'padding',
+  'padding-top',
+  'padding-bottom',
   'padding-left',
-  'border-left'
+  'padding-right',
+  'border',
+  'border-top',
+  'border-bottom',
+  'border-left',
+  'border-right',
+  'border-radius'
 ]);
 
 const FONT_SIZE_MAP: Record<string, string> = {
@@ -314,10 +336,25 @@ export function sanitizeEmailBodyHtml(rawHtml: string): string {
       }
     }
 
-    if ((tag === 'p' || tag === 'div' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') && attrMap.align) {
+    if ((tag === 'p' || tag === 'div' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'td' || tag === 'th') && attrMap.align) {
       const cleanAlign = attrMap.align.toLowerCase();
       if (['left', 'center', 'right', 'justify'].includes(cleanAlign)) {
-        inlineStyles.push(`text-align: ${cleanAlign}`);
+        safeAttrs.push(`align="${cleanAlign}"`);
+      }
+    }
+
+    if (tag === 'table') {
+      safeAttrs.push('role="presentation"');
+      if (attrMap.width && /^\d{1,4}(%|px)?$/.test(attrMap.width)) safeAttrs.push(`width="${attrMap.width}"`);
+      if (attrMap.cellspacing && /^\d{1,2}$/.test(attrMap.cellspacing)) safeAttrs.push(`cellspacing="${attrMap.cellspacing}"`);
+      if (attrMap.cellpadding && /^\d{1,2}$/.test(attrMap.cellpadding)) safeAttrs.push(`cellpadding="${attrMap.cellpadding}"`);
+      if (attrMap.border === '0') safeAttrs.push('border="0"');
+    }
+
+    if (tag === 'td' || tag === 'th') {
+      if (attrMap.width && /^\d{1,4}(%|px)?$/.test(attrMap.width)) safeAttrs.push(`width="${attrMap.width}"`);
+      if (attrMap.valign && ['top', 'middle', 'bottom'].includes(attrMap.valign.toLowerCase())) {
+        safeAttrs.push(`valign="${attrMap.valign.toLowerCase()}"`);
       }
     }
 
@@ -1055,6 +1092,177 @@ export function buildVolunteerApprovalEmail(opts: VolunteerApprovalEmailOptions)
   };
 }
 
+export interface MembershipApplicationReceivedEmailOptions {
+  memberName: string;
+  referenceCode: string;
+  membershipTier?: string;
+  committee?: string;
+  city?: string;
+  invoiceNumber?: string;
+  receiptNumber?: string;
+  amountPkr?: number;
+  paymentChannel?: string;
+  transactionId?: string;
+  paymentStatus?: string;
+  merchantTillNumber?: string;
+  siteUrl?: string;
+}
+
+export function buildMembershipApplicationReceivedEmail(opts: MembershipApplicationReceivedEmailOptions): {
+  subject: string;
+  html: string;
+  message: string;
+  buttons: EmailButton[];
+} {
+  const rawName = String(opts.memberName || 'Applicant').trim() || 'Applicant';
+  const safeName = escapeHtml(rawName);
+  const safeRef = escapeHtml(String(opts.referenceCode || '').trim());
+  const safeTier = escapeHtml(String(opts.membershipTier || 'General Member').trim());
+  const safeCommittee = escapeHtml(String(opts.committee || 'Council Wing').trim());
+  const safeCity = escapeHtml(String(opts.city || 'Pakistan').trim());
+  const safeInvoice = opts.invoiceNumber ? escapeHtml(opts.invoiceNumber) : '';
+  const safeReceipt = opts.receiptNumber ? escapeHtml(opts.receiptNumber) : '';
+  const safeChannel = escapeHtml(opts.paymentChannel || 'Easypaisa Merchant QR');
+  const safeTill = escapeHtml(opts.merchantTillNumber || '992191268');
+  const safeTid = escapeHtml(opts.transactionId || 'Attached Proof / Under Verification');
+  const isPaidVerified = opts.paymentStatus === 'Verified';
+  const safePayStatus = escapeHtml(
+    isPaidVerified ? 'PAID & VERIFIED' : opts.paymentStatus || 'Pending Verification'
+  );
+  const amountFormatted = opts.amountPkr ? `PKR ${Number(opts.amountPkr).toLocaleString()}` : 'PKR 2,000';
+
+  let base = String(opts.siteUrl || 'https://nexgencouncil.bond').trim().replace(/\/+$/, '');
+  if (!base || /localhost|127\.0\.0\.1/i.test(base)) {
+    base = 'https://nexgencouncil.bond';
+  }
+  const trackUrl = `${base}/track?code=${encodeURIComponent(opts.referenceCode)}`;
+
+  const subject = isPaidVerified
+    ? `Membership Application & Verified Receipt (${opts.referenceCode}) — NexGen Council`
+    : `Membership Application & Invoice (${opts.referenceCode}) — NexGen Council`;
+
+  const buttons: EmailButton[] = [
+    {
+      id: 'track_membership_status',
+      label: isPaidVerified ? 'Track Dossier & Print Paid Receipt →' : 'Track Status & Print Invoice →',
+      url: trackUrl,
+      style: 'amber',
+      align: 'center'
+    }
+  ];
+
+  const html = `
+    <p style="margin: 0 0 14px 0; font-size: 16px; color: #ffffff; font-weight: 700;">
+      Dear ${safeName},
+    </p>
+    <p style="margin: 0 0 16px 0; color: #e2e8f0; font-size: 14.5px; line-height: 1.65;">
+      Thank you for submitting your official membership application to <strong style="color: #fbbf24;">NexGen Women Empowerment &amp; Youth Leadership Council</strong>. Your dossier has been registered with the Office of Membership &amp; Secretariat Review.
+    </p>
+
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin: 18px 0; background-color: #020617; border: 1px solid #334155; border-left: 4px solid #f59e0b; border-radius: 12px;">
+      <tr>
+        <td style="padding: 16px 18px 10px 18px; border-bottom: 1px solid #1e293b;">
+          <div style="font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: #fbbf24;">
+            Official Membership Dossier Summary
+          </div>
+          <div style="font-size: 18px; font-weight: 800; color: #ffffff; margin-top: 4px; font-family: monospace;">
+            ${safeRef}
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding: 12px 18px 16px 18px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="4" border="0" style="font-size: 13px; color: #e2e8f0;">
+            <tr><td width="42%" style="color: #94a3b8;">Applicant Name:</td><td style="color: #ffffff; font-weight: 700;">${safeName}</td></tr>
+            <tr><td style="color: #94a3b8;">Membership Tier:</td><td style="color: #fbbf24; font-weight: 700;">${safeTier}</td></tr>
+            <tr><td style="color: #94a3b8;">Preferred Wing / Committee:</td><td style="color: #ffffff;">${safeCommittee}</td></tr>
+            <tr><td style="color: #94a3b8;">City / Chapter:</td><td style="color: #ffffff;">${safeCity}</td></tr>
+            <tr><td style="color: #94a3b8;">Application Status:</td><td style="color: #fbbf24; font-weight: 700;">Under Secretariat Review</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+
+    ${
+      safeInvoice
+        ? `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin: 18px 0; background-color: #020617; border: 1px solid ${isPaidVerified ? '#065f46' : '#334155'}; border-left: 4px solid ${isPaidVerified ? '#10b981' : '#6366f1'}; border-radius: 12px;">
+            <tr>
+              <td style="padding: 14px 18px 10px 18px; border-bottom: 1px solid #1e293b;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+                  <tr>
+                    <td>
+                      <div style="font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: ${isPaidVerified ? '#34d399' : '#a5b4fc'};">
+                        ${isPaidVerified ? 'Official Paid Fee Receipt' : 'Proforma Membership Fee Invoice'}
+                      </div>
+                      <div style="font-size: 15px; font-weight: 700; color: #ffffff; margin-top: 2px; font-family: monospace;">
+                        ${safeReceipt || safeInvoice}
+                      </div>
+                    </td>
+                    <td align="right" valign="middle">
+                      <span style="display: inline-block; padding: 4px 10px; border-radius: 999px; background-color: ${isPaidVerified ? '#064e3b' : '#451a03'}; color: ${isPaidVerified ? '#34d399' : '#fbbf24'}; font-size: 10px; font-weight: 800; text-transform: uppercase;">
+                        ${safePayStatus}
+                      </span>
+                    </td>
+                  </tr>
+                </table>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding: 12px 18px 16px 18px;">
+                <table role="presentation" width="100%" cellspacing="0" cellpadding="4" border="0" style="font-size: 13px; color: #e2e8f0;">
+                  <tr><td width="42%" style="color: #94a3b8;">Invoice Number:</td><td style="color: #ffffff; font-family: monospace;">${safeInvoice}</td></tr>
+                  ${safeReceipt ? `<tr><td style="color: #94a3b8;">Official Receipt #:</td><td style="color: #34d399; font-family: monospace; font-weight: 700;">${safeReceipt}</td></tr>` : ''}
+                  <tr><td style="color: #94a3b8;">Fee Amount:</td><td style="color: #ffffff; font-weight: 700;">${escapeHtml(amountFormatted)}</td></tr>
+                  <tr><td style="color: #94a3b8;">Merchant Channel:</td><td style="color: #ffffff;">${safeChannel} (Till ${safeTill})</td></tr>
+                  <tr><td style="color: #94a3b8;">Transaction ID (TID):</td><td style="color: #fbbf24; font-family: monospace;">${safeTid}</td></tr>
+                </table>
+              </td>
+            </tr>
+          </table>`
+        : ''
+    }
+
+    <div style="margin: 16px 0; padding: 14px 16px; background-color: #1e293b; border-radius: 10px; font-size: 13px; color: #e2e8f0; line-height: 1.65;">
+      <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #fbbf24; margin-bottom: 6px;">
+        What Happens Next
+      </div>
+      <div><strong>1. Payment Reconciliation:</strong> ${isPaidVerified ? 'Your fee payment has already been verified and settled.' : 'If pending, our automated alert verifier &amp; Treasury team will verify your TID against Easypaisa Merchant statement shortly.'}</div>
+      <div><strong>2. Committee Review (24–48 Hours):</strong> The Membership Committee evaluates your credentials and regional wing placement.</div>
+      <div><strong>3. Official Induction:</strong> Upon approval, you will receive your Welcome Induction Notice, Digital Member ID Card access, and Official Appointment credentials.</div>
+    </div>
+
+    <p style="margin: 16px 0 0 0; color: #cbd5e1; font-size: 13.5px; line-height: 1.6;">
+      Warm institutional regards,<br />
+      <strong style="color: #ffffff;">Office of Membership &amp; Council Secretariat</strong><br />
+      <span style="color: #94a3b8;">NexGen Women Empowerment &amp; Youth Leadership Council</span>
+    </p>
+  `.trim();
+
+  const message = [
+    `Dear ${rawName},`,
+    '',
+    'Thank you for submitting your official membership application to NexGen Women Empowerment & Youth Leadership Council.',
+    '',
+    `Reference Code: ${opts.referenceCode}`,
+    `Membership Tier: ${opts.membershipTier || 'General Member'}`,
+    `Wing / Committee: ${opts.committee || 'Council Wing'}`,
+    `City / Chapter: ${opts.city || 'Pakistan'}`,
+    opts.invoiceNumber ? `Invoice #: ${opts.invoiceNumber}` : '',
+    opts.receiptNumber ? `Receipt #: ${opts.receiptNumber}` : '',
+    opts.amountPkr ? `Membership Fee: PKR ${Number(opts.amountPkr).toLocaleString()} (${opts.paymentStatus || 'Pending Verification'})` : '',
+    opts.transactionId ? `Transaction ID (TID): ${opts.transactionId}` : '',
+    '',
+    `Track your status and view/print your invoice or receipt anytime at: ${trackUrl}`,
+    '',
+    'Office of Membership & Council Secretariat',
+    'NexGen Women Empowerment & Youth Leadership Council'
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return { subject, html, message, buttons };
+}
+
 export interface MembershipApprovalEmailOptions {
   memberName: string;
   referenceCode: string;
@@ -1077,7 +1285,6 @@ export function buildMembershipApprovalEmail(opts: MembershipApprovalEmailOption
   hasValidWhatsappLink: boolean;
 } {
   const rawName = String(opts.memberName || 'Council Member').trim() || 'Council Member';
-  const firstName = rawName.split(/\s+/)[0] || rawName;
   const safeFullName = escapeHtml(rawName);
   const safeRef = escapeHtml(String(opts.referenceCode || 'NXG-MEM').trim());
   const safeMemberNo = escapeHtml(String(opts.membershipNumber || opts.referenceCode || 'NXG-M').trim());
@@ -1088,14 +1295,19 @@ export function buildMembershipApprovalEmail(opts: MembershipApprovalEmailOption
     opts.customNote && opts.customNote.trim()
       ? escapeHtml(opts.customNote.trim()).replace(/\n/g, '<br />')
       : '';
-  const siteUrl = (opts.siteUrl || 'https://nexgencouncil.bond').trim().replace(/\/+$/, '');
+
+  let siteUrl = (opts.siteUrl || 'https://nexgencouncil.bond').trim().replace(/\/+$/, '');
+  if (!siteUrl || /localhost|127\.0\.0\.1/i.test(siteUrl)) {
+    siteUrl = 'https://nexgencouncil.bond';
+  }
+  const trackUrl = `${siteUrl}/track?code=${encodeURIComponent(opts.referenceCode)}`;
 
   const cleanedLink = typeof opts.whatsappGroupLink === 'string' ? opts.whatsappGroupLink.trim() : '';
   const validatedWhatsappUrl = cleanedLink ? sanitizeSafeLinkUrl(cleanedLink) : null;
   const shouldIncludeWhatsappButton = Boolean(opts.includeWhatsappInvite && validatedWhatsappUrl);
 
-  const subject = `🎉 Welcome to Official Membership, ${firstName}! — NexGen Council 🌟`;
-  const buttonLabel = (opts.whatsappGroupLabel || '💬 Join Official Members WhatsApp Group →').trim();
+  const subject = `Official Membership Approval & Induction — ${rawName} | NexGen Council`;
+  const buttonLabel = (opts.whatsappGroupLabel || 'Join Official Members WhatsApp Group →').trim();
 
   const buttons: EmailButton[] = [];
   if (shouldIncludeWhatsappButton && validatedWhatsappUrl) {
@@ -1107,82 +1319,109 @@ export function buildMembershipApprovalEmail(opts: MembershipApprovalEmailOption
       align: 'center'
     });
   }
+  buttons.push({
+    id: 'claim_member_id_card',
+    label: 'Claim Digital Member ID Card & Credentials →',
+    url: trackUrl,
+    style: shouldIncludeWhatsappButton ? 'primary' : 'amber',
+    align: 'center'
+  });
 
   const html = `
-    <p style="margin: 0 0 16px 0; font-size: 16px; color: #ffffff; font-weight: 700;">
-      🎉 Dear ${safeFullName}, Congratulations &amp; Welcome! 🌟
+    <p style="margin: 0 0 14px 0; font-size: 16px; color: #ffffff; font-weight: 700;">
+      Dear ${safeFullName},
     </p>
     <p style="margin: 0 0 16px 0; color: #e2e8f0; font-size: 15px; line-height: 1.65;">
-      We are proud to confirm that your official membership application with
-      <strong style="color: #fbbf24;">NexGen Women Empowerment &amp; Youth Leadership Council</strong>
-      has been <strong style="color: #34d399;">APPROVED</strong> by the Council Secretariat! 🙌✨
-    </p>
-    <p style="margin: 0 0 16px 0; color: #e2e8f0; font-size: 15px; line-height: 1.65;">
-      You are now formally inducted into our leadership network. You may immediately claim your official QR-Verified Digital Member ID Card via our portal at
-      <a href="${escapeHtml(siteUrl)}/track?code=${encodeURIComponent(opts.referenceCode)}" style="color: #fbbf24; text-decoration: underline;">${escapeHtml(siteUrl)}/track</a>.
+      On behalf of the Executive Directorate and Membership Committee, we are honored to inform you that your application for official induction into <strong style="color: #fbbf24;">NexGen Women Empowerment &amp; Youth Leadership Council</strong> has been <strong style="color: #34d399;">OFFICIALLY APPROVED</strong>.
     </p>
 
-    <div style="margin: 18px 0; padding: 16px 18px; background-color: #020617; border: 1px solid #334155; border-left: 4px solid #f59e0b; border-radius: 10px;">
-      <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #fbbf24; margin-bottom: 10px;">
-        🏅 Official Membership Credentials
-      </div>
-      <div style="font-size: 14px; color: #f8fafc; line-height: 1.75;">
-        <div><strong>👤 Member Name:</strong> ${safeFullName}</div>
-        <div><strong>🪪 Membership ID:</strong> ${safeMemberNo} (Ref: ${safeRef})</div>
-        <div><strong>🎖️ Membership Tier:</strong> <span style="color: #fbbf24; font-weight: 700;">${safeTier}</span></div>
-        <div><strong>🏛️ Assigned Wing / Committee:</strong> ${safeCommittee}</div>
-        <div><strong>📍 Regional Chapter:</strong> ${safeCity}</div>
-        <div><strong>✅ Standing:</strong> <span style="color: #34d399; font-weight: 700;">Active Inducted Member</span></div>
-      </div>
-    </div>
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin: 20px 0; background-color: #020617; border: 1px solid #334155; border-left: 4px solid #f59e0b; border-radius: 12px;">
+      <tr>
+        <td style="padding: 16px 18px 10px 18px; border-bottom: 1px solid #1e293b;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
+            <tr>
+              <td>
+                <div style="font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: #fbbf24;">
+                  Official Membership Credentials
+                </div>
+                <div style="font-size: 17px; font-weight: 800; color: #ffffff; margin-top: 3px; font-family: monospace;">
+                  ${safeMemberNo}
+                </div>
+              </td>
+              <td align="right" valign="middle">
+                <span style="display: inline-block; padding: 4px 11px; border-radius: 999px; background-color: #064e3b; color: #34d399; font-size: 10px; font-weight: 800; text-transform: uppercase;">
+                  ACTIVE INDUCTED MEMBER
+                </span>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding: 12px 18px 16px 18px;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="4" border="0" style="font-size: 13.5px; color: #f8fafc;">
+            <tr><td width="40%" style="color: #94a3b8;">Inducted Member:</td><td style="color: #ffffff; font-weight: 700;">${safeFullName}</td></tr>
+            <tr><td style="color: #94a3b8;">Application Ref:</td><td style="color: #cbd5e1; font-family: monospace;">${safeRef}</td></tr>
+            <tr><td style="color: #94a3b8;">Membership Tier:</td><td style="color: #fbbf24; font-weight: 700;">${safeTier}</td></tr>
+            <tr><td style="color: #94a3b8;">Assigned Wing:</td><td style="color: #ffffff;">${safeCommittee}</td></tr>
+            <tr><td style="color: #94a3b8;">Regional Chapter:</td><td style="color: #ffffff;">${safeCity}</td></tr>
+          </table>
+        </td>
+      </tr>
+    </table>
 
     ${
       safeCustomNote
         ? `<blockquote style="margin: 16px 0; padding: 12px 16px; border-left: 3px solid #34d399; background-color: #1e293b; color: #f8fafc; border-radius: 8px; font-size: 14px;">
-            <strong style="color: #34d399;">💌 Note from Membership Committee:</strong><br />
+            <strong style="color: #34d399;">Secretariat Endorsement Note:</strong><br />
             ${safeCustomNote}
           </blockquote>`
         : ''
     }
 
+    <div style="margin: 18px 0; padding: 14px 16px; background-color: #1e293b; border-radius: 10px; font-size: 13px; color: #e2e8f0; line-height: 1.7;">
+      <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #fbbf24; margin-bottom: 6px;">
+        Your Official Membership Privileges
+      </div>
+      <div><strong>1. Digital Member ID Card:</strong> Claim your QR-verified Member ID card &amp; verification record directly from the Secretariat portal using the button below.</div>
+      <div><strong>2. Wing &amp; Committee Participation:</strong> Eligible to attend Council policy briefings, committee sessions, and regional community initiatives.</div>
+      <div><strong>3. Official Fee Receipts &amp; Credentials:</strong> Download verified fee receipts and appointment documentation anytime at <a href="${escapeHtml(trackUrl)}" style="color: #fbbf24; text-decoration: underline;">${escapeHtml(siteUrl)}/track</a>.</div>
+    </div>
+
     ${
       shouldIncludeWhatsappButton
-        ? `<p style="margin: 18px 0 8px 0; color: #e2e8f0; font-size: 15px; line-height: 1.65;">
-            💚 <strong>Next Step — Join Our Official Members WhatsApp Group:</strong><br />
-            Connect with Council leadership, fellow members, committee announcements, and priority cohort invites using the button below 👇
+        ? `<p style="margin: 16px 0 8px 0; color: #e2e8f0; font-size: 14.5px; line-height: 1.65;">
+            <strong>Official Member Onboarding Channel:</strong> Please join the official Members WhatsApp Group using the link below to connect with Council leadership and receive cohort announcements.
           </p>`
-        : `<p style="margin: 18px 0 8px 0; color: #e2e8f0; font-size: 15px; line-height: 1.65;">
-            📩 <strong>What Happens Next?</strong><br />
-            Your Wing Chair and Secretariat coordinators will share upcoming committee meetings, summit passes, and fellowship briefings shortly. Track your membership credentials anytime at
-            <a href="${escapeHtml(siteUrl)}/track" style="color: #fbbf24; text-decoration: underline;">${escapeHtml(siteUrl)}/track</a>. 🌟
-          </p>`
+        : ''
     }
 
     <p style="margin: 18px 0 0 0; color: #cbd5e1; font-size: 14px; line-height: 1.6;">
-      Warmest institutional regards,<br />
-      <strong style="color: #ffffff;">Office of Membership &amp; Council Secretariat</strong><br />
-      <span style="color: #94a3b8;">NexGen Women Empowerment &amp; Youth Leadership Council</span>
+      With highest institutional regards,<br />
+      <strong style="color: #ffffff;">Office of Membership &amp; Executive Secretariat</strong><br />
+      <span style="color: #94a3b8;">NexGen Women Empowerment &amp; Youth Leadership Council — Sialkot, Pakistan</span>
     </p>
   `.trim();
 
   const messageLines = [
-    `🎉 Dear ${rawName}, Congratulations & Welcome to Official Membership! 🌟`,
+    `Dear ${rawName},`,
     '',
-    'Your official membership application with NexGen Women Empowerment & Youth Leadership Council has been APPROVED!',
+    'On behalf of the Executive Directorate and Membership Committee, we are pleased to confirm that your official membership with NexGen Women Empowerment & Youth Leadership Council has been APPROVED.',
     '',
-    '🏅 Official Membership Credentials:',
+    'Official Membership Credentials:',
     `- Member Name: ${rawName}`,
     `- Membership ID: ${opts.membershipNumber || opts.referenceCode} (Ref: ${opts.referenceCode})`,
     `- Membership Tier: ${opts.membershipTier || 'General Member'}`,
-    `- Committee / Wing: ${opts.committee || 'Women Empowerment & Leadership Wing'}`,
+    `- Assigned Wing / Committee: ${opts.committee || 'Women Empowerment & Leadership Wing'}`,
     `- Regional Chapter: ${opts.city || 'National Chapter'}`,
-    '- Standing: Active Inducted Member ✅',
-    opts.customNote?.trim() ? `\n💌 Note from Membership Committee: ${opts.customNote.trim()}` : '',
+    '- Standing: Active Inducted Member',
+    opts.customNote?.trim() ? `\nSecretariat Endorsement Note: ${opts.customNote.trim()}` : '',
     shouldIncludeWhatsappButton
-      ? `\n💚 Join our Official Members WhatsApp Group using the link below!`
-      : `\n📩 Track your membership credentials and claim your Member ID Card at ${siteUrl}/track`,
+      ? `\nJoin Official Members WhatsApp Group: ${validatedWhatsappUrl}`
+      : '',
+    `\nClaim your Digital Member ID Card & view credentials at: ${trackUrl}`,
     '',
-    'Office of Membership & Council Secretariat',
+    'Office of Membership & Executive Secretariat',
     'NexGen Women Empowerment & Youth Leadership Council'
   ].filter(Boolean);
 
