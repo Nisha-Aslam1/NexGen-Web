@@ -7612,7 +7612,40 @@ class Database {
 
     const hasMore = list.length > limit;
     const sliced = hasMore ? list.slice(list.length - limit) : list;
-    return { messages: sliced, hasMore };
+
+    const readStates = (this.data.adminChatReadStates || []).filter(rs => rs.roomId === roomId);
+    const readMap = new Map<string, string>();
+    for (const rs of readStates) {
+      readMap.set(rs.userId, rs.lastReadAt);
+    }
+
+    const candidateUserIds = room.type === 'public'
+      ? (this.data.users || []).map(u => u.id)
+      : (room.memberIds || []);
+
+    const enriched = sliced.map(m => {
+      const seenBy: { userId: string; name: string; readAt: string }[] = [];
+      for (const uid of candidateUserIds) {
+        if (uid === m.senderId) continue;
+        const lastRead = readMap.get(uid);
+        if (lastRead && lastRead >= m.createdAt) {
+          const userRec = (this.data.users || []).find(u => u.id === uid);
+          if (userRec) {
+            seenBy.push({
+              userId: uid,
+              name: userRec.name,
+              readAt: lastRead
+            });
+          }
+        }
+      }
+      return {
+        ...m,
+        seenBy
+      };
+    });
+
+    return { messages: enriched, hasMore };
   }
 
   public addAdminChatMessage(

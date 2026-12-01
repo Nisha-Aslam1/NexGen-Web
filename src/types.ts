@@ -985,6 +985,7 @@ export interface AdminChatMessage {
   createdAt: string;
   editedAt?: string;
   deletedAt?: string;
+  seenBy?: { userId: string; name: string; readAt: string }[];
 }
 
 export interface AdminChatReadState {

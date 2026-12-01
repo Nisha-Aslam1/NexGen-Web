@@ -7670,7 +7670,11 @@ app.delete('/api/admin/chat/rooms/:roomId', requireAuth(ALL_STAFF_ROLES), (req, 
     const existing = db.getAdminChatRoomById(roomId);
     db.deleteAdminChatRoom(roomId, session.userId, session.role);
     if (existing) {
-      broadcastAdminChatToRoomMembers(existing, { type: 'chat:room_deleted', roomId });
+      for (const [, sockets] of adminChatSocketsByUser.entries()) {
+        for (const ws of sockets) {
+          safeWsSend(ws, { type: 'chat:room_deleted', roomId });
+        }
+      }
     }
     res.json({ success: true });
   } catch (err: any) {
@@ -7768,9 +7772,10 @@ app.post('/api/admin/chat/rooms/:roomId/read', requireAuth(ALL_STAFF_ROLES), (re
       return res.status(403).json({ success: false, error: 'Access denied.' });
     }
     const readState = db.markAdminChatRoomRead(roomId, session.userId);
-    broadcastAdminChatToUser(session.userId, {
+    broadcastAdminChatToRoomMembers(room, {
       type: 'chat:room_read',
       roomId,
+      userId: session.userId,
       lastReadAt: readState.lastReadAt
     });
     res.json({ success: true, readState });

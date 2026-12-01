@@ -511,7 +511,37 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
           if (data.type === 'chat:room_read' && data.roomId) {
             const rid = String(data.roomId);
-            setRooms(prev => prev.map(r => (r.id === rid ? { ...r, unreadCount: 0 } : r)));
+            const readerId = String(data.userId || '');
+            const lastRead = String(data.lastReadAt || '');
+            const meId = currentUserRef.current?.id;
+
+            if (readerId === meId) {
+              setRooms(prev => prev.map(r => (r.id === rid ? { ...r, unreadCount: 0 } : r)));
+            }
+
+            if (readerId && readerId !== meId && lastRead) {
+              const readerUser = staffRef.current.find(s => s.id === readerId);
+              if (readerUser) {
+                setMessagesByRoom(prev => {
+                  const existing = prev[rid];
+                  if (!existing || existing.length === 0) return prev;
+                  const updatedMessages = existing.map(m => {
+                    if (m.senderId === readerId) return m;
+                    if (m.createdAt <= lastRead) {
+                      const currentSeen = m.seenBy || [];
+                      if (!currentSeen.some(sb => sb.userId === readerId)) {
+                        return {
+                          ...m,
+                          seenBy: [...currentSeen, { userId: readerId, name: readerUser.name, readAt: lastRead }]
+                        };
+                      }
+                    }
+                    return m;
+                  });
+                  return { ...prev, [rid]: updatedMessages };
+                });
+              }
+            }
             return;
           }
 

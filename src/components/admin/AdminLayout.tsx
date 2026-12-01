@@ -301,27 +301,27 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
       {/* Main Area */}
       <main className="flex-1 flex flex-col overflow-hidden min-w-0">
         {/* Sleek Top Header */}
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-8 flex items-center justify-between flex-shrink-0 z-20">
-          <div className="flex items-center gap-3 sm:gap-4">
+        <header className="h-16 bg-white border-b border-slate-200 px-2.5 sm:px-8 flex items-center justify-between flex-shrink-0 z-20 gap-1.5 sm:gap-4 overflow-x-hidden">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+              className="lg:hidden p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer shrink-0"
               aria-label="Open navigation menu"
             >
               <Menu className="w-5 h-5" />
             </button>
 
-            <div className="flex items-center gap-2 bg-slate-100 rounded-lg px-3 py-1.5">
-              <Search className="w-3.5 h-3.5 text-slate-400" />
+            <div className="hidden sm:flex items-center gap-2 bg-slate-100 rounded-lg px-2.5 py-1.5">
+              <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <input
                 type="text"
-                placeholder="Search records..."
-                className="bg-transparent text-sm border-none focus:outline-none w-36 sm:w-64 text-slate-600 placeholder:text-slate-400"
+                placeholder="Search..."
+                className="bg-transparent text-xs sm:text-sm border-none focus:outline-none w-24 sm:w-36 md:w-56 text-slate-600 placeholder:text-slate-400"
               />
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-4">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
             {/* Realtime Status Indicator */}
             <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs">
               <span className="relative flex h-2 w-2">
@@ -339,10 +339,10 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               onClick={() => triggerRealtimeSync(true)}
               disabled={isSyncing}
               title="Force sync data across server and MongoDB"
-              className="flex items-center gap-1.5 text-xs text-slate-700 hover:text-blue-600 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer font-medium disabled:opacity-50"
+              className="hidden md:flex items-center gap-1.5 text-xs text-slate-700 hover:text-blue-600 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer font-medium disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-blue-600' : 'text-slate-500'}`} />
-              <span className="hidden sm:inline">{isSyncing ? 'Syncing...' : 'Sync'}</span>
+              <span>{isSyncing ? 'Syncing...' : 'Sync'}</span>
             </button>
 
             <button
@@ -355,7 +355,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
 
             <button
               onClick={() => setAdminTab('team-chat')}
-              className="relative p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              className="relative p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer shrink-0"
               title="Open Team Chat"
               aria-label="Team Chat"
             >
@@ -382,7 +382,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
             {canAccessAdminTab('applications', currentUser?.role) && (
               <button
                 onClick={() => setAdminTab('applications')}
-                className="relative p-2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="relative p-2 text-slate-400 hover:text-slate-600 cursor-pointer shrink-0"
                 title="View Applications Queue"
                 aria-label="Notifications"
               >
@@ -395,12 +395,12 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
 
             {canAccessAdminTab('programs', currentUser?.role) && (
               <>
-                <div className="h-8 w-[1px] bg-slate-200 mx-1 hidden sm:block"></div>
+                <div className="h-6 w-[1px] bg-slate-200 mx-0.5 hidden sm:block"></div>
                 <button
                   onClick={() => setAdminTab('programs')}
-                  className="bg-blue-600 text-white text-xs sm:text-sm font-medium px-3.5 sm:px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  className="bg-blue-600 text-white text-xs font-semibold px-2.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg hover:bg-blue-700 transition-colors flex items-center gap-1 shadow-sm cursor-pointer shrink-0"
                 >
-                  <Plus className="w-4 h-4" />
+                  <Plus className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">New Program</span>
                   <span className="sm:hidden">New</span>
                 </button>

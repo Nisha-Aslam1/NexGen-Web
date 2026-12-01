@@ -26,7 +26,8 @@ import {
   X,
   Loader2,
   Maximize2,
-  PanelLeft
+  PanelLeft,
+  CheckCheck
 } from 'lucide-react';
 
 function formatBytes(bytes: number): string {
@@ -615,8 +616,16 @@ export const AdminChat: React.FC = () => {
               <Lock className="w-3.5 h-3.5" />
             </div>
           ) : (
-            <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold ${isSelected ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700'}`}>
-              {getInitials(room.name)}
+            <div className={`w-7 h-7 rounded-full overflow-hidden flex items-center justify-center text-[11px] font-bold ${isSelected ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700'}`}>
+              {room.type === 'dm' ? (() => {
+                const peerId = (room.memberIds || []).find(id => id !== currentUser?.id);
+                const peer = staff.find(s => s.id === peerId);
+                return peer?.avatar ? (
+                  <img src={peer.avatar} alt={room.name} className="w-full h-full object-cover" />
+                ) : (
+                  getInitials(room.name)
+                );
+              })() : getInitials(room.name)}
             </div>
           )}
           {room.type === 'dm' && isPeerOnline && (
@@ -822,8 +831,12 @@ export const AdminChat: React.FC = () => {
                           className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-left hover:bg-slate-100 transition-colors cursor-pointer"
                         >
                           <div className="relative shrink-0">
-                            <div className="w-6 h-6 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold flex items-center justify-center">
-                              {getInitials(member.name)}
+                            <div className="w-6 h-6 rounded-full overflow-hidden bg-slate-200 text-slate-700 text-[10px] font-bold flex items-center justify-center">
+                              {member.avatar ? (
+                                <img src={member.avatar} alt={member.name} className="w-full h-full object-cover" />
+                              ) : (
+                                getInitials(member.name)
+                              )}
                             </div>
                             {isOnline && (
                               <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 border border-white" />
@@ -996,8 +1009,16 @@ export const AdminChat: React.FC = () => {
                             isHighlighted ? 'bg-amber-50' : 'hover:bg-slate-50'
                           }`}
                         >
-                          <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
-                            {getInitials(msg.senderName)}
+                          <div className="w-8 h-8 rounded-full overflow-hidden bg-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
+                            {(() => {
+                              const staffSender = staff.find(s => s.id === msg.senderId);
+                              const av = msg.senderAvatar || staffSender?.avatar;
+                              return av ? (
+                                <img src={av} alt={msg.senderName} className="w-full h-full object-cover" />
+                              ) : (
+                                getInitials(msg.senderName)
+                              );
+                            })()}
                           </div>
 
                           <div className="flex-1 min-w-0">
@@ -1122,6 +1143,15 @@ export const AdminChat: React.FC = () => {
                                 {msg.text && (
                                   <div className="text-[13px] leading-relaxed text-slate-800 mt-0.5">
                                     {renderTextWithMentions(msg.text, staff, msg.mentions, currentUser?.id)}
+                                  </div>
+                                )}
+
+                                {msg.seenBy && msg.seenBy.length > 0 && (
+                                  <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500">
+                                    <CheckCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                                    <span className="truncate">
+                                      Seen by {msg.seenBy.map(s => s.name.split(' ')[0]).join(', ')}
+                                    </span>
                                   </div>
                                 )}
 
@@ -1410,8 +1440,12 @@ export const AdminChat: React.FC = () => {
                     return (
                       <div key={m.id} className="flex items-center gap-2.5 bg-white px-2.5 py-2 rounded-lg border border-slate-200">
                         <div className="relative shrink-0">
-                          <div className="w-7 h-7 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold flex items-center justify-center">
-                            {getInitials(m.name)}
+                          <div className="w-7 h-7 rounded-full overflow-hidden bg-slate-200 text-slate-700 text-[10px] font-bold flex items-center justify-center">
+                            {m.avatar ? (
+                              <img src={m.avatar} alt={m.name} className="w-full h-full object-cover" />
+                            ) : (
+                              getInitials(m.name)
+                            )}
                           </div>
                           {online && (
                             <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white" />
