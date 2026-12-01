@@ -726,18 +726,24 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setWsConnected(false);
         wsRef.current = null;
         if (cancelled || !currentUserRef.current) return;
-        const delay = Math.min(5000, 1000 * Math.pow(1.4, reconnectAttempt));
-        reconnectAttempt += 1;
+        // Instant reconnection with zero delay for rock-solid stability
         reconnectTimer = window.setTimeout(() => {
           refreshBootstrapRef.current();
           connectWs();
-        }, delay);
+        }, 150);
       };
 
       ws.onerror = () => {
         try {
           ws.close();
         } catch {}
+        // Instantly retry on error
+        if (!cancelled && currentUserRef.current && (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED)) {
+          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(() => {
+            connectWs();
+          }, 100);
+        }
       };
     };
 
