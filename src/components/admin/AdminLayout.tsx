@@ -371,11 +371,11 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               <button
                 type="button"
                 onClick={requestBrowserNotifications}
-                className="hidden xl:flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2 sm:px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0"
                 title="Allow browser desktop alerts for incoming admin chat messages"
               >
-                <Bell className="w-3.5 h-3.5" />
-                <span>Enable Chat Alerts</span>
+                <Bell className="w-3.5 h-3.5 text-amber-600 animate-pulse" />
+                <span className="hidden sm:inline">Enable Alerts</span>
               </button>
             )}
 

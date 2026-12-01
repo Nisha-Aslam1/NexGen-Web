@@ -214,6 +214,7 @@ export const AdminChat: React.FC = () => {
     setNotifyMode,
     setSoundEnabled,
     requestBrowserNotifications,
+    playNotificationSound,
     selectRoom,
     loadOlderMessages,
     createRoom,
@@ -224,7 +225,8 @@ export const AdminChat: React.FC = () => {
     editMessage,
     deleteMessage,
     uploadAttachment,
-    sendTyping
+    sendTyping,
+    testNotificationAlert
   } = useAdminChat();
 
   const [sidebarSearch, setSidebarSearch] = useState('');
@@ -375,8 +377,11 @@ export const AdminChat: React.FC = () => {
   const canDeleteRoom = Boolean(
     activeRoom &&
       activeRoom.id !== 'chat_room_general' &&
-      activeRoom.type !== 'dm' &&
-      (activeRoom.createdBy === currentUser?.id || isSuperAdmin)
+      (
+        activeRoom.type === 'public'
+          ? (activeRoom.createdBy === currentUser?.id || isSuperAdmin)
+          : (activeRoom.memberIds || []).includes(currentUser?.id || '') || isSuperAdmin
+      )
   );
 
   const handleFilesUpload = async (files: FileList | File[]) => {
@@ -593,65 +598,88 @@ export const AdminChat: React.FC = () => {
     const isPeerOnline = peerId ? onlineSet.has(peerId) : false;
 
     return (
-      <button
-        key={room.id}
-        type="button"
-        onClick={() => {
-          selectRoom(room.id);
-          setMobileListOpen(false);
-        }}
-        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
-          isSelected
-            ? 'bg-slate-900 text-white'
-            : 'text-slate-700 hover:bg-slate-100'
-        }`}
-      >
-        <div className="relative shrink-0">
-          {room.type === 'public' ? (
-            <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${isSelected ? 'bg-slate-800 text-slate-200' : 'bg-slate-100 text-slate-500'}`}>
-              <Hash className="w-3.5 h-3.5" />
-            </div>
-          ) : room.type === 'private' ? (
-            <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${isSelected ? 'bg-slate-800 text-amber-300' : 'bg-slate-100 text-slate-500'}`}>
-              <Lock className="w-3.5 h-3.5" />
-            </div>
-          ) : (
-            <div className={`w-7 h-7 rounded-full overflow-hidden flex items-center justify-center text-[11px] font-bold ${isSelected ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700'}`}>
-              {room.type === 'dm' ? (() => {
-                const peerId = (room.memberIds || []).find(id => id !== currentUser?.id);
-                const peer = staff.find(s => s.id === peerId);
-                return peer?.avatar ? (
-                  <img src={peer.avatar} alt={room.name} className="w-full h-full object-cover" />
-                ) : (
-                  getInitials(room.name)
-                );
-              })() : getInitials(room.name)}
-            </div>
-          )}
-          {room.type === 'dm' && isPeerOnline && (
-            <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white" />
-          )}
-        </div>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className={`text-xs font-semibold truncate ${isSelected ? 'text-white' : 'text-slate-900'}`}>
-              {room.name}
-            </span>
-            {unread > 0 && (
-              <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded bg-blue-600 text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
-                {unread > 99 ? '99+' : unread}
-              </span>
+      <div key={room.id} className="group relative flex items-center">
+        <button
+          type="button"
+          onClick={() => {
+            selectRoom(room.id);
+            setMobileListOpen(false);
+          }}
+          className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+            isSelected
+              ? 'bg-slate-900 text-white'
+              : 'text-slate-700 hover:bg-slate-100'
+          }`}
+        >
+          <div className="relative shrink-0">
+            {room.type === 'public' ? (
+              <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${isSelected ? 'bg-slate-800 text-slate-200' : 'bg-slate-100 text-slate-500'}`}>
+                <Hash className="w-3.5 h-3.5" />
+              </div>
+            ) : room.type === 'private' ? (
+              <div className={`w-7 h-7 rounded-lg flex items-center justify-center ${isSelected ? 'bg-slate-800 text-amber-300' : 'bg-slate-100 text-slate-500'}`}>
+                <Lock className="w-3.5 h-3.5" />
+              </div>
+            ) : (
+              <div className={`w-7 h-7 rounded-full overflow-hidden flex items-center justify-center text-[11px] font-bold ${isSelected ? 'bg-blue-600 text-white' : 'bg-slate-200 text-slate-700'}`}>
+                {room.type === 'dm' ? (() => {
+                  const peerId = (room.memberIds || []).find(id => id !== currentUser?.id);
+                  const peer = staff.find(s => s.id === peerId);
+                  return peer?.avatar ? (
+                    <img src={peer.avatar} alt={room.name} className="w-full h-full object-cover" />
+                  ) : (
+                    getInitials(room.name)
+                  );
+                })() : getInitials(room.name)}
+              </div>
+            )}
+            {room.type === 'dm' && isPeerOnline && (
+              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white" />
             )}
           </div>
-          {room.lastMessagePreview && (
-            <p className={`text-[11px] truncate mt-0.5 ${isSelected ? 'text-slate-300' : 'text-slate-500'}`}>
-              {room.lastMessageSenderName ? `${room.lastMessageSenderName.split(' ')[0]}: ` : ''}
-              {room.lastMessagePreview}
-            </p>
-          )}
-        </div>
-      </button>
+
+          <div className="min-w-0 flex-1 pr-6">
+            <div className="flex items-center justify-between gap-2">
+              <span className={`text-xs font-semibold truncate ${isSelected ? 'text-white' : 'text-slate-900'}`}>
+                {room.name}
+              </span>
+              {unread > 0 && (
+                <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded bg-blue-600 text-white text-[10px] font-bold tabular-nums flex items-center justify-center">
+                  {unread > 99 ? '99+' : unread}
+                </span>
+              )}
+            </div>
+            {room.lastMessagePreview && (
+              <p className={`text-[11px] truncate mt-0.5 ${isSelected ? 'text-slate-300' : 'text-slate-500'}`}>
+                {room.lastMessageSenderName ? `${room.lastMessageSenderName.split(' ')[0]}: ` : ''}
+                {room.lastMessagePreview}
+              </p>
+            )}
+          </div>
+        </button>
+
+        {room.id !== 'chat_room_general' && (
+          <button
+            type="button"
+            onClick={async (e) => {
+              e.stopPropagation();
+              if (window.confirm(`Delete "${room.name}"?`)) {
+                try {
+                  await deleteRoom(room.id);
+                  addToast('Room deleted successfully.', 'success');
+                } catch (err: any) {
+                  addToast(err?.message || 'Could not delete room.', 'error');
+                }
+              }
+            }}
+            title="Delete room or DM"
+            aria-label="Delete room or DM"
+            className="absolute right-2 opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-600 rounded bg-white/90 hover:bg-white shadow-xs transition-opacity cursor-pointer z-10"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
     );
   };
 
@@ -672,27 +700,61 @@ export const AdminChat: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Desktop Alert Permission */}
+          {/* Desktop Alert Permission in Header */}
           {notificationPermission === 'default' && (
-            <button
-              type="button"
-              onClick={requestBrowserNotifications}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <Bell className="w-3.5 h-3.5" />
-              <span>Enable Desktop Alerts</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={requestBrowserNotifications}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
+                title="Click to allow desktop message notifications in your browser"
+              >
+                <Bell className="w-3.5 h-3.5 animate-pulse" />
+                <span>Allow Desktop Alerts</span>
+              </button>
+              <button
+                type="button"
+                onClick={testNotificationAlert}
+                title="Test notification alert sound and popup"
+                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:text-blue-600 hover:bg-slate-50 transition-colors cursor-pointer text-xs flex items-center gap-1 font-medium"
+              >
+                <Volume2 className="w-3.5 h-3.5 text-blue-600" />
+                <span className="hidden sm:inline">Test Alert</span>
+              </button>
+            </div>
           )}
           {notificationPermission === 'denied' && (
-            <span className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-lg">
-              Browser notifications blocked in site settings
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-lg" title="Click the padlock icon next to the address bar to unblock">
+                Desktop Blocked (Click 🔒)
+              </span>
+              <button
+                type="button"
+                onClick={testNotificationAlert}
+                title="Test in-app notification sound and toast"
+                className="px-2 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:text-blue-600 hover:bg-slate-50 transition-colors cursor-pointer text-xs flex items-center gap-1 font-medium"
+              >
+                <Volume2 className="w-3.5 h-3.5 text-slate-600" />
+                <span className="hidden sm:inline">Test Alert</span>
+              </button>
+            </div>
           )}
           {notificationPermission === 'granted' && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-lg font-medium">
-              <Bell className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Desktop Alerts On</span>
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-1.5 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-lg font-medium">
+                <Bell className="w-3.5 h-3.5 text-emerald-600" />
+                <span className="hidden sm:inline">Desktop Alerts Active</span>
+              </span>
+              <button
+                type="button"
+                onClick={testNotificationAlert}
+                title="Test audio chime & desktop alert"
+                className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:text-blue-600 hover:bg-slate-50 transition-colors cursor-pointer text-xs flex items-center gap-1 font-medium"
+              >
+                <Bell className="w-3.5 h-3.5 text-blue-600" />
+                <span className="hidden sm:inline">Test Alert</span>
+              </button>
+            </div>
           )}
 
           {/* Alert Filter Mode */}
@@ -700,7 +762,7 @@ export const AdminChat: React.FC = () => {
             aria-label="Notification preference"
             value={notifyMode}
             onChange={(e) => setNotifyMode(e.target.value as ChatNotifyMode)}
-            className="text-xs font-medium bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+            className="text-xs font-medium bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer"
           >
             <option value="all">Notify: All Messages</option>
             <option value="mentions">Notify: @Mentions & DMs</option>
@@ -714,7 +776,7 @@ export const AdminChat: React.FC = () => {
             aria-label={soundEnabled ? 'Mute notification chime' : 'Enable notification chime'}
             className="p-2 rounded-lg bg-white border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer"
           >
-            {soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
+            {soundEnabled ? <Volume2 className="w-4 h-4 text-slate-700" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
           </button>
 
           <button
@@ -727,6 +789,72 @@ export const AdminChat: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Prominent Notification Permission Banner when permission is default */}
+      {notificationPermission === 'default' && (
+        <div className="rounded-xl border border-blue-200 bg-gradient-to-r from-blue-50 via-indigo-50/50 to-amber-50 p-4 shadow-xs">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm mt-0.5">
+                <Bell className="w-5 h-5 animate-bounce" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <span>Allow Browser Notifications for Live Desktop Alerts</span>
+                  <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300">
+                    Optional Desktop Popups
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                  Browser security mandates explicit permission before OS desktop alerts can pop up outside this tab. <strong>Even without desktop permission</strong>, in-app notification toasts, audio chimes, and live unread badges work automatically across all admin pages!
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 pl-13 md:pl-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  await requestBrowserNotifications();
+                }}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-all hover:shadow cursor-pointer active:scale-95"
+              >
+                <Bell className="w-4 h-4" />
+                <span>Allow Desktop Popups</span>
+              </button>
+              <button
+                type="button"
+                onClick={testNotificationAlert}
+                title="Test audio chime and alert notification"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <Volume2 className="w-3.5 h-3.5 text-blue-600" />
+                <span>Test Alert</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Blocked Notification Guidance Banner */}
+      {notificationPermission === 'denied' && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-2.5">
+            <Info className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>
+              <strong>Desktop notifications are blocked by your browser:</strong> Click the padlock or tune icon <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-rose-300 text-slate-800">🔒</span> on the left of the website URL address bar, and set <strong>Notifications</strong> to <strong>Allow</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={testNotificationAlert}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 text-rose-900 text-xs font-semibold shrink-0 cursor-pointer self-start sm:self-auto"
+          >
+            <Volume2 className="w-3.5 h-3.5 text-rose-600" />
+            <span>Test In-App Alert</span>
+          </button>
+        </div>
+      )}
 
       {/* Main Split Chat Workspace */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex h-[calc(100vh-14.5rem)] min-h-[540px] relative">

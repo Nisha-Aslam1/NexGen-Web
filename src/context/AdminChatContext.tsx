@@ -64,6 +64,8 @@ interface AdminChatContextValue {
   markRoomRead: (roomId: string) => Promise<void>;
   uploadAttachment: (file: File) => Promise<AdminChatAttachment>;
   sendTyping: (roomId: string, isTyping: boolean) => void;
+  playNotificationSound: () => void;
+  testNotificationAlert: () => void;
 }
 
 const AdminChatContext = createContext<AdminChatContextValue | undefined>(undefined);
@@ -71,7 +73,7 @@ const AdminChatContext = createContext<AdminChatContextValue | undefined>(undefi
 const NOTIFY_MODE_KEY = 'nexgen_admin_chat_notify_mode';
 const SOUND_ENABLED_KEY = 'nexgen_admin_chat_sound_enabled';
 
-function playNotificationChime() {
+export function playNotificationChime() {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
@@ -189,6 +191,10 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const soundEnabledRef = useRef(soundEnabled);
   const wsRef = useRef<WebSocket | null>(null);
 
+  const addToastRef = useRef(addToast);
+  const setActivePageRef = useRef(setActivePage);
+  const setAdminTabRef = useRef(setAdminTab);
+
   useEffect(() => { activeRoomIdRef.current = activeRoomId; }, [activeRoomId]);
   useEffect(() => { adminTabRef.current = adminTab; }, [adminTab]);
   useEffect(() => { currentUserRef.current = currentUser; }, [currentUser]);
@@ -196,26 +202,57 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => { staffRef.current = staff; }, [staff]);
   useEffect(() => { notifyModeRef.current = notifyMode; }, [notifyMode]);
   useEffect(() => { soundEnabledRef.current = soundEnabled; }, [soundEnabled]);
+  useEffect(() => { addToastRef.current = addToast; }, [addToast]);
+  useEffect(() => { setActivePageRef.current = setActivePage; }, [setActivePage]);
+  useEffect(() => { setAdminTabRef.current = setAdminTab; }, [setAdminTab]);
 
   const requestBrowserNotifications = useCallback(async (): Promise<NotificationPermission | 'unsupported'> => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setNotificationPermission('unsupported');
-      addToast('Desktop notifications are not supported in this browser.', 'info');
+      addToastRef.current('Desktop notifications are not supported in this browser.', 'info');
       return 'unsupported';
     }
     try {
       const result = await Notification.requestPermission();
       setNotificationPermission(result);
       if (result === 'granted') {
-        addToast('Desktop chat alerts enabled.', 'success');
+        playNotificationChime();
+        addToastRef.current('Desktop chat alerts enabled! Test alert sent.', 'success');
+        try {
+          new Notification('NexGen Team Chat', {
+            body: 'Desktop notifications are active! You will receive live alerts for incoming team messages.',
+            icon: '/logo.png'
+          });
+        } catch {}
       } else if (result === 'denied') {
-        addToast('Desktop alerts were blocked. Enable notifications in browser site settings.', 'error');
+        addToastRef.current('Desktop alerts are blocked in site settings. Click the padlock icon in the browser address bar to allow.', 'error');
       }
       return result;
     } catch {
       return Notification.permission;
     }
-  }, [addToast]);
+  }, []);
+
+  const testNotificationAlert = useCallback(() => {
+    if (soundEnabledRef.current) {
+      playNotificationChime();
+    }
+    addToastRef.current('🔔 Test Alert: In-app chat alert sound & notification working!', 'info');
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      if (Notification.permission === 'granted') {
+        try {
+          new Notification('NexGen Team Chat · Live Test Alert', {
+            body: 'Desktop notifications are active! You will receive instant alerts for incoming team messages.',
+            icon: '/logo.png'
+          });
+        } catch {}
+      } else if (Notification.permission === 'default') {
+        requestBrowserNotifications();
+      } else if (Notification.permission === 'denied') {
+        addToastRef.current('Desktop alerts are blocked in site settings. Click the URL lock icon in your browser address bar to allow.', 'error');
+      }
+    }
+  }, [requestBrowserNotifications]);
 
   const markRoomRead = useCallback(async (roomId: string) => {
     if (!roomId) return;
@@ -299,6 +336,14 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setLoadingBootstrap(false);
     }
   }, [fetchRoomMessages]);
+
+  const selectRoomRef = useRef(selectRoom);
+  const markRoomReadRef = useRef(markRoomRead);
+  const refreshBootstrapRef = useRef(refreshBootstrap);
+
+  useEffect(() => { selectRoomRef.current = selectRoom; }, [selectRoom]);
+  useEffect(() => { markRoomReadRef.current = markRoomRead; }, [markRoomRead]);
+  useEffect(() => { refreshBootstrapRef.current = refreshBootstrap; }, [refreshBootstrap]);
 
   // Mark active room as read automatically when user navigates into team-chat tab
   useEffect(() => {
@@ -396,7 +441,7 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         : 'New message';
 
       if (adminTabRef.current !== 'team-chat' || activeRoomIdRef.current !== message.roomId) {
-        addToast(`${message.senderName} (${roomLabel}): ${preview}`, 'info');
+        addToastRef.current(`${message.senderName} (${roomLabel}): ${preview}`, 'info');
       }
 
       const shouldFireDesktop =
@@ -417,9 +462,9 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             try {
               window.focus();
             } catch {}
-            setActivePage('admin');
-            setAdminTab('team-chat');
-            selectRoom(message.roomId);
+            setActivePageRef.current('admin');
+            setAdminTabRef.current('team-chat');
+            selectRoomRef.current(message.roomId);
             notif.close();
           };
         } catch {
@@ -432,12 +477,21 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (cancelled || !currentUserRef.current) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const token = getInMemoryAuthToken();
-      const wsUrl = `${proto}//${window.location.host}/ws/admin-chat${
-        token ? `?token=${encodeURIComponent(token)}` : ''
-      }`;
+      if (!token) {
+        reconnectTimer = window.setTimeout(connectWs, 300);
+        return;
+      }
+
+      if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+
+      const wsUrl = `${proto}//${window.location.host}/ws/admin-chat?token=${encodeURIComponent(token)}`;
 
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
+
+      let pingTimer: number | null = null;
 
       ws.onopen = () => {
         if (cancelled) {
@@ -446,12 +500,25 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         reconnectAttempt = 0;
         setWsConnected(true);
+
+        if (pingTimer !== null) window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: 'ping' }));
+            } catch {}
+          }
+        }, 15000);
       };
 
       ws.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
           if (!data || !data.type) return;
+
+          if (data.type === 'pong') {
+            return;
+          }
 
           if (data.type === 'chat:connected' || data.type === 'chat:presence') {
             const ids: string[] = Array.isArray(data.onlineUserIds) ? data.onlineUserIds : [];
@@ -618,7 +685,7 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             });
 
             if (isActiveOpen && msg.senderId !== meId) {
-              markRoomRead(rid);
+              markRoomReadRef.current(rid);
             } else {
               triggerDesktopAndToastAlert(rawRoom, msg);
             }
@@ -655,22 +722,48 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
 
       ws.onclose = () => {
+        if (pingTimer !== null) window.clearInterval(pingTimer);
         setWsConnected(false);
         wsRef.current = null;
         if (cancelled || !currentUserRef.current) return;
-        const delay = Math.min(10000, 1500 * Math.pow(1.6, reconnectAttempt));
+        const delay = Math.min(5000, 1000 * Math.pow(1.4, reconnectAttempt));
         reconnectAttempt += 1;
         reconnectTimer = window.setTimeout(() => {
-          refreshBootstrap();
+          refreshBootstrapRef.current();
           connectWs();
         }, delay);
+      };
+
+      ws.onerror = () => {
+        try {
+          ws.close();
+        } catch {}
       };
     };
 
     connectWs();
 
+    const handleOnline = () => {
+      if (!wsRef.current || (wsRef.current.readyState !== WebSocket.OPEN && wsRef.current.readyState !== WebSocket.CONNECTING)) {
+        refreshBootstrapRef.current();
+        connectWs();
+      }
+    };
+
+    const handleFocus = () => {
+      if (!wsRef.current || (wsRef.current.readyState !== WebSocket.OPEN && wsRef.current.readyState !== WebSocket.CONNECTING)) {
+        refreshBootstrapRef.current();
+        connectWs();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('focus', handleFocus);
+
     return () => {
       cancelled = true;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('focus', handleFocus);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       if (wsRef.current) {
         try {
@@ -680,7 +773,7 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       setWsConnected(false);
     };
-  }, [currentUser?.id, activePage, refreshBootstrap, addToast, markRoomRead, selectRoom, setActivePage, setAdminTab]);
+  }, [currentUser?.id, activePage]);
 
   const createRoom = useCallback(async (payload: {
     type: 'public' | 'private';
@@ -884,7 +977,9 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     deleteMessage,
     markRoomRead,
     uploadAttachment,
-    sendTyping
+    sendTyping,
+    playNotificationSound: playNotificationChime,
+    testNotificationAlert
   };
 
   return <AdminChatContext.Provider value={value}>{children}</AdminChatContext.Provider>;

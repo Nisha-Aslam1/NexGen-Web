@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
 import {
   User,
   VolunteerApplication,
@@ -388,17 +388,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [pendingDonationsCount, setPendingDonationsCount] = useState<number>(0);
   const [unreadContactsCount, setUnreadContactsCount] = useState<number>(0);
 
-  const addToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
+  const removeToast = useCallback((id: string) => {
+    setToasts(prev => prev.filter(t => t.id !== id));
+  }, []);
+
+  const addToast = useCallback((message: string, type: 'success' | 'error' | 'info' = 'info') => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
     setToasts(prev => [...prev, { id, type, message }]);
     setTimeout(() => {
       removeToast(id);
     }, 4500);
-  };
-
-  const removeToast = (id: string) => {
-    setToasts(prev => prev.filter(t => t.id !== id));
-  };
+  }, [removeToast]);
 
   const triggerRealtimeSync = async (forceFullRefresh: boolean | any = false) => {
     const isExplicit = forceFullRefresh === true;
@@ -503,6 +503,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       if (res.ok) {
         const data = await res.json();
         if (data.authenticated && data.user) {
+          if (data.token) {
+            setInMemoryAuthToken(data.token);
+            setAuthToken(data.token);
+          }
           setCurrentUser(data.user);
         } else {
           setCurrentUser(null);

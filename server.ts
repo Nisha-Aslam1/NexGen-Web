@@ -1294,9 +1294,24 @@ app.get('/api/auth/session', (req, res) => {
   if (!user) {
     return res.status(200).json({ authenticated: false, user: null });
   }
+  const existingToken = extractRawToken(req);
+  const now = Date.now();
+  const token = existingToken && verifyToken(existingToken)
+    ? existingToken
+    : signToken({
+        userId: user.id,
+        username: user.username,
+        name: user.name,
+        role: user.role,
+        jti: crypto.randomBytes(16).toString('hex'),
+        iat: now,
+        tv: db.getUserTokenVersion(user.id),
+        exp: now + SESSION_TTL_MS
+      });
   res.json({
     authenticated: true,
-    user
+    user,
+    token
   });
 });
 
@@ -8390,6 +8405,11 @@ async function startServer() {
     ws.on('message', (raw) => {
       try {
         const data = JSON.parse(raw.toString());
+        if (data?.type === 'ping' || data?.type === 'heartbeat') {
+          wsAliveMap.set(ws, true);
+          safeWsSend(ws, { type: 'pong' });
+          return;
+        }
         if (data?.type === 'chat:typing' && typeof data.roomId === 'string') {
           const room = db.getAdminChatRoomById(data.roomId);
           if (room && db.canUserAccessAdminChatRoom(room, session.userId)) {
@@ -8426,19 +8446,18 @@ async function startServer() {
   const wsHeartbeatTimer = setInterval(() => {
     for (const clientSet of [supportWss.clients, adminChatWss.clients]) {
       for (const ws of clientSet) {
-        if (wsAliveMap.get(ws) === false) {
+        if (ws.readyState !== WebSocket.OPEN) {
           try {
             ws.terminate();
           } catch {}
           continue;
         }
-        wsAliveMap.set(ws, false);
         try {
           ws.ping();
         } catch {}
       }
     }
-  }, 25000).unref();
+  }, 20000).unref();
 
   supportWss.on('close', () => clearInterval(wsHeartbeatTimer));
   adminChatWss.on('close', () => clearInterval(wsHeartbeatTimer));
