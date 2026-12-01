@@ -22,10 +22,12 @@ import {
   Image as ImageIcon,
   ShieldCheck,
   AlertCircle,
-  Terminal
+  Terminal,
+  QrCode
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { authFetch } from '../../lib/api.ts';
+import { buildPrefilledMerchantQrPayload, generateQrDataUrl } from '../../lib/merchantQr.ts';
 import {
   PaymentAlertRecord,
   PaymentGatewayConfig,
@@ -99,6 +101,7 @@ export const AdminPayments: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState<'url' | 'secret' | 'script' | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [pingingWebhook, setPingingWebhook] = useState(false);
+  const [prefilledQrPreview, setPrefilledQrPreview] = useState<string>('');
 
   const loadData = async () => {
     setLoading(true);
@@ -119,6 +122,24 @@ export const AdminPayments: React.FC = () => {
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (!config) return;
+    let active = true;
+    const payload = buildPrefilledMerchantQrPayload({
+      amountPkr: config.membershipFeePkr || 2000,
+      merchantTillNumber: config.merchantTillNumber || '992191268',
+      merchantTitle: config.merchantAccountTitle || 'NexGen Council'
+    });
+    generateQrDataUrl(payload, 360)
+      .then(url => {
+        if (active) setPrefilledQrPreview(url);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [config?.membershipFeePkr, config?.merchantTillNumber]);
 
   const webhookUrl = useMemo(() => {
     if (typeof window === 'undefined') return 'https://your-domain.com/api/payments/email-webhook';
@@ -233,7 +254,7 @@ function authorizeAndTestWebhook() {
   };
 
   const handleRegenerateSecret = async () => {
-    if (!window.confirm('Regenerate webhook secret? You will need to update the secret in your Google Apps Script.')) {
+    if (!window.confirm('Regenerate webhook security secret? Any external automation using the old secret will need updating.')) {
       return;
     }
     setSavingConfig(true);
@@ -247,7 +268,7 @@ function authorizeAndTestWebhook() {
       if (!res.ok) throw new Error(data.error || 'Failed to regenerate secret.');
       setConfig(data.config);
       setShowSecret(true);
-      addToast('New webhook secret generated. Copy the updated script!', 'info');
+      addToast('New webhook security secret generated!', 'info');
     } catch (err: any) {
       addToast(err.message || 'Could not regenerate secret.', 'error');
     } finally {
@@ -572,7 +593,7 @@ function authorizeAndTestWebhook() {
           <p className="text-[11px] text-slate-500 mt-0.5 truncate">
             {config?.lastWebhookPingAt
               ? `Last sync: ${new Date(config.lastWebhookPingAt).toLocaleString()}`
-              : 'Webhook ready for Apps Script'}
+              : 'Auto-verification endpoint active'}
           </p>
         </div>
       </div>
@@ -987,10 +1008,10 @@ function authorizeAndTestWebhook() {
         </div>
       )}
 
-      {/* TAB 3: 24/7 APPS SCRIPT & MERCHANT CONFIGURATION */}
+      {/* TAB 3: 24/7 APPS SCRIPT & MERCHANT QR CONFIGURATION */}
       {subTab === 'setup' && config && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left: Ready-Made Google Apps Script + Credentials */}
+          {/* Left: Ready-Made Google Apps Script + Setup Guide */}
           <div className="lg:col-span-7 space-y-5">
             <div className="bg-slate-950 text-white rounded-3xl p-6 space-y-5 shadow-xl border border-slate-800">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-4">
@@ -1081,7 +1102,7 @@ function authorizeAndTestWebhook() {
 
               {/* Pre-filled Apps Script Code Box */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-xs font-bold text-white">
                     Ready-to-Paste Google Apps Script (Pre-configured with your URL &amp; Secret)
                   </span>
@@ -1125,25 +1146,65 @@ function authorizeAndTestWebhook() {
             </div>
           </div>
 
-          {/* Right: Editable Fee & Merchant Settings */}
+          {/* Right: Live Pre-Filled QR Preview + Fee & Merchant Settings */}
           <div className="lg:col-span-5 space-y-5">
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 space-y-4 shadow-xs">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1">
+                    <QrCode className="w-3.5 h-3.5" /> Live Pre-Filled Merchant QR
+                  </span>
+                  <h3 className="font-serif font-bold text-base text-slate-900 mt-0.5">
+                    PKR {(config.membershipFeePkr || 2000).toLocaleString()} · Till {config.merchantTillNumber}
+                  </h3>
+                </div>
+                <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                  EMVCo / Raast
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 items-center">
+                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-center space-y-1.5">
+                  <img
+                    src={prefilledQrPreview || config.qrImageUrl || '/assets/donation-qr-easypaisa.png'}
+                    alt="Dynamic Pre-Filled Merchant QR"
+                    className="w-32 h-32 mx-auto rounded-xl border border-slate-200 object-contain bg-white p-1"
+                  />
+                  <span className="block text-[10px] font-bold text-emerald-800">Pre-Filled PKR {(config.membershipFeePkr || 2000).toLocaleString()}</span>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-center space-y-1.5">
+                  <img
+                    src={config.qrImageUrl || '/assets/donation-qr-easypaisa.png'}
+                    alt="Static Easypaisa Merchant QR"
+                    className="w-32 h-32 mx-auto rounded-xl border border-slate-200 object-contain bg-white p-1"
+                  />
+                  <span className="block text-[10px] font-bold text-slate-600">Original Static QR</span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Membership applicants see <strong>only</strong> this Official Merchant Till QR (no personal phone numbers), along with a 1-tap Wallet/Banking App Launcher &amp; Save QR to Gallery button.
+              </p>
+            </div>
+
             <form
               onSubmit={handleSaveConfig}
               className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4 text-xs"
             >
               <div className="border-b border-slate-100 pb-3">
                 <h2 className="font-serif font-bold text-lg text-slate-900">
-                  Membership Fee &amp; Merchant QR Settings
+                  Membership Fee &amp; Merchant Till QR Settings
                 </h2>
                 <p className="text-slate-500 mt-0.5">
-                  Shown live on the Membership Invoice, QR Payment Box, and Official Receipts.
+                  Controls the exact fee, Merchant Till ID, dynamic pre-filled QR payload, and Official Receipt details.
                 </p>
               </div>
 
               <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <div>
                   <strong className="text-slate-900 block">Require Membership Fee Payment</strong>
-                  <span className="text-[11px] text-slate-500">Show QR invoice &amp; TID verification on Step 4</span>
+                  <span className="text-[11px] text-slate-500">Show Merchant Till QR invoice &amp; TID verification on Step 4</span>
                 </div>
                 <input
                   type="checkbox"
@@ -1156,7 +1217,7 @@ function authorizeAndTestWebhook() {
               <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
                 <div>
                   <strong className="text-emerald-950 block">Auto-Verify via Email Webhook</strong>
-                  <span className="text-[11px] text-emerald-800">Automatically approve when TID + PKR match email alert</span>
+                  <span className="text-[11px] text-emerald-800">Automatically approve when TID + PKR match incoming merchant alert</span>
                 </div>
                 <input
                   type="checkbox"
@@ -1198,45 +1259,6 @@ function authorizeAndTestWebhook() {
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Easypaisa Number</label>
-                  <input
-                    type="text"
-                    value={config.easypaisaNumber}
-                    onChange={e => setConfig({ ...config, easypaisaNumber: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Easypaisa Account Title</label>
-                  <input
-                    type="text"
-                    value={config.easypaisaTitle}
-                    onChange={e => setConfig({ ...config, easypaisaTitle: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">JazzCash / NayaPay Number</label>
-                  <input
-                    type="text"
-                    value={config.jazzcashNumber}
-                    onChange={e => setConfig({ ...config, jazzcashNumber: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">JazzCash Account Title</label>
-                  <input
-                    type="text"
-                    value={config.jazzcashTitle}
-                    onChange={e => setConfig({ ...config, jazzcashTitle: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                  />
-                </div>
-              </div>
-
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">Applicant Payment Instructions</label>
                 <textarea
@@ -1257,25 +1279,6 @@ function authorizeAndTestWebhook() {
                 </button>
               )}
             </form>
-
-            {/* Merchant QR Preview Card */}
-            <div className="bg-white rounded-3xl border border-slate-200 p-5 flex items-center gap-4">
-              <img
-                src={config.qrImageUrl || '/assets/donation-qr-easypaisa.png'}
-                alt="Easypaisa Merchant QR"
-                className="w-24 h-24 rounded-xl border border-slate-200 object-contain bg-white shrink-0"
-              />
-              <div className="text-xs space-y-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
-                  Active Merchant QR Code
-                </span>
-                <p className="font-bold text-slate-900">{config.merchantAccountTitle}</p>
-                <p className="font-mono text-slate-600">Till ID: {config.merchantTillNumber}</p>
-                <p className="text-[11px] text-slate-500">
-                  Users can scan directly or click &quot;Save QR to Gallery&quot; on mobile.
-                </p>
-              </div>
-            </div>
           </div>
         </div>
       )}

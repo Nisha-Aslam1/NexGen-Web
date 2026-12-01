@@ -1700,6 +1700,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       return {
         invoiceNumber: payRec.invoiceNumber,
         receiptNumber: payRec.receiptNumber,
+        referenceCode: payRec.referenceCode,
         amountPkr: payRec.amountPkr,
         channel: payRec.channel,
         transactionId: payRec.transactionId,
@@ -1819,6 +1820,74 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       idCardPhotoUrl: idRecord.photoUrl,
       idCardPhotoLocked: Boolean(idRecord.photoLocked || idRecord.locked),
       appointmentLetter: buildAppointmentSummary(idRecord.referenceCode, true)
+    });
+  }
+
+  // Fallback: Verify Invoice (INV-NG-...) or Official Paid Receipt (RCPT-NG-...)
+  const payRec = db.getPaymentByInvoiceOrRef(canonicalCode) || db.getPaymentByInvoiceOrRef(refCode);
+  if (payRec) {
+    const linkedMemApp = payRec.referenceCode
+      ? db.resolveHolderByRefCode(payRec.referenceCode).memAppItem
+      : null;
+    if (linkedMemApp) {
+      return res.json({
+        id: linkedMemApp.id,
+        applicationType: 'membership',
+        referenceCode: linkedMemApp.referenceCode,
+        fullName: linkedMemApp.fullName,
+        city: linkedMemApp.city,
+        phone: linkedMemApp.phone,
+        status: linkedMemApp.status,
+        submittedAt: linkedMemApp.createdAt,
+        preferredRole: linkedMemApp.preferredCommittee,
+        assignedRole: linkedMemApp.preferredCommittee,
+        assignedProgram: linkedMemApp.institutionOrOrg,
+        membershipTier: linkedMemApp.membershipTier,
+        hoursContributed: 0,
+        avatar: linkedMemApp.idCardPhotoUrl || linkedMemApp.avatar,
+        idCardIssued: Boolean(linkedMemApp.idCardIssued),
+        idCardIssuedAt: linkedMemApp.idCardIssuedAt,
+        idCardPhotoUrl: linkedMemApp.idCardPhotoUrl || linkedMemApp.avatar,
+        idCardPhotoLocked: Boolean(linkedMemApp.idCardPhotoLocked || linkedMemApp.idCardIssued),
+        payment: {
+          invoiceNumber: payRec.invoiceNumber,
+          receiptNumber: payRec.receiptNumber,
+          referenceCode: payRec.referenceCode,
+          amountPkr: payRec.amountPkr,
+          channel: payRec.channel,
+          transactionId: payRec.transactionId,
+          status: payRec.status,
+          verificationMethod: payRec.verificationMethod,
+          verifiedAt: payRec.verifiedAt,
+          createdAt: payRec.createdAt
+        },
+        appointmentLetter: buildAppointmentSummary(linkedMemApp.referenceCode, linkedMemApp.status === 'Approved')
+      });
+    }
+
+    return res.json({
+      id: payRec.id,
+      applicationType: 'payment_receipt',
+      referenceCode: payRec.receiptNumber || payRec.invoiceNumber,
+      fullName: payRec.payerName,
+      city: payRec.payerCity || 'Pakistan',
+      phone: payRec.payerPhone,
+      status: payRec.status === 'Verified' ? 'Approved' : payRec.status === 'Rejected' ? 'Rejected' : 'Pending',
+      submittedAt: payRec.createdAt,
+      preferredRole: payRec.purpose,
+      membershipTier: payRec.purpose,
+      payment: {
+        invoiceNumber: payRec.invoiceNumber,
+        receiptNumber: payRec.receiptNumber,
+        referenceCode: payRec.referenceCode,
+        amountPkr: payRec.amountPkr,
+        channel: payRec.channel,
+        transactionId: payRec.transactionId,
+        status: payRec.status,
+        verificationMethod: payRec.verificationMethod,
+        verifiedAt: payRec.verifiedAt,
+        createdAt: payRec.createdAt
+      }
     });
   }
 
@@ -5170,7 +5239,12 @@ app.post('/api/payments/email-webhook', paymentWebhookLimiter, async (req, res) 
   const bodySecret = typeof req.body?.secret === 'string' ? req.body.secret.trim() : '';
   const providedSecret = headerSecret || bearerHeader || bodySecret;
 
-  if (!timingSafeSecretMatches(providedSecret, cfg.webhookSecret)) {
+  const envSecret = (process.env.PAYMENT_WEBHOOK_SECRET || '').trim();
+  const isAuthorized =
+    (envSecret && timingSafeSecretMatches(providedSecret, envSecret)) ||
+    timingSafeSecretMatches(providedSecret, cfg.webhookSecret);
+
+  if (!isAuthorized) {
     return res.status(401).json({ error: 'Unauthorized webhook secret.' });
   }
 
@@ -5257,9 +5331,10 @@ app.post('/api/payments/email-webhook', paymentWebhookLimiter, async (req, res) 
 app.get('/api/admin/payments', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER']), (req, res) => {
   const actor = (req as any).user as AuthSession;
   const fullConfig = db.getPaymentConfig();
+  const activeSecret = (process.env.PAYMENT_WEBHOOK_SECRET || '').trim() || fullConfig.webhookSecret;
   const safeConfig =
     actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN'
-      ? fullConfig
+      ? { ...fullConfig, webhookSecret: activeSecret }
       : { ...fullConfig, webhookSecret: '•••••••• (Admin/Super Admin only)' };
 
   res.json({

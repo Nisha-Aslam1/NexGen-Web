@@ -224,7 +224,8 @@ export function buildPaymentReceiptEmail(opts: {
   const safeInvoice = escapeHtml(opts.invoiceNumber);
   const safeReceipt = escapeHtml(opts.receiptNumber || opts.invoiceNumber);
   const safeRef = opts.referenceCode ? escapeHtml(opts.referenceCode) : '';
-  const safeDesc = escapeHtml(opts.description);
+  const descText = opts.purpose || opts.description || 'Official Council Fee';
+  const safeDesc = escapeHtml(descText);
   const safeAmount = `PKR ${Number(opts.amountPkr || 0).toLocaleString()}`;
   const safeChannel = escapeHtml(opts.channel);
   const safeTid = escapeHtml(opts.transactionId || 'Verified via Secretariat');
@@ -234,17 +235,31 @@ export function buildPaymentReceiptEmail(opts: {
     timeStyle: 'short'
   });
   const baseUrl = (opts.siteUrl || 'https://nexgencouncil.bond').trim().replace(/\/+$/, '');
+  const verifyCode = opts.receiptNumber || opts.invoiceNumber || opts.referenceCode || '';
+  const verifyLink = `${baseUrl}/track?code=${encodeURIComponent(verifyCode)}`;
 
   const subject = `Official Payment Receipt (${safeReceipt}) — ${safeAmount} | NexGen Council`;
 
   const html = `
     <p style="margin-top:0;">Dear <strong>${safeName}</strong>,</p>
     <p>This is your official payment receipt confirming that your payment of <strong>${safeAmount}</strong> has been verified by <strong>NexGen Women Empowerment &amp; Youth Leadership Council</strong>.</p>
-    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;background:#0f172a;border:1px solid #334155;border-radius:12px;overflow:hidden;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:20px 0;background:#0f172a;border:2px solid #1e293b;border-radius:14px;overflow:hidden;">
       <tr>
-        <td style="padding:18px 20px;border-bottom:1px solid #1e293b;">
-          <div style="font-size:11px;text-transform:uppercase;letter-spacing:1.5px;color:#fbbf24;font-weight:700;">Official Paid Receipt</div>
-          <div style="font-size:20px;font-weight:700;color:#ffffff;margin-top:4px;font-family:monospace;">${safeReceipt}</div>
+        <td style="padding:18px 20px;border-bottom:3px solid #f59e0b;background:#0f172a;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+            <tr>
+              <td style="width:52px;vertical-align:middle;">
+                <img src="${escapeHtml(baseUrl)}/logo.png" alt="NexGen Council" width="44" height="44" style="display:block;border-radius:10px;background:#ffffff;padding:3px;" />
+              </td>
+              <td style="padding-left:12px;vertical-align:middle;">
+                <div style="font-size:10px;text-transform:uppercase;letter-spacing:1.4px;color:#fbbf24;font-weight:700;">NexGen Council • Official Paid Receipt</div>
+                <div style="font-size:19px;font-weight:700;color:#ffffff;margin-top:2px;font-family:monospace;">${safeReceipt}</div>
+              </td>
+              <td align="right" style="vertical-align:middle;">
+                <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:#10b981;color:#0f172a;font-size:10px;font-weight:800;text-transform:uppercase;">PAID &amp; VERIFIED</span>
+              </td>
+            </tr>
+          </table>
         </td>
       </tr>
       <tr>
@@ -262,8 +277,8 @@ export function buildPaymentReceiptEmail(opts: {
         </td>
       </tr>
     </table>
-    <p>You can track your application status or re-print this receipt anytime on our tracking portal: <a href="${escapeHtml(baseUrl)}/track">${escapeHtml(baseUrl)}/track</a>.</p>
-    <p style="margin-bottom:0;">Warm regards,<br/><strong>Treasury &amp; Membership Secretariat</strong><br/>NexGen Council</p>
+    <p>You can verify authenticity or print your official PDF receipt anytime at: <a href="${escapeHtml(verifyLink)}">${escapeHtml(verifyLink)}</a></p>
+    <p style="margin-bottom:0;">Warm regards,<br/><strong>Treasury &amp; Membership Secretariat</strong><br/>NexGen Council • Sialkot, Pakistan</p>
   `.trim();
 
   const message = [
@@ -273,12 +288,12 @@ export function buildPaymentReceiptEmail(opts: {
     `Receipt Number: ${opts.receiptNumber || opts.invoiceNumber}`,
     `Invoice Number: ${opts.invoiceNumber}`,
     opts.referenceCode ? `Application Ref: ${opts.referenceCode}` : '',
-    `Purpose: ${opts.description}`,
+    `Purpose: ${descText}`,
     `Channel: ${opts.channel}`,
     `Transaction ID (TID): ${opts.transactionId || 'Verified via Secretariat'}`,
     `Verified On: ${dateDisplay}`,
     '',
-    `Track anytime at: ${baseUrl}/track`
+    `Verify or print anytime at: ${verifyLink}`
   ]
     .filter(Boolean)
     .join('\n');
