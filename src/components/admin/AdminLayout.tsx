@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp, AdminTab, canAccessAdminTab } from '../../context/AppContext.tsx';
+import { useAdminChat } from '../../context/AdminChatContext.tsx';
 import { authFetch, setInMemoryAuthToken } from '../../lib/api.ts';
 import { TwoFactorSettingsCard } from './TwoFactorSettingsCard.tsx';
 import { VolunteerIdCardModal } from './VolunteerIdCardModal.tsx';
@@ -38,7 +39,8 @@ import {
   ScrollText,
   BadgeCheck,
   HeartHandshake,
-  Wallet
+  Wallet,
+  MessageSquare
 } from 'lucide-react';
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -58,6 +60,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     triggerRealtimeSync,
     addToast
   } = useApp();
+  const { totalUnreadCount, notificationPermission, requestBrowserNotifications } = useAdminChat();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [showMyIdCard, setShowMyIdCard] = useState(false);
@@ -106,6 +109,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const allManagementNav: NavItem[] = [
     { tab: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { tab: 'team-chat', label: 'Team Chat', icon: MessageSquare, badge: totalUnreadCount },
     { tab: 'meetings', label: 'Video Meetings', icon: Video },
     { tab: 'analytics', label: 'Live Analytics', icon: Radio },
     { tab: 'applications', label: 'Applications', icon: FileCheck2, badge: pendingApplicationsCount },
@@ -348,6 +352,32 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
               <span>Public Website</span>
               <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
             </button>
+
+            <button
+              onClick={() => setAdminTab('team-chat')}
+              className="relative p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+              title="Open Team Chat"
+              aria-label="Team Chat"
+            >
+              <MessageSquare className="w-4 h-4" />
+              {totalUnreadCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 bg-blue-600 text-white text-[9px] font-bold rounded-full flex items-center justify-center tabular-nums">
+                  {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
+                </span>
+              )}
+            </button>
+
+            {notificationPermission === 'default' && (
+              <button
+                type="button"
+                onClick={requestBrowserNotifications}
+                className="hidden xl:flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer"
+                title="Allow browser desktop alerts for incoming admin chat messages"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>Enable Chat Alerts</span>
+              </button>
+            )}
 
             {canAccessAdminTab('applications', currentUser?.role) && (
               <button

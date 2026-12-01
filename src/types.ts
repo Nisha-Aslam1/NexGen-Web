@@ -939,3 +939,69 @@ export interface PublicAppointmentVerification {
   revocationReason?: string;
   verificationToken?: string;
 }
+
+export type AdminChatRoomType = 'public' | 'private' | 'dm';
+
+export interface AdminChatAttachment {
+  id: string;
+  filename: string;
+  originalName: string;
+  url: string;
+  mimeType: string;
+  sizeBytes: number;
+  isImage: boolean;
+}
+
+export interface AdminChatRoom {
+  id: string;
+  type: AdminChatRoomType;
+  name: string;
+  topic?: string;
+  createdBy: string;
+  createdByName: string;
+  memberIds: string[];
+  dmPairKey?: string;
+  createdAt: string;
+  updatedAt: string;
+  lastMessageAt?: string;
+  lastMessagePreview?: string;
+  lastMessageSenderName?: string;
+  unreadCount?: number;
+}
+
+export interface AdminChatMessage {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  senderRole: string;
+  senderAvatar?: string;
+  text: string;
+  replyToId?: string;
+  replyToSenderName?: string;
+  replyToSnippet?: string;
+  mentions: string[];
+  attachments: AdminChatAttachment[];
+  createdAt: string;
+  editedAt?: string;
+  deletedAt?: string;
+}
+
+export interface AdminChatReadState {
+  id: string;
+  userId: string;
+  roomId: string;
+  lastReadAt: string;
+  updatedAt: string;
+}
+
+export interface AdminChatStaffMember {
+  id: string;
+  username: string;
+  name: string;
+  email: string;
+  role: Role | string;
+  avatar?: string;
+  online?: boolean;
+}
+

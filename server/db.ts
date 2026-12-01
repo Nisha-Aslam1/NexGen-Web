@@ -46,7 +46,13 @@ import {
   PaymentGatewayConfig,
   PaymentStatus,
   PaymentSourceType,
-  PaymentVerificationMethod
+  PaymentVerificationMethod,
+  AdminChatRoomType,
+  AdminChatAttachment,
+  AdminChatRoom,
+  AdminChatMessage,
+  AdminChatReadState,
+  AdminChatStaffMember
 } from '../src/types.ts';
 import { normalizeTid } from './paymentParser.ts';
 import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoClearCollections, isMongoConnected } from './mongo.ts';
@@ -196,6 +202,9 @@ export interface DatabaseSchema {
   donations?: DonationRecord[];
   payments?: PaymentRecord[];
   paymentAlerts?: PaymentAlertRecord[];
+  adminChatRooms?: AdminChatRoom[];
+  adminChatMessages?: AdminChatMessage[];
+  adminChatReadStates?: AdminChatReadState[];
   paymentConfig?: PaymentGatewayConfig;
   minValidTokenIssuedAt?: number;
 }
@@ -825,6 +834,23 @@ class Database {
     if (!this.data.supportConversations) this.data.supportConversations = [];
     if (!this.data.meetingCaptures) this.data.meetingCaptures = [];
     if (!this.data.idCardRecords) this.data.idCardRecords = [];
+    if (!Array.isArray(this.data.adminChatRooms)) this.data.adminChatRooms = [];
+    if (!Array.isArray(this.data.adminChatMessages)) this.data.adminChatMessages = [];
+    if (!Array.isArray(this.data.adminChatReadStates)) this.data.adminChatReadStates = [];
+    if (this.data.adminChatRooms.length === 0) {
+      const now = new Date().toISOString();
+      this.data.adminChatRooms.push({
+        id: 'chat_room_general',
+        type: 'public',
+        name: 'General Secretariat',
+        topic: 'Council-wide announcements, coordination & daily operations across all staff.',
+        createdBy: 'usr_super_1',
+        createdByName: 'Executive Secretariat',
+        memberIds: [],
+        createdAt: now,
+        updatedAt: now
+      });
+    }
     if (!Array.isArray(this.data.signatories)) {
       this.data.signatories = [];
     }
@@ -6601,6 +6627,1143 @@ class Database {
       } catch {}
     }
     return true;
+  }
+
+  // =========================================================================
+  // FULL DATABASE STUDIO: EXPLORER, CRUD, BACKUPS, SNAPSHOTS & INTEGRITY
+  // =========================================================================
+
+  private static readonly BACKUPS_DIR = path.join(PERSISTENCE_DIR, 'backups');
+
+  public static readonly COLLECTION_DEFS: ReadonlyArray<{
+    key: keyof DatabaseSchema;
+    mongoName: string;
+    label: string;
+    category: 'Core Operations' | 'Finance & Payments' | 'Content & CMS' | 'Communications & Meetings' | 'System & Audit';
+    kind: 'array' | 'singleton';
+    protectedClear?: boolean;
+    idPrefix: string;
+  }> = [
+    { key: 'membershipApplications', mongoName: 'membershipApplications', label: 'Membership Applications', category: 'Core Operations', kind: 'array', idPrefix: 'memapp' },
+    { key: 'members', mongoName: 'members', label: 'Official Members', category: 'Core Operations', kind: 'array', idPrefix: 'mem' },
+    { key: 'applications', mongoName: 'applications', label: 'Volunteer Applications', category: 'Core Operations', kind: 'array', idPrefix: 'app' },
+    { key: 'volunteers', mongoName: 'volunteers', label: 'Active Volunteers', category: 'Core Operations', kind: 'array', idPrefix: 'vol' },
+    { key: 'idCardRecords', mongoName: 'idCardRecords', label: 'ID Card Records', category: 'Core Operations', kind: 'array', idPrefix: 'idc' },
+    { key: 'appointmentLetters', mongoName: 'appointmentLetters', label: 'Appointment Letters', category: 'Core Operations', kind: 'array', idPrefix: 'apl' },
+    { key: 'signatories', mongoName: 'signatories', label: 'Authorized Signatories', category: 'Core Operations', kind: 'array', idPrefix: 'sig' },
+    { key: 'payments', mongoName: 'payments', label: 'Payment Transactions', category: 'Finance & Payments', kind: 'array', idPrefix: 'pay' },
+    { key: 'paymentAlerts', mongoName: 'paymentAlerts', label: 'Payment Notifications & Alerts', category: 'Finance & Payments', kind: 'array', idPrefix: 'palert' },
+    { key: 'donations', mongoName: 'donations', label: 'Donations', category: 'Finance & Payments', kind: 'array', idPrefix: 'don' },
+    { key: 'paymentConfig', mongoName: 'settings', label: 'Payment Gateway Config', category: 'Finance & Payments', kind: 'singleton', protectedClear: true, idPrefix: 'paycfg' },
+    { key: 'programs', mongoName: 'programs', label: 'Programs & Initiatives', category: 'Content & CMS', kind: 'array', idPrefix: 'prog' },
+    { key: 'events', mongoName: 'events', label: 'Events', category: 'Content & CMS', kind: 'array', idPrefix: 'evt' },
+    { key: 'eventRegistrations', mongoName: 'eventRegistrations', label: 'Event Registrations', category: 'Content & CMS', kind: 'array', idPrefix: 'evreg' },
+    { key: 'news', mongoName: 'news', label: 'News & Announcements', category: 'Content & CMS', kind: 'array', idPrefix: 'news' },
+    { key: 'team', mongoName: 'team', label: 'Team & Leadership', category: 'Content & CMS', kind: 'array', idPrefix: 'team' },
+    { key: 'gallery', mongoName: 'gallery', label: 'Media Gallery', category: 'Content & CMS', kind: 'array', idPrefix: 'gal' },
+    { key: 'faqs', mongoName: 'faqs', label: 'FAQs & Knowledge Base', category: 'Content & CMS', kind: 'array', idPrefix: 'faq' },
+    { key: 'contacts', mongoName: 'contacts', label: 'Contact Inquiries', category: 'Communications & Meetings', kind: 'array', idPrefix: 'cnt' },
+    { key: 'supportConversations', mongoName: 'supportConversations', label: 'Support Tickets & Chats', category: 'Communications & Meetings', kind: 'array', idPrefix: 'sup' },
+    { key: 'emailLogs', mongoName: 'emailLogs', label: 'Sent Email Logs', category: 'Communications & Meetings', kind: 'array', idPrefix: 'eml' },
+    { key: 'meetings', mongoName: 'meetings', label: 'Video Meetings', category: 'Communications & Meetings', kind: 'array', idPrefix: 'mtg' },
+    { key: 'meetingParticipants', mongoName: 'meeting_participants', label: 'Meeting Participants', category: 'Communications & Meetings', kind: 'array', idPrefix: 'mpart' },
+    { key: 'meetingMessages', mongoName: 'meeting_messages', label: 'Meeting Chat Messages', category: 'Communications & Meetings', kind: 'array', idPrefix: 'mmsg' },
+    { key: 'meetingCaptures', mongoName: 'meetingCaptures', label: 'Meeting Captures', category: 'Communications & Meetings', kind: 'array', idPrefix: 'cap' },
+    { key: 'adminChatRooms', mongoName: 'adminChatRooms', label: 'Admin Team Chat Rooms', category: 'Communications & Meetings', kind: 'array', idPrefix: 'croom' },
+    { key: 'adminChatMessages', mongoName: 'adminChatMessages', label: 'Admin Team Chat Messages', category: 'Communications & Meetings', kind: 'array', idPrefix: 'cmsg' },
+    { key: 'adminChatReadStates', mongoName: 'adminChatReadStates', label: 'Admin Chat Read States', category: 'Communications & Meetings', kind: 'array', idPrefix: 'cread' },
+    { key: 'users', mongoName: 'users', label: 'Users & Staff Accounts', category: 'System & Audit', kind: 'array', protectedClear: true, idPrefix: 'usr' },
+    { key: 'activityLogs', mongoName: 'activityLogs', label: 'Admin Activity Logs', category: 'System & Audit', kind: 'array', idPrefix: 'act' },
+    { key: 'settings', mongoName: 'settings', label: 'Global Website Settings', category: 'System & Audit', kind: 'singleton', protectedClear: true, idPrefix: 'settings' }
+  ];
+
+  private getCollectionDef(collectionKey: string) {
+    return Database.COLLECTION_DEFS.find(c => c.key === collectionKey) || null;
+  }
+
+  private stripDangerousKeys<T>(input: T): T {
+    if (Array.isArray(input)) {
+      return input.map(item => this.stripDangerousKeys(item)) as unknown as T;
+    }
+    if (input && typeof input === 'object') {
+      const clean: Record<string, any> = {};
+      for (const [k, v] of Object.entries(input as Record<string, any>)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype' || k === '_id') continue;
+        clean[k] = this.stripDangerousKeys(v);
+      }
+      return clean as T;
+    }
+    return input;
+  }
+
+  private sanitizeRecordForClient(collectionKey: string, record: any): any {
+    if (!record || typeof record !== 'object') return record;
+    const copy = this.stripDangerousKeys(record);
+    if (collectionKey === 'users') {
+      const {
+        passwordHash: _p,
+        salt: _s,
+        twoFactorSecret: _sec,
+        twoFactorBackupCodes: backupCodes,
+        ...rest
+      } = copy;
+      return {
+        ...rest,
+        twoFactorEnabled: Boolean(copy.twoFactorEnabled),
+        twoFactorBackupCodesRemaining: Array.isArray(backupCodes) ? backupCodes.length : 0
+      };
+    }
+    if (collectionKey === 'paymentConfig') {
+      return {
+        ...copy,
+        webhookSecret: copy.webhookSecret ? '••••••••' : '',
+        hasWebhookSecret: Boolean(copy.webhookSecret)
+      };
+    }
+    return copy;
+  }
+
+  public getDatabaseDiskStats(): {
+    persistentDbBytes: number;
+    persistentDbUpdatedAt: string | null;
+    backupsCount: number;
+    totalRecords: number;
+  } {
+    let persistentDbBytes = 0;
+    let persistentDbUpdatedAt: string | null = null;
+    try {
+      if (fs.existsSync(PERSISTENCE_FILE)) {
+        const st = fs.statSync(PERSISTENCE_FILE);
+        persistentDbBytes = st.size;
+        persistentDbUpdatedAt = st.mtime.toISOString();
+      }
+    } catch {}
+
+    let backupsCount = 0;
+    try {
+      if (fs.existsSync(Database.BACKUPS_DIR)) {
+        backupsCount = fs.readdirSync(Database.BACKUPS_DIR).filter(f => f.endsWith('.json')).length;
+      }
+    } catch {}
+
+    let totalRecords = 0;
+    for (const def of Database.COLLECTION_DEFS) {
+      if (def.kind === 'array') {
+        const arr = (this.data as any)[def.key];
+        if (Array.isArray(arr)) totalRecords += arr.length;
+      } else if ((this.data as any)[def.key]) {
+        totalRecords += 1;
+      }
+    }
+
+    return { persistentDbBytes, persistentDbUpdatedAt, backupsCount, totalRecords };
+  }
+
+  public getDatabaseExplorerOverview() {
+    return Database.COLLECTION_DEFS.map(def => {
+      const rawVal = (this.data as any)[def.key];
+      const count = def.kind === 'singleton' ? (rawVal ? 1 : 0) : Array.isArray(rawVal) ? rawVal.length : 0;
+      let lastUpdated: string | null = null;
+      if (def.kind === 'array' && Array.isArray(rawVal) && rawVal.length > 0) {
+        const tsList = rawVal
+          .map((item: any) => item?.updatedAt || item?.createdAt || item?.timestamp || item?.sentAt || item?.issuedAt || item?.receivedAt)
+          .filter((v: any) => typeof v === 'string' && v.length > 0)
+          .sort((a: string, b: string) => b.localeCompare(a));
+        lastUpdated = tsList[0] || null;
+      } else if (def.kind === 'singleton' && rawVal?.updatedAt) {
+        lastUpdated = String(rawVal.updatedAt);
+      }
+
+      return {
+        key: def.key,
+        mongoName: def.mongoName,
+        label: def.label,
+        category: def.category,
+        kind: def.kind,
+        count,
+        protectedClear: Boolean(def.protectedClear),
+        lastUpdated
+      };
+    });
+  }
+
+  public queryCollectionRecords(
+    collectionKey: string,
+    opts?: { search?: string; page?: number; limit?: number; sortBy?: string; sortDir?: 'asc' | 'desc' }
+  ) {
+    const def = this.getCollectionDef(collectionKey);
+    if (!def) {
+      throw new Error('Invalid database collection specified.');
+    }
+
+    const search = String(opts?.search || '').trim().toLowerCase();
+    const page = Math.max(1, Number(opts?.page || 1));
+    const limit = Math.min(200, Math.max(1, Number(opts?.limit || 25)));
+    const sortDir = opts?.sortDir === 'asc' ? 'asc' : 'desc';
+    const sortBy = String(opts?.sortBy || '').trim();
+
+    if (def.kind === 'singleton') {
+      const rawObj = (this.data as any)[def.key] || {};
+      const sanitized = this.sanitizeRecordForClient(collectionKey, { id: def.key, ...rawObj });
+      return {
+        collection: def,
+        total: 1,
+        page: 1,
+        limit: 1,
+        items: [sanitized]
+      };
+    }
+
+    const rawArr: any[] = Array.isArray((this.data as any)[def.key]) ? [...(this.data as any)[def.key]] : [];
+    let sanitizedArr = rawArr.map(item => this.sanitizeRecordForClient(collectionKey, item));
+
+    if (search) {
+      sanitizedArr = sanitizedArr.filter(item => {
+        try {
+          return JSON.stringify(item).toLowerCase().includes(search);
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    const getSortValue = (item: any): string => {
+      if (sortBy && item && item[sortBy] !== undefined && item[sortBy] !== null) {
+        return String(item[sortBy]);
+      }
+      return String(
+        item?.updatedAt ||
+        item?.createdAt ||
+        item?.sentAt ||
+        item?.issuedAt ||
+        item?.receivedAt ||
+        item?.timestamp ||
+        item?.id ||
+        ''
+      );
+    };
+
+    sanitizedArr.sort((a, b) => {
+      const va = getSortValue(a);
+      const vb = getSortValue(b);
+      const cmp = va.localeCompare(vb, undefined, { numeric: true, sensitivity: 'base' });
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+
+    const total = sanitizedArr.length;
+    const offset = (page - 1) * limit;
+    const items = sanitizedArr.slice(offset, offset + limit);
+
+    return {
+      collection: def,
+      total,
+      page,
+      limit,
+      items
+    };
+  }
+
+  public createCollectionRecord(collectionKey: string, rawDoc: Record<string, any>) {
+    const def = this.getCollectionDef(collectionKey);
+    if (!def) throw new Error('Invalid database collection specified.');
+    if (def.kind !== 'array') throw new Error('Cannot insert new rows into a singleton configuration collection.');
+    if (collectionKey === 'users') {
+      throw new Error('Create user & staff accounts via Access Control so passwords are securely hashed.');
+    }
+    if (!rawDoc || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) {
+      throw new Error('Document payload must be a JSON object.');
+    }
+
+    const clean = this.stripDangerousKeys({ ...rawDoc });
+    const existingArr: any[] = Array.isArray((this.data as any)[def.key]) ? (this.data as any)[def.key] : [];
+    const targetId =
+      typeof clean.id === 'string' && clean.id.trim()
+        ? clean.id.trim()
+        : `${def.idPrefix}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    if (existingArr.some(r => String(r?.id) === targetId)) {
+      throw new Error(`A document with id "${targetId}" already exists in ${def.label}.`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const finalDoc = {
+      ...clean,
+      id: targetId,
+      createdAt: clean.createdAt || nowIso
+    };
+
+    if (!Array.isArray((this.data as any)[def.key])) {
+      (this.data as any)[def.key] = [];
+    }
+    (this.data as any)[def.key].unshift(finalDoc);
+    this.save();
+    mongoUpsert(def.mongoName, finalDoc.id, finalDoc).catch(() => {});
+    return this.sanitizeRecordForClient(collectionKey, finalDoc);
+  }
+
+  public updateCollectionRecord(collectionKey: string, recordId: string, rawDoc: Record<string, any>) {
+    const def = this.getCollectionDef(collectionKey);
+    if (!def) throw new Error('Invalid database collection specified.');
+    if (!rawDoc || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) {
+      throw new Error('Document payload must be a JSON object.');
+    }
+
+    const clean = this.stripDangerousKeys({ ...rawDoc });
+
+    if (def.kind === 'singleton') {
+      const current = { ...((this.data as any)[def.key] || {}) };
+      delete clean.id;
+      if (collectionKey === 'paymentConfig') {
+        delete clean.hasWebhookSecret;
+        if (clean.webhookSecret === '••••••••' || clean.webhookSecret === undefined) {
+          clean.webhookSecret = current.webhookSecret;
+        }
+        const merged = { ...current, ...clean, updatedAt: new Date().toISOString() };
+        (this.data as any).paymentConfig = merged;
+        this.save();
+        return this.sanitizeRecordForClient(collectionKey, { id: def.key, ...merged });
+      }
+      const merged = { ...current, ...clean };
+      (this.data as any)[def.key] = merged;
+      this.save();
+      mongoUpsert(def.mongoName, 'global_settings', merged).catch(() => {});
+      return this.sanitizeRecordForClient(collectionKey, { id: def.key, ...merged });
+    }
+
+    const arr: any[] = Array.isArray((this.data as any)[def.key]) ? (this.data as any)[def.key] : [];
+    const idx = arr.findIndex(item => String(item?.id) === String(recordId));
+    if (idx === -1) {
+      throw new Error(`Document "${recordId}" was not found in ${def.label}.`);
+    }
+
+    const existing = arr[idx];
+    let updatedDoc: any;
+
+    if (collectionKey === 'users') {
+      // Preserve authentication secrets & prevent role lockout from raw JSON editor
+      delete clean.passwordHash;
+      delete clean.salt;
+      delete clean.twoFactorSecret;
+      delete clean.twoFactorBackupCodes;
+      delete clean.twoFactorBackupCodesRemaining;
+      delete clean.tokenVersion;
+      if (existing.role === 'SUPER_ADMIN' && clean.role && clean.role !== 'SUPER_ADMIN') {
+        const superCount = arr.filter(u => u.role === 'SUPER_ADMIN').length;
+        if (superCount <= 1) {
+          throw new Error('Cannot demote the only remaining Super Admin account.');
+        }
+      }
+      updatedDoc = {
+        ...existing,
+        ...clean,
+        id: existing.id
+      };
+    } else {
+      updatedDoc = {
+        ...clean,
+        id: existing.id
+      };
+    }
+
+    arr[idx] = updatedDoc;
+    this.save();
+    mongoUpsert(def.mongoName, updatedDoc.id, updatedDoc).catch(() => {});
+    return this.sanitizeRecordForClient(collectionKey, updatedDoc);
+  }
+
+  public deleteCollectionRecords(collectionKey: string, ids: string[], actingUserId?: string): { deletedCount: number } {
+    const def = this.getCollectionDef(collectionKey);
+    if (!def) throw new Error('Invalid database collection specified.');
+    if (def.kind !== 'array') throw new Error('Singleton configuration documents cannot be deleted.');
+
+    const cleanIds = Array.from(new Set((ids || []).map(v => String(v || '').trim()).filter(Boolean)));
+    if (cleanIds.length === 0) return { deletedCount: 0 };
+
+    const arr: any[] = Array.isArray((this.data as any)[def.key]) ? (this.data as any)[def.key] : [];
+    if (collectionKey === 'users') {
+      if (actingUserId && cleanIds.includes(actingUserId)) {
+        throw new Error('Cannot delete your own currently signed-in Super Admin account.');
+      }
+      const remainingSuperAdmins = arr.filter(u => u.role === 'SUPER_ADMIN' && !cleanIds.includes(String(u.id)));
+      if (remainingSuperAdmins.length === 0) {
+        throw new Error('At least one Super Admin account must remain in the database.');
+      }
+    }
+
+    const idSet = new Set(cleanIds);
+    const toDelete = arr.filter(item => idSet.has(String(item?.id)));
+    if (toDelete.length === 0) return { deletedCount: 0 };
+
+    (this.data as any)[def.key] = arr.filter(item => !idSet.has(String(item?.id)));
+    this.save();
+
+    for (const doc of toDelete) {
+      if (doc?.id) {
+        mongoDelete(def.mongoName, String(doc.id)).catch(() => {});
+      }
+    }
+
+    return { deletedCount: toDelete.length };
+  }
+
+  public async clearSingleCollection(collectionKey: string): Promise<{ clearedCount: number }> {
+    const def = this.getCollectionDef(collectionKey);
+    if (!def) throw new Error('Invalid database collection specified.');
+    if (def.protectedClear || def.kind !== 'array') {
+      throw new Error(`Collection "${def.label}" is protected and cannot be emptied in bulk.`);
+    }
+    const current: any[] = Array.isArray((this.data as any)[def.key]) ? (this.data as any)[def.key] : [];
+    const clearedCount = current.length;
+    (this.data as any)[def.key] = [];
+    this.save();
+    await mongoClearCollections([def.mongoName]);
+    return { clearedCount };
+  }
+
+  public exportSanitizedDatabase(collectionKeys?: string[]) {
+    const requested = Array.isArray(collectionKeys) && collectionKeys.length > 0
+      ? new Set(collectionKeys)
+      : null;
+
+    const collections: Record<string, any> = {};
+    for (const def of Database.COLLECTION_DEFS) {
+      if (requested && !requested.has(def.key)) continue;
+      const val = (this.data as any)[def.key];
+      if (def.kind === 'singleton') {
+        collections[def.key] = this.sanitizeRecordForClient(def.key, val || {});
+      } else {
+        const list = Array.isArray(val) ? val : [];
+        collections[def.key] = list.map(item => this.sanitizeRecordForClient(def.key, item));
+      }
+    }
+
+    return {
+      exportedAt: new Date().toISOString(),
+      schemaVersion: 2,
+      application: 'NexGen Council Platform',
+      collections
+    };
+  }
+
+  public async importDatabasePayload(
+    rawPayload: any,
+    options?: { mode?: 'merge' | 'replace'; collections?: string[] }
+  ): Promise<{ importedCollections: string[]; totalRecordsImported: number }> {
+    if (!rawPayload || typeof rawPayload !== 'object') {
+      throw new Error('Backup JSON payload must be an object.');
+    }
+
+    const mode = options?.mode === 'replace' ? 'replace' : 'merge';
+    const sourceCollections =
+      rawPayload.collections && typeof rawPayload.collections === 'object'
+        ? rawPayload.collections
+        : rawPayload;
+
+    const selectedSet =
+      Array.isArray(options?.collections) && options.collections.length > 0
+        ? new Set(options.collections)
+        : null;
+
+    const importedCollections: string[] = [];
+    let totalRecordsImported = 0;
+
+    for (const def of Database.COLLECTION_DEFS) {
+      if (selectedSet && !selectedSet.has(def.key)) continue;
+      const incoming = sourceCollections[def.key];
+      if (incoming === undefined) continue;
+
+      if (def.kind === 'singleton') {
+        if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+          const cleanObj = this.stripDangerousKeys({ ...incoming });
+          if (def.key === 'paymentConfig') {
+            if (cleanObj.webhookSecret === '••••••••' || !cleanObj.webhookSecret) {
+              cleanObj.webhookSecret = this.data.paymentConfig?.webhookSecret;
+            }
+            delete cleanObj.hasWebhookSecret;
+          }
+          delete cleanObj.id;
+          (this.data as any)[def.key] = { ...((this.data as any)[def.key] || {}), ...cleanObj };
+          importedCollections.push(def.key);
+          totalRecordsImported += 1;
+        }
+        continue;
+      }
+
+      if (!Array.isArray(incoming)) continue;
+
+      if (def.key === 'users') {
+        // Never overwrite passwordHash/salt/2FA secrets from an external JSON import; only safely merge profile metadata for matching IDs
+        const currentUsers = this.data.users || [];
+        let touched = 0;
+        for (const item of incoming) {
+          if (!item || typeof item !== 'object' || !item.id) continue;
+          const clean = this.stripDangerousKeys({ ...item });
+          const idx = currentUsers.findIndex(u => u.id === clean.id);
+          if (idx >= 0) {
+            currentUsers[idx] = {
+              ...currentUsers[idx],
+              name: typeof clean.name === 'string' ? clean.name : currentUsers[idx].name,
+              email: typeof clean.email === 'string' ? clean.email : currentUsers[idx].email,
+              avatar: typeof clean.avatar === 'string' ? clean.avatar : currentUsers[idx].avatar
+            };
+            touched++;
+          }
+        }
+        if (touched > 0) {
+          importedCollections.push(def.key);
+          totalRecordsImported += touched;
+        }
+        continue;
+      }
+
+      const cleanIncoming = incoming
+        .filter(item => item && typeof item === 'object' && !Array.isArray(item))
+        .map((item, idx) => {
+          const c = this.stripDangerousKeys({ ...item });
+          if (!c.id || typeof c.id !== 'string') {
+            c.id = `${def.idPrefix}_imp_${Date.now()}_${idx}`;
+          }
+          return c;
+        });
+
+      if (mode === 'replace') {
+        (this.data as any)[def.key] = cleanIncoming;
+        totalRecordsImported += cleanIncoming.length;
+      } else {
+        const existing: any[] = Array.isArray((this.data as any)[def.key]) ? [...(this.data as any)[def.key]] : [];
+        const byId = new Map<string, any>();
+        for (const row of existing) {
+          if (row?.id) byId.set(String(row.id), row);
+        }
+        for (const row of cleanIncoming) {
+          byId.set(String(row.id), row);
+        }
+        (this.data as any)[def.key] = Array.from(byId.values());
+        totalRecordsImported += cleanIncoming.length;
+      }
+      importedCollections.push(def.key);
+    }
+
+    this.ensureMeetingArrays();
+    this.save();
+    await this.syncAllToMongo();
+    return { importedCollections, totalRecordsImported };
+  }
+
+  private resolveSafeSnapshotPath(filename: string): string {
+    const base = path.basename(String(filename || '').trim());
+    if (!/^backup_[a-zA-Z0-9._-]+\.json$/.test(base)) {
+      throw new Error('Invalid snapshot filename.');
+    }
+    const dirResolved = path.resolve(Database.BACKUPS_DIR);
+    const targetResolved = path.resolve(dirResolved, base);
+    if (!targetResolved.startsWith(dirResolved + path.sep)) {
+      throw new Error('Snapshot path outside allowed directory.');
+    }
+    return targetResolved;
+  }
+
+  public listDatabaseSnapshots(): Array<{
+    filename: string;
+    sizeBytes: number;
+    createdAt: string;
+    totalRecords?: number;
+  }> {
+    try {
+      if (!fs.existsSync(Database.BACKUPS_DIR)) {
+        return [];
+      }
+      const files = fs
+        .readdirSync(Database.BACKUPS_DIR)
+        .filter(f => /^backup_[a-zA-Z0-9._-]+\.json$/.test(f));
+
+      return files
+        .map(filename => {
+          const full = this.resolveSafeSnapshotPath(filename);
+          const stat = fs.statSync(full);
+          let totalRecords: number | undefined;
+          try {
+            const parsed = JSON.parse(fs.readFileSync(full, 'utf-8'));
+            if (typeof parsed?.totalRecords === 'number') {
+              totalRecords = parsed.totalRecords;
+            }
+          } catch {}
+          return {
+            filename,
+            sizeBytes: stat.size,
+            createdAt: stat.mtime.toISOString(),
+            totalRecords
+          };
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    } catch {
+      return [];
+    }
+  }
+
+  public createDatabaseSnapshot(label?: string): {
+    filename: string;
+    sizeBytes: number;
+    createdAt: string;
+    totalRecords: number;
+  } {
+    if (!fs.existsSync(Database.BACKUPS_DIR)) {
+      fs.mkdirSync(Database.BACKUPS_DIR, { recursive: true });
+    }
+    const now = new Date();
+    const stamp = now.toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const safeLabel = String(label || 'manual')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 28) || 'manual';
+    const filename = `backup_${stamp}_${safeLabel}.json`;
+    const targetPath = this.resolveSafeSnapshotPath(filename);
+
+    const diskStats = this.getDatabaseDiskStats();
+    const snapshotPayload = {
+      snapshotVersion: 2,
+      createdAt: now.toISOString(),
+      label: safeLabel,
+      totalRecords: diskStats.totalRecords,
+      data: this.data
+    };
+
+    const jsonText = JSON.stringify(snapshotPayload, null, 2);
+    fs.writeFileSync(targetPath, jsonText, { encoding: 'utf-8', mode: 0o600 });
+    const stat = fs.statSync(targetPath);
+
+    return {
+      filename,
+      sizeBytes: stat.size,
+      createdAt: now.toISOString(),
+      totalRecords: diskStats.totalRecords
+    };
+  }
+
+  public readSnapshotFile(filename: string): string {
+    const targetPath = this.resolveSafeSnapshotPath(filename);
+    if (!fs.existsSync(targetPath)) {
+      throw new Error('Snapshot file not found.');
+    }
+    return fs.readFileSync(targetPath, 'utf-8');
+  }
+
+  public async restoreDatabaseSnapshot(filename: string): Promise<{ restoredRecords: number }> {
+    const raw = this.readSnapshotFile(filename);
+    const parsed = JSON.parse(raw);
+    const restoredData: DatabaseSchema = parsed?.data && parsed.data.users ? parsed.data : parsed;
+    if (!restoredData || !Array.isArray(restoredData.users) || restoredData.users.length === 0) {
+      throw new Error('Snapshot file does not contain a valid database schema.');
+    }
+
+    // Create a safety auto-snapshot before overwriting current live DB
+    try {
+      this.createDatabaseSnapshot('pre_restore');
+    } catch {}
+
+    this.data = this.stripDangerousKeys(restoredData);
+    this.ensureMeetingArrays();
+    this.syncSuperAdminFromEnv({ persistOnInit: true });
+    this.save();
+    await this.syncAllToMongo();
+
+    const stats = this.getDatabaseDiskStats();
+    return { restoredRecords: stats.totalRecords };
+  }
+
+  public deleteDatabaseSnapshot(filename: string): boolean {
+    const targetPath = this.resolveSafeSnapshotPath(filename);
+    if (!fs.existsSync(targetPath)) return false;
+    fs.unlinkSync(targetPath);
+    return true;
+  }
+
+  public pruneOldLogs(collectionKey: 'activityLogs' | 'emailLogs' | 'paymentAlerts', keepLatest: number): {
+    removedCount: number;
+    remainingCount: number;
+  } {
+    const keep = Math.max(0, Math.min(5000, Math.floor(Number(keepLatest) || 100)));
+    const arr: any[] = Array.isArray((this.data as any)[collectionKey]) ? [...(this.data as any)[collectionKey]] : [];
+    if (arr.length <= keep) {
+      return { removedCount: 0, remainingCount: arr.length };
+    }
+    arr.sort((a, b) => {
+      const ta = String(a?.timestamp || a?.sentAt || a?.receivedAt || a?.createdAt || '');
+      const tb = String(b?.timestamp || b?.sentAt || b?.receivedAt || b?.createdAt || '');
+      return tb.localeCompare(ta);
+    });
+    const kept = arr.slice(0, keep);
+    const removed = arr.slice(keep);
+    (this.data as any)[collectionKey] = kept;
+    this.save();
+    for (const item of removed) {
+      if (item?.id) {
+        mongoDelete(collectionKey, String(item.id)).catch(() => {});
+      }
+    }
+    return { removedCount: removed.length, remainingCount: kept.length };
+  }
+
+  public runDatabaseIntegrityCheck(repair = false): {
+    healthy: boolean;
+    totalCollectionsChecked: number;
+    totalDocumentsChecked: number;
+    issues: Array<{ collection: string; issue: string; count: number; repaired: boolean }>;
+  } {
+    const issues: Array<{ collection: string; issue: string; count: number; repaired: boolean }> = [];
+    let totalDocumentsChecked = 0;
+    let totalCollectionsChecked = 0;
+    let mutated = false;
+
+    for (const def of Database.COLLECTION_DEFS) {
+      if (def.kind !== 'array') continue;
+      totalCollectionsChecked++;
+      const arr: any[] = Array.isArray((this.data as any)[def.key]) ? (this.data as any)[def.key] : [];
+      totalDocumentsChecked += arr.length;
+
+      let missingIdCount = 0;
+      let duplicateIdCount = 0;
+      const seen = new Set<string>();
+
+      for (let i = 0; i < arr.length; i++) {
+        const doc = arr[i];
+        if (!doc || typeof doc !== 'object') continue;
+        if (!doc.id || typeof doc.id !== 'string' || !doc.id.trim()) {
+          missingIdCount++;
+          if (repair) {
+            doc.id = `${def.idPrefix}_rep_${Date.now()}_${i}`;
+            mutated = true;
+          }
+        } else if (seen.has(doc.id)) {
+          duplicateIdCount++;
+          if (repair) {
+            doc.id = `${doc.id}_dup_${i}`;
+            mutated = true;
+          }
+        }
+        if (doc.id) seen.add(doc.id);
+      }
+
+      if (missingIdCount > 0) {
+        issues.push({
+          collection: def.key,
+          issue: 'Documents missing unique ID',
+          count: missingIdCount,
+          repaired: repair
+        });
+      }
+      if (duplicateIdCount > 0) {
+        issues.push({
+          collection: def.key,
+          issue: 'Duplicate document IDs detected',
+          count: duplicateIdCount,
+          repaired: repair
+        });
+      }
+    }
+
+    if (mutated) {
+      this.save();
+    }
+
+    return {
+      healthy: issues.length === 0,
+      totalCollectionsChecked,
+      totalDocumentsChecked,
+      issues
+    };
+  }
+
+  // =========================================================================
+  // ADMIN TEAM CHAT ROOMS, DIRECT MESSAGES, ATTACHMENTS & READ CURSORS
+  // =========================================================================
+
+  public getAdminChatStaffDirectory(onlineUserIds?: Set<string>): AdminChatStaffMember[] {
+    return this.data.users.map(u => ({
+      id: u.id,
+      username: u.username,
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      avatar: u.avatar,
+      online: onlineUserIds ? onlineUserIds.has(u.id) : false
+    }));
+  }
+
+  public getAdminChatRoomById(roomId: string): AdminChatRoom | null {
+    this.ensureMeetingArrays();
+    return (this.data.adminChatRooms || []).find(r => r.id === roomId) || null;
+  }
+
+  public canUserAccessAdminChatRoom(room: AdminChatRoom | null | undefined, userId: string): boolean {
+    if (!room || !userId) return false;
+    if (room.type === 'public') return true;
+    return Array.isArray(room.memberIds) && room.memberIds.includes(userId);
+  }
+
+  private formatRoomForViewer(room: AdminChatRoom, viewerId: string): AdminChatRoom {
+    const readState = (this.data.adminChatReadStates || []).find(
+      rs => rs.userId === viewerId && rs.roomId === room.id
+    );
+    const lastReadMs = readState?.lastReadAt ? new Date(readState.lastReadAt).getTime() : 0;
+    const messages = (this.data.adminChatMessages || []).filter(
+      m => m.roomId === room.id && !m.deletedAt
+    );
+    const unreadCount = messages.filter(m => {
+      if (m.senderId === viewerId) return false;
+      const t = new Date(m.createdAt).getTime();
+      return Number.isFinite(t) && t > lastReadMs;
+    }).length;
+
+    let displayName = room.name;
+    let displayTopic = room.topic;
+    if (room.type === 'dm') {
+      const otherId = (room.memberIds || []).find(id => id !== viewerId) || viewerId;
+      const otherUser = this.data.users.find(u => u.id === otherId);
+      if (otherUser) {
+        displayName = otherUser.name;
+        displayTopic = `${String(otherUser.role || '').replace(/_/g, ' ')} · @${otherUser.username}`;
+      }
+    }
+
+    return {
+      ...room,
+      name: displayName,
+      topic: displayTopic,
+      unreadCount
+    };
+  }
+
+  public getAdminChatRoomsForUser(userId: string): AdminChatRoom[] {
+    this.ensureMeetingArrays();
+    const rooms = (this.data.adminChatRooms || []).filter(r => this.canUserAccessAdminChatRoom(r, userId));
+    const formatted = rooms.map(r => this.formatRoomForViewer(r, userId));
+    return formatted.sort((a, b) => {
+      const ta = String(a.lastMessageAt || a.updatedAt || a.createdAt || '');
+      const tb = String(b.lastMessageAt || b.updatedAt || b.createdAt || '');
+      return tb.localeCompare(ta);
+    });
+  }
+
+  public createAdminChatRoom(input: {
+    type: AdminChatRoomType;
+    name?: string;
+    topic?: string;
+    createdBy: string;
+    createdByName: string;
+    memberIds?: string[];
+    targetUserId?: string;
+  }): { room: AdminChatRoom; created: boolean } {
+    this.ensureMeetingArrays();
+    const now = new Date().toISOString();
+
+    if (input.type === 'dm') {
+      const targetId = String(input.targetUserId || '').trim();
+      const targetUser = this.data.users.find(u => u.id === targetId);
+      if (!targetUser) {
+        throw new Error('Selected staff member was not found.');
+      }
+      const pairIds = Array.from(new Set([input.createdBy, targetUser.id])).sort();
+      const dmPairKey = pairIds.join('__');
+      const existingDm = (this.data.adminChatRooms || []).find(
+        r => r.type === 'dm' && r.dmPairKey === dmPairKey
+      );
+      if (existingDm) {
+        return { room: this.formatRoomForViewer(existingDm, input.createdBy), created: false };
+      }
+      const newDm: AdminChatRoom = {
+        id: `croom_dm_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        type: 'dm',
+        name: targetUser.name,
+        topic: `Direct message`,
+        createdBy: input.createdBy,
+        createdByName: input.createdByName,
+        memberIds: pairIds,
+        dmPairKey,
+        createdAt: now,
+        updatedAt: now
+      };
+      this.data.adminChatRooms!.unshift(newDm);
+      this.save();
+      mongoUpsert('adminChatRooms', newDm.id, newDm).catch(() => {});
+      return { room: this.formatRoomForViewer(newDm, input.createdBy), created: true };
+    }
+
+    const cleanName = String(input.name || '').trim().slice(0, 60);
+    if (!cleanName) {
+      throw new Error('Please enter a room name.');
+    }
+    const cleanTopic = typeof input.topic === 'string' ? input.topic.trim().slice(0, 180) : '';
+    const roomType: AdminChatRoomType = input.type === 'private' ? 'private' : 'public';
+    const validUserIds = new Set(this.data.users.map(u => u.id));
+    const memberSet = new Set<string>([input.createdBy]);
+    if (Array.isArray(input.memberIds)) {
+      for (const uid of input.memberIds) {
+        if (validUserIds.has(String(uid))) {
+          memberSet.add(String(uid));
+        }
+      }
+    }
+
+    const room: AdminChatRoom = {
+      id: `croom_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      type: roomType,
+      name: cleanName,
+      topic: cleanTopic,
+      createdBy: input.createdBy,
+      createdByName: input.createdByName,
+      memberIds: Array.from(memberSet),
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.data.adminChatRooms!.unshift(room);
+    this.markAdminChatRoomRead(room.id, input.createdBy);
+    this.save();
+    mongoUpsert('adminChatRooms', room.id, room).catch(() => {});
+    return { room: this.formatRoomForViewer(room, input.createdBy), created: true };
+  }
+
+  public updateAdminChatRoom(
+    roomId: string,
+    actingUserId: string,
+    actingUserRole: string,
+    patch: { name?: string; topic?: string; memberIds?: string[] }
+  ): AdminChatRoom {
+    this.ensureMeetingArrays();
+    const room = (this.data.adminChatRooms || []).find(r => r.id === roomId);
+    if (!room) throw new Error('Chat room not found.');
+    if (!this.canUserAccessAdminChatRoom(room, actingUserId)) {
+      throw new Error('You do not have access to this room.');
+    }
+    if (room.type === 'dm') {
+      throw new Error('Direct message threads cannot be renamed or edited.');
+    }
+    const isSuper = String(actingUserRole || '').toUpperCase().replace(/[\s-]+/g, '_') === 'SUPER_ADMIN';
+    if (room.type === 'private' && room.createdBy !== actingUserId && !isSuper) {
+      throw new Error('Only the room creator or Super Admin can modify private room settings.');
+    }
+
+    if (typeof patch.name === 'string' && patch.name.trim()) {
+      room.name = patch.name.trim().slice(0, 60);
+    }
+    if (typeof patch.topic === 'string') {
+      room.topic = patch.topic.trim().slice(0, 180);
+    }
+    if (Array.isArray(patch.memberIds) && room.type === 'private') {
+      const validIds = new Set(this.data.users.map(u => u.id));
+      const nextMembers = new Set<string>([room.createdBy]);
+      for (const uid of patch.memberIds) {
+        if (validIds.has(String(uid))) nextMembers.add(String(uid));
+      }
+      room.memberIds = Array.from(nextMembers);
+    }
+    room.updatedAt = new Date().toISOString();
+    this.save();
+    mongoUpsert('adminChatRooms', room.id, room).catch(() => {});
+    return this.formatRoomForViewer(room, actingUserId);
+  }
+
+  public deleteAdminChatRoom(roomId: string, actingUserId: string, actingUserRole: string): boolean {
+    this.ensureMeetingArrays();
+    if (roomId === 'chat_room_general') {
+      throw new Error('The default General Secretariat room cannot be deleted.');
+    }
+    const room = (this.data.adminChatRooms || []).find(r => r.id === roomId);
+    if (!room) throw new Error('Chat room not found.');
+    const isSuper = String(actingUserRole || '').toUpperCase().replace(/[\s-]+/g, '_') === 'SUPER_ADMIN';
+    if (room.createdBy !== actingUserId && !isSuper) {
+      throw new Error('Only the room creator or Super Admin can delete this room.');
+    }
+
+    const removedMessages = (this.data.adminChatMessages || []).filter(m => m.roomId === roomId);
+    const removedReads = (this.data.adminChatReadStates || []).filter(rs => rs.roomId === roomId);
+
+    this.data.adminChatRooms = (this.data.adminChatRooms || []).filter(r => r.id !== roomId);
+    this.data.adminChatMessages = (this.data.adminChatMessages || []).filter(m => m.roomId !== roomId);
+    this.data.adminChatReadStates = (this.data.adminChatReadStates || []).filter(rs => rs.roomId !== roomId);
+    this.save();
+
+    mongoDelete('adminChatRooms', roomId).catch(() => {});
+    for (const msg of removedMessages) mongoDelete('adminChatMessages', msg.id).catch(() => {});
+    for (const rs of removedReads) mongoDelete('adminChatReadStates', rs.id).catch(() => {});
+    return true;
+  }
+
+  public getAdminChatMessages(
+    roomId: string,
+    userId: string,
+    opts?: { limit?: number; before?: string }
+  ): { messages: AdminChatMessage[]; hasMore: boolean } {
+    this.ensureMeetingArrays();
+    const room = this.getAdminChatRoomById(roomId);
+    if (!this.canUserAccessAdminChatRoom(room, userId)) {
+      throw new Error('Access denied to this chat room.');
+    }
+    const limit = Math.min(150, Math.max(10, Number(opts?.limit || 60)));
+    let list = (this.data.adminChatMessages || [])
+      .filter(m => m.roomId === roomId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+    if (opts?.before) {
+      list = list.filter(m => m.createdAt < opts.before!);
+    }
+
+    const hasMore = list.length > limit;
+    const sliced = hasMore ? list.slice(list.length - limit) : list;
+    return { messages: sliced, hasMore };
+  }
+
+  public addAdminChatMessage(
+    roomId: string,
+    sender: { userId: string; name: string; role: string; avatar?: string },
+    payload: {
+      text?: string;
+      replyToId?: string;
+      mentions?: string[];
+      attachments?: AdminChatAttachment[];
+    }
+  ): { message: AdminChatMessage; room: AdminChatRoom } {
+    this.ensureMeetingArrays();
+    const room = (this.data.adminChatRooms || []).find(r => r.id === roomId);
+    if (!this.canUserAccessAdminChatRoom(room, sender.userId)) {
+      throw new Error('Access denied to this chat room.');
+    }
+
+    const cleanText = String(payload.text || '').trim().slice(0, 4000);
+    const safeAttachments: AdminChatAttachment[] = Array.isArray(payload.attachments)
+      ? payload.attachments.slice(0, 6).map(a => ({
+          id: String(a.id || `att_${Date.now()}`),
+          filename: path.basename(String(a.filename || '')),
+          originalName: String(a.originalName || 'file').slice(0, 120),
+          url: String(a.url || ''),
+          mimeType: String(a.mimeType || 'application/octet-stream'),
+          sizeBytes: Number(a.sizeBytes || 0),
+          isImage: Boolean(a.isImage)
+        }))
+      : [];
+
+    if (!cleanText && safeAttachments.length === 0) {
+      throw new Error('Message text or an attachment is required.');
+    }
+
+    let replyToId: string | undefined;
+    let replyToSenderName: string | undefined;
+    let replyToSnippet: string | undefined;
+    if (payload.replyToId) {
+      const parent = (this.data.adminChatMessages || []).find(
+        m => m.id === payload.replyToId && m.roomId === roomId && !m.deletedAt
+      );
+      if (parent) {
+        replyToId = parent.id;
+        replyToSenderName = parent.senderName;
+        replyToSnippet = (parent.text || (parent.attachments?.length ? '[Attachment]' : '')).slice(0, 140);
+      }
+    }
+
+    const validUserIds = new Set(this.data.users.map(u => u.id));
+    const mentions = Array.isArray(payload.mentions)
+      ? Array.from(new Set(payload.mentions.map(String).filter(uid => validUserIds.has(uid))))
+      : [];
+
+    const now = new Date().toISOString();
+    const senderRecord = this.data.users.find(u => u.id === sender.userId);
+    const msg: AdminChatMessage = {
+      id: `cmsg_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      roomId,
+      senderId: sender.userId,
+      senderName: senderRecord?.name || sender.name,
+      senderRole: senderRecord?.role || sender.role,
+      senderAvatar: senderRecord?.avatar || sender.avatar,
+      text: cleanText,
+      replyToId,
+      replyToSenderName,
+      replyToSnippet,
+      mentions,
+      attachments: safeAttachments,
+      createdAt: now
+    };
+
+    this.data.adminChatMessages!.push(msg);
+
+    const previewText = cleanText
+      ? cleanText.slice(0, 90)
+      : safeAttachments.length > 0
+      ? `Sent ${safeAttachments.length} attachment${safeAttachments.length > 1 ? 's' : ''}`
+      : 'New message';
+
+    room!.lastMessageAt = now;
+    room!.lastMessagePreview = previewText;
+    room!.lastMessageSenderName = msg.senderName;
+    room!.updatedAt = now;
+
+    this.markAdminChatRoomRead(roomId, sender.userId, now);
+    this.save();
+
+    mongoUpsert('adminChatMessages', msg.id, msg).catch(() => {});
+    mongoUpsert('adminChatRooms', room!.id, room!).catch(() => {});
+
+    return { message: msg, room: room! };
+  }
+
+  public editAdminChatMessage(messageId: string, userId: string, newText: string): AdminChatMessage {
+    this.ensureMeetingArrays();
+    const msg = (this.data.adminChatMessages || []).find(m => m.id === messageId);
+    if (!msg || msg.deletedAt) throw new Error('Message not found.');
+    if (msg.senderId !== userId) throw new Error('You can only edit your own messages.');
+
+    const clean = String(newText || '').trim().slice(0, 4000);
+    if (!clean && (!msg.attachments || msg.attachments.length === 0)) {
+      throw new Error('Message text cannot be empty.');
+    }
+
+    msg.text = clean;
+    msg.editedAt = new Date().toISOString();
+    this.save();
+    mongoUpsert('adminChatMessages', msg.id, msg).catch(() => {});
+    return msg;
+  }
+
+  public deleteAdminChatMessage(messageId: string, userId: string, userRole: string): AdminChatMessage {
+    this.ensureMeetingArrays();
+    const msg = (this.data.adminChatMessages || []).find(m => m.id === messageId);
+    if (!msg) throw new Error('Message not found.');
+    const isSuper = String(userRole || '').toUpperCase().replace(/[\s-]+/g, '_') === 'SUPER_ADMIN';
+    if (msg.senderId !== userId && !isSuper) {
+      throw new Error('You can only delete your own messages.');
+    }
+    msg.deletedAt = new Date().toISOString();
+    msg.text = '';
+    msg.attachments = [];
+    this.save();
+    mongoUpsert('adminChatMessages', msg.id, msg).catch(() => {});
+    return msg;
+  }
+
+  public markAdminChatRoomRead(roomId: string, userId: string, readAtIso?: string): AdminChatReadState {
+    this.ensureMeetingArrays();
+    const now = readAtIso || new Date().toISOString();
+    const stateId = `cread_${userId}__${roomId}`;
+    let existing = (this.data.adminChatReadStates || []).find(
+      rs => rs.userId === userId && rs.roomId === roomId
+    );
+    if (!existing) {
+      existing = {
+        id: stateId,
+        userId,
+        roomId,
+        lastReadAt: now,
+        updatedAt: now
+      };
+      this.data.adminChatReadStates!.push(existing);
+    } else {
+      existing.lastReadAt = now;
+      existing.updatedAt = now;
+    }
+    this.save();
+    mongoUpsert('adminChatReadStates', existing.id, existing).catch(() => {});
+    return existing;
   }
 }
 

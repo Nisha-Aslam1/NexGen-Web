@@ -131,65 +131,7 @@ export async function initMongo(targetUri?: string): Promise<boolean> {
     console.log(`[MongoDB] Successfully connected to database: ${currentDbName}`);
 
     // Create high-performance indexes
-    try {
-      await dbInstance.collection('users').createIndex({ username: 1 }, { unique: true });
-      await dbInstance.collection('users').createIndex({ email: 1 });
-      await dbInstance.collection('applications').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('applications').createIndex({ referenceCode: 1 });
-      await dbInstance.collection('applications').createIndex({ status: 1 });
-      await dbInstance.collection('applications').createIndex({ createdAt: -1 });
-      await dbInstance.collection('membershipApplications').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('membershipApplications').createIndex({ referenceCode: 1 });
-      await dbInstance.collection('membershipApplications').createIndex({ status: 1 });
-      await dbInstance.collection('membershipApplications').createIndex({ membershipTier: 1 });
-      await dbInstance.collection('membershipApplications').createIndex({ createdAt: -1 });
-      await dbInstance.collection('volunteers').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('members').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('members').createIndex({ membershipNumber: 1 });
-      await dbInstance.collection('idCardRecords').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('idCardRecords').createIndex({ referenceCode: 1 });
-      await dbInstance.collection('idCardRecords').createIndex({ issuedAt: -1 });
-      await dbInstance.collection('contacts').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('contacts').createIndex({ createdAt: -1 });
-      await dbInstance.collection('activityLogs').createIndex({ timestamp: -1 });
-      await dbInstance.collection('emailLogs').createIndex({ sentAt: -1 });
-      await dbInstance.collection('emailLogs').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('analytics_events').createIndex({ timestamp: -1 });
-      await dbInstance.collection('analytics_events').createIndex({ createdAt: -1 });
-      await dbInstance.collection('analytics_events').createIndex({ sessionId: 1 });
-      await dbInstance.collection('active_visitors').createIndex({ lastSeen: -1 });
-      await dbInstance.collection('active_visitors').createIndex({ sessionId: 1 }, { unique: true });
-      await dbInstance.collection('supportConversations').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('supportConversations').createIndex({ sessionId: 1 });
-      await dbInstance.collection('supportConversations').createIndex({ updatedAt: -1 });
-      await dbInstance.collection('signatories').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('appointmentLetters').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('appointmentLetters').createIndex({ letterNumber: 1 }, { unique: true });
-      await dbInstance.collection('appointmentLetters').createIndex({ verificationToken: 1 }, { unique: true });
-      await dbInstance.collection('appointmentLetters').createIndex({ referenceCode: 1 });
-      await dbInstance.collection('appointmentLetters').createIndex({ issuedAt: -1 });
-      await dbInstance.collection('eventRegistrations').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('eventRegistrations').createIndex({ eventId: 1 });
-      await dbInstance.collection('eventRegistrations').createIndex({ registrationCode: 1 });
-      await dbInstance.collection('eventRegistrations').createIndex({ createdAt: -1 });
-      await dbInstance.collection('donations').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('donations').createIndex({ referenceCode: 1 });
-      await dbInstance.collection('donations').createIndex({ status: 1 });
-      await dbInstance.collection('donations').createIndex({ createdAt: -1 });
-      await dbInstance.collection('payments').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('payments').createIndex({ invoiceNumber: 1 });
-      await dbInstance.collection('payments').createIndex({ receiptNumber: 1 });
-      await dbInstance.collection('payments').createIndex({ transactionIdNormalized: 1 });
-      await dbInstance.collection('payments').createIndex({ status: 1 });
-      await dbInstance.collection('payments').createIndex({ createdAt: -1 });
-      await dbInstance.collection('paymentAlerts').createIndex({ id: 1 }, { unique: true });
-      await dbInstance.collection('paymentAlerts').createIndex({ messageId: 1 });
-      await dbInstance.collection('paymentAlerts').createIndex({ parsedTidNormalized: 1 });
-      await dbInstance.collection('paymentAlerts').createIndex({ matchedStatus: 1 });
-      await dbInstance.collection('paymentAlerts').createIndex({ receivedAt: -1 });
-    } catch (idxErr) {
-      console.warn('[MongoDB] Index creation notice:', idxErr);
-    }
+    await ensureMongoIndexes();
 
     return true;
   } catch (err: any) {
@@ -327,6 +269,9 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const donations = await dbInstance.collection('donations').find({}).sort({ createdAt: -1 }).toArray();
     const payments = await dbInstance.collection('payments').find({}).sort({ createdAt: -1 }).toArray();
     const paymentAlerts = await dbInstance.collection('paymentAlerts').find({}).sort({ receivedAt: -1 }).limit(1000).toArray();
+    const adminChatRooms = await dbInstance.collection('adminChatRooms').find({}).sort({ updatedAt: -1 }).toArray();
+    const adminChatMessages = await dbInstance.collection('adminChatMessages').find({}).sort({ createdAt: -1 }).limit(3000).toArray();
+    const adminChatReadStates = await dbInstance.collection('adminChatReadStates').find({}).toArray();
 
     const settingsDoc = await dbInstance.collection('settings').findOne({ _id: 'global_settings' as any });
     const paymentConfigDoc = await dbInstance.collection('settings').findOne({ _id: 'payment_config' as any });
@@ -395,6 +340,9 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
       donations: stripMongoId(donations) as any,
       payments: stripMongoId(payments) as any,
       paymentAlerts: stripMongoId(paymentAlerts) as any,
+      adminChatRooms: stripMongoId(adminChatRooms) as any,
+      adminChatMessages: stripMongoId(adminChatMessages) as any,
+      adminChatReadStates: stripMongoId(adminChatReadStates) as any,
       paymentConfig: paymentConfigDoc ? (({ _id, ...p }) => p)(paymentConfigDoc as any) : fallbackData.paymentConfig
     };
   } catch (err: any) {
@@ -614,7 +562,10 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       eventRegistrations: schema.eventRegistrations || [],
       donations: schema.donations || [],
       payments: schema.payments || [],
-      paymentAlerts: schema.paymentAlerts || []
+      paymentAlerts: schema.paymentAlerts || [],
+      adminChatRooms: schema.adminChatRooms || [],
+      adminChatMessages: schema.adminChatMessages || [],
+      adminChatReadStates: schema.adminChatReadStates || []
     };
 
     for (const [colName, items] of Object.entries(collectionsMap)) {
@@ -1716,3 +1667,226 @@ export async function testMongoConnection(uri: string): Promise<{ success: boole
     return { success: false, message: err.message || 'Could not connect to MongoDB server.' };
   }
 }
+
+export async function ensureMongoIndexes(): Promise<{
+  ok: boolean;
+  indexCount: number;
+  collectionsIndexed: number;
+  error?: string;
+}> {
+  if (!isMongoConnected() || !dbInstance) {
+    return { ok: false, indexCount: 0, collectionsIndexed: 0, error: 'MongoDB is not connected.' };
+  }
+
+  let indexCount = 0;
+  const touchedCols = new Set<string>();
+  const ensure = async (col: string, keys: Record<string, 1 | -1>, options?: { unique?: boolean }) => {
+    try {
+      await dbInstance!.collection(col).createIndex(keys, options);
+      indexCount++;
+      touchedCols.add(col);
+    } catch (err) {
+      console.warn(`[MongoDB] Index notice on ${col}:`, (err as any)?.message || err);
+    }
+  };
+
+  await ensure('users', { username: 1 }, { unique: true });
+  await ensure('users', { email: 1 });
+  await ensure('applications', { id: 1 }, { unique: true });
+  await ensure('applications', { referenceCode: 1 });
+  await ensure('applications', { status: 1 });
+  await ensure('applications', { createdAt: -1 });
+  await ensure('membershipApplications', { id: 1 }, { unique: true });
+  await ensure('membershipApplications', { referenceCode: 1 });
+  await ensure('membershipApplications', { status: 1 });
+  await ensure('membershipApplications', { membershipTier: 1 });
+  await ensure('membershipApplications', { createdAt: -1 });
+  await ensure('volunteers', { id: 1 }, { unique: true });
+  await ensure('members', { id: 1 }, { unique: true });
+  await ensure('members', { membershipNumber: 1 });
+  await ensure('idCardRecords', { id: 1 }, { unique: true });
+  await ensure('idCardRecords', { referenceCode: 1 });
+  await ensure('idCardRecords', { issuedAt: -1 });
+  await ensure('contacts', { id: 1 }, { unique: true });
+  await ensure('contacts', { createdAt: -1 });
+  await ensure('activityLogs', { timestamp: -1 });
+  await ensure('emailLogs', { sentAt: -1 });
+  await ensure('emailLogs', { id: 1 }, { unique: true });
+  await ensure('analytics_events', { timestamp: -1 });
+  await ensure('analytics_events', { createdAt: -1 });
+  await ensure('analytics_events', { sessionId: 1 });
+  await ensure('active_visitors', { lastSeen: -1 });
+  await ensure('active_visitors', { sessionId: 1 }, { unique: true });
+  await ensure('supportConversations', { id: 1 }, { unique: true });
+  await ensure('supportConversations', { sessionId: 1 });
+  await ensure('supportConversations', { updatedAt: -1 });
+  await ensure('signatories', { id: 1 }, { unique: true });
+  await ensure('appointmentLetters', { id: 1 }, { unique: true });
+  await ensure('appointmentLetters', { letterNumber: 1 }, { unique: true });
+  await ensure('appointmentLetters', { verificationToken: 1 }, { unique: true });
+  await ensure('appointmentLetters', { referenceCode: 1 });
+  await ensure('appointmentLetters', { issuedAt: -1 });
+  await ensure('eventRegistrations', { id: 1 }, { unique: true });
+  await ensure('eventRegistrations', { eventId: 1 });
+  await ensure('eventRegistrations', { registrationCode: 1 });
+  await ensure('eventRegistrations', { createdAt: -1 });
+  await ensure('donations', { id: 1 }, { unique: true });
+  await ensure('donations', { referenceCode: 1 });
+  await ensure('donations', { status: 1 });
+  await ensure('donations', { createdAt: -1 });
+  await ensure('payments', { id: 1 }, { unique: true });
+  await ensure('payments', { invoiceNumber: 1 });
+  await ensure('payments', { receiptNumber: 1 });
+  await ensure('payments', { transactionIdNormalized: 1 });
+  await ensure('payments', { status: 1 });
+  await ensure('payments', { createdAt: -1 });
+  await ensure('paymentAlerts', { id: 1 }, { unique: true });
+  await ensure('paymentAlerts', { messageId: 1 });
+  await ensure('paymentAlerts', { parsedTidNormalized: 1 });
+  await ensure('paymentAlerts', { matchedStatus: 1 });
+  await ensure('paymentAlerts', { receivedAt: -1 });
+  await ensure('adminChatRooms', { id: 1 }, { unique: true });
+  await ensure('adminChatRooms', { updatedAt: -1 });
+  await ensure('adminChatRooms', { type: 1 });
+  await ensure('adminChatMessages', { id: 1 }, { unique: true });
+  await ensure('adminChatMessages', { roomId: 1 });
+  await ensure('adminChatMessages', { createdAt: -1 });
+  await ensure('adminChatReadStates', { id: 1 }, { unique: true });
+  await ensure('adminChatReadStates', { userId: 1 });
+  await ensure('media', { filename: 1 }, { unique: true });
+
+  return { ok: true, indexCount, collectionsIndexed: touchedCols.size };
+}
+
+export async function getMongoCollectionsDiagnostics(): Promise<{
+  connected: boolean;
+  dbStats?: {
+    dataSizeBytes: number;
+    storageSizeBytes: number;
+    indexSizeBytes: number;
+    objects: number;
+    collections: number;
+  };
+  collections: Array<{
+    name: string;
+    count: number;
+    indexes: Array<{ name: string; key: Record<string, any>; unique?: boolean }>;
+  }>;
+}> {
+  if (!isMongoConnected() || !dbInstance) {
+    return { connected: false, collections: [] };
+  }
+
+  let dbStats: any = undefined;
+  try {
+    const raw = await dbInstance.stats();
+    dbStats = {
+      dataSizeBytes: Number(raw.dataSize || 0),
+      storageSizeBytes: Number(raw.storageSize || 0),
+      indexSizeBytes: Number(raw.indexSize || 0),
+      objects: Number(raw.objects || 0),
+      collections: Number(raw.collections || 0)
+    };
+  } catch {}
+
+  const cols = await dbInstance.listCollections().toArray();
+  const collections: Array<{
+    name: string;
+    count: number;
+    indexes: Array<{ name: string; key: Record<string, any>; unique?: boolean }>;
+  }> = [];
+
+  for (const colInfo of cols.sort((a, b) => a.name.localeCompare(b.name))) {
+    try {
+      const col = dbInstance.collection(colInfo.name);
+      const count = await col.countDocuments();
+      const rawIndexes = await col.indexes();
+      const indexes = rawIndexes.map((idx: any) => ({
+        name: String(idx.name || ''),
+        key: idx.key || {},
+        unique: Boolean(idx.unique)
+      }));
+      collections.push({ name: colInfo.name, count, indexes });
+    } catch {}
+  }
+
+  return { connected: true, dbStats, collections };
+}
+
+export async function listMongoMediaMetadata(): Promise<Array<{
+  id: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  uploadedAt: string;
+  source: 'mongodb' | 'disk';
+}>> {
+  const results = new Map<string, {
+    id: string;
+    filename: string;
+    mimeType: string;
+    size: number;
+    uploadedAt: string;
+    source: 'mongodb' | 'disk';
+  }>();
+
+  if (isMongoConnected() && dbInstance) {
+    try {
+      const docs = await dbInstance
+        .collection('media')
+        .find({}, { projection: { _id: 0, filename: 1, mimeType: 1, size: 1, uploadedAt: 1 } })
+        .sort({ uploadedAt: -1 })
+        .toArray();
+      for (const doc of docs) {
+        if (doc.filename) {
+          const fname = String(doc.filename);
+          results.set(fname, {
+            id: fname,
+            filename: fname,
+            mimeType: String(doc.mimeType || 'image/jpeg'),
+            size: Number(doc.size || 0),
+            uploadedAt: String(doc.uploadedAt || ''),
+            source: 'mongodb'
+          });
+        }
+      }
+    } catch {}
+  }
+
+  const uploadDirs = [
+    path.join(process.cwd(), 'data', 'uploads'),
+    path.join(process.cwd(), 'public', 'uploads')
+  ];
+  for (const dir of uploadDirs) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      for (const entry of fs.readdirSync(dir)) {
+        const safeName = path.basename(entry);
+        if (!safeName || safeName.startsWith('.')) continue;
+        const full = path.join(dir, safeName);
+        const stat = fs.statSync(full);
+        if (!stat.isFile()) continue;
+        if (!results.has(safeName)) {
+          const ext = path.extname(safeName).toLowerCase();
+          const mimeType =
+            ext === '.png' ? 'image/png' :
+            ext === '.webp' ? 'image/webp' :
+            ext === '.svg' ? 'image/svg+xml' :
+            ext === '.gif' ? 'image/gif' :
+            ext === '.webm' ? 'video/webm' : 'image/jpeg';
+          results.set(safeName, {
+            id: safeName,
+            filename: safeName,
+            mimeType,
+            size: stat.size,
+            uploadedAt: stat.mtime.toISOString(),
+            source: 'disk'
+          });
+        }
+      }
+    } catch {}
+  }
+
+  return Array.from(results.values()).sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
+}
+

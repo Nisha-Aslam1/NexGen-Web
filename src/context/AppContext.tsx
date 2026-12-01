@@ -62,7 +62,8 @@ export type AdminTab =
   | 'users'
   | 'activity'
   | 'database'
-  | 'meetings';
+  | 'meetings'
+  | 'team-chat';
 
 interface Toast {
   id: string;
@@ -92,6 +93,9 @@ export function normalizeUserRole(role?: string): string {
 export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
   const norm = normalizeUserRole(role);
   if (!norm) return false;
+  if (tab === 'team-chat') {
+    return ['SUPER_ADMIN', 'ADMIN', 'VOLUNTEER_MANAGER', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER', 'EVENT_COORDINATOR', 'MEETING_HOST', 'VIEWER'].includes(norm);
+  }
   if (norm === 'SUPER_ADMIN') return true;
   if (norm === 'ADMIN') {
     return tab !== 'users' && tab !== 'database';
@@ -167,6 +171,7 @@ export function parsePathname(pathname: string, hash?: string): {
   if (clean === '/admin/donations') return { page: 'admin', adminTab: 'donations' };
   if (clean === '/admin/id-cards') return { page: 'admin', adminTab: 'id-cards' };
   if (clean === '/admin/appointment-letters') return { page: 'admin', adminTab: 'appointment-letters' };
+  if (clean === '/admin/team-chat' || clean === '/admin/chat') return { page: 'admin', adminTab: 'team-chat' };
   if (clean === '/admin' || clean.startsWith('/admin/')) return { page: 'admin' };
   if (clean === '/meetings' || clean === '/meeting' || clean === '/meet') return { page: 'meetings' };
   if (clean.startsWith('/meeting/')) {

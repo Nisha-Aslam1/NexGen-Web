@@ -1,0 +1,869 @@
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useApp } from './AppContext.tsx';
+import { authFetch, getInMemoryAuthToken } from '../lib/api.ts';
+import type {
+  AdminChatAttachment,
+  AdminChatMessage,
+  AdminChatRoom,
+  AdminChatRoomType,
+  AdminChatStaffMember
+} from '../types.ts';
+
+export type ChatNotifyMode = 'all' | 'mentions' | 'muted';
+
+interface TypingEntry {
+  userId: string;
+  userName: string;
+  expiresAt: number;
+}
+
+interface AdminChatContextValue {
+  rooms: AdminChatRoom[];
+  staff: AdminChatStaffMember[];
+  onlineUserIds: string[];
+  activeRoomId: string | null;
+  messagesByRoom: Record<string, AdminChatMessage[]>;
+  hasMoreByRoom: Record<string, boolean>;
+  loadingBootstrap: boolean;
+  loadingMessagesRoomId: string | null;
+  wsConnected: boolean;
+  totalUnreadCount: number;
+  typingByRoom: Record<string, { userId: string; userName: string }[]>;
+  notificationPermission: NotificationPermission | 'unsupported';
+  notifyMode: ChatNotifyMode;
+  soundEnabled: boolean;
+  setNotifyMode: (mode: ChatNotifyMode) => void;
+  setSoundEnabled: (enabled: boolean) => void;
+  requestBrowserNotifications: () => Promise<NotificationPermission | 'unsupported'>;
+  selectRoom: (roomId: string) => Promise<void>;
+  loadOlderMessages: (roomId: string) => Promise<void>;
+  refreshBootstrap: () => Promise<void>;
+  createRoom: (payload: {
+    type: 'public' | 'private';
+    name: string;
+    topic?: string;
+    memberIds?: string[];
+  }) => Promise<AdminChatRoom>;
+  startDm: (targetUserId: string) => Promise<AdminChatRoom>;
+  updateRoom: (
+    roomId: string,
+    patch: { name?: string; topic?: string; memberIds?: string[] }
+  ) => Promise<AdminChatRoom>;
+  deleteRoom: (roomId: string) => Promise<void>;
+  sendMessage: (
+    roomId: string,
+    payload: {
+      text?: string;
+      replyToId?: string;
+      mentions?: string[];
+      attachments?: AdminChatAttachment[];
+    }
+  ) => Promise<AdminChatMessage>;
+  editMessage: (messageId: string, newText: string) => Promise<AdminChatMessage>;
+  deleteMessage: (messageId: string) => Promise<AdminChatMessage>;
+  markRoomRead: (roomId: string) => Promise<void>;
+  uploadAttachment: (file: File) => Promise<AdminChatAttachment>;
+  sendTyping: (roomId: string, isTyping: boolean) => void;
+}
+
+const AdminChatContext = createContext<AdminChatContextValue | undefined>(undefined);
+
+const NOTIFY_MODE_KEY = 'nexgen_admin_chat_notify_mode';
+const SOUND_ENABLED_KEY = 'nexgen_admin_chat_sound_enabled';
+
+function playNotificationChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const osc1 = ctx.createOscillator();
+    const gain1 = ctx.createGain();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(660, now);
+    osc1.frequency.exponentialRampToValueAtTime(880, now + 0.09);
+
+    gain1.gain.setValueAtTime(0.001, now);
+    gain1.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+    gain1.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+
+    osc1.connect(gain1);
+    gain1.connect(ctx.destination);
+    osc1.start(now);
+    osc1.stop(now + 0.24);
+
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 350);
+  } catch {
+    // Ignore audio context restrictions
+  }
+}
+
+function normalizeRoomForViewer(
+  room: AdminChatRoom,
+  staffList: AdminChatStaffMember[],
+  currentUserId?: string
+): AdminChatRoom {
+  if (room.type !== 'dm' || !currentUserId) return room;
+  const otherId = (room.memberIds || []).find(id => id !== currentUserId) || currentUserId;
+  const otherUser = staffList.find(s => s.id === otherId);
+  if (!otherUser) return room;
+  return {
+    ...room,
+    name: otherUser.name,
+    topic: `${String(otherUser.role || '').replace(/_/g, ' ')} · @${otherUser.username}`
+  };
+}
+
+function sortRoomsByRecent(list: AdminChatRoom[]): AdminChatRoom[] {
+  return [...list].sort((a, b) => {
+    const ta = String(a.lastMessageAt || a.updatedAt || a.createdAt || '');
+    const tb = String(b.lastMessageAt || b.updatedAt || b.createdAt || '');
+    return tb.localeCompare(ta);
+  });
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { currentUser, activePage, adminTab, setActivePage, setAdminTab, addToast } = useApp();
+
+  const [rooms, setRooms] = useState<AdminChatRoom[]>([]);
+  const [staff, setStaff] = useState<AdminChatStaffMember[]>([]);
+  const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
+  const [activeRoomId, setActiveRoomId] = useState<string | null>(null);
+  const [messagesByRoom, setMessagesByRoom] = useState<Record<string, AdminChatMessage[]>>({});
+  const [hasMoreByRoom, setHasMoreByRoom] = useState<Record<string, boolean>>({});
+  const [loadingBootstrap, setLoadingBootstrap] = useState<boolean>(false);
+  const [loadingMessagesRoomId, setLoadingMessagesRoomId] = useState<string | null>(null);
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
+  const [typingState, setTypingState] = useState<Record<string, TypingEntry[]>>({});
+
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
+
+  const [notifyMode, setNotifyModeState] = useState<ChatNotifyMode>(() => {
+    if (typeof window === 'undefined') return 'all';
+    const saved = window.localStorage.getItem(NOTIFY_MODE_KEY);
+    return saved === 'mentions' || saved === 'muted' ? saved : 'all';
+  });
+
+  const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    const saved = window.localStorage.getItem(SOUND_ENABLED_KEY);
+    return saved !== 'false';
+  });
+
+  const setNotifyMode = useCallback((mode: ChatNotifyMode) => {
+    setNotifyModeState(mode);
+    try {
+      window.localStorage.setItem(NOTIFY_MODE_KEY, mode);
+    } catch {}
+  }, []);
+
+  const setSoundEnabled = useCallback((enabled: boolean) => {
+    setSoundEnabledState(enabled);
+    try {
+      window.localStorage.setItem(SOUND_ENABLED_KEY, enabled ? 'true' : 'false');
+    } catch {}
+  }, []);
+
+  // Refs to keep WebSocket event handlers always fresh without reconnecting
+  const activeRoomIdRef = useRef<string | null>(activeRoomId);
+  const adminTabRef = useRef(adminTab);
+  const currentUserRef = useRef(currentUser);
+  const roomsRef = useRef(rooms);
+  const staffRef = useRef(staff);
+  const notifyModeRef = useRef(notifyMode);
+  const soundEnabledRef = useRef(soundEnabled);
+  const wsRef = useRef<WebSocket | null>(null);
+
+  useEffect(() => { activeRoomIdRef.current = activeRoomId; }, [activeRoomId]);
+  useEffect(() => { adminTabRef.current = adminTab; }, [adminTab]);
+  useEffect(() => { currentUserRef.current = currentUser; }, [currentUser]);
+  useEffect(() => { roomsRef.current = rooms; }, [rooms]);
+  useEffect(() => { staffRef.current = staff; }, [staff]);
+  useEffect(() => { notifyModeRef.current = notifyMode; }, [notifyMode]);
+  useEffect(() => { soundEnabledRef.current = soundEnabled; }, [soundEnabled]);
+
+  const requestBrowserNotifications = useCallback(async (): Promise<NotificationPermission | 'unsupported'> => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotificationPermission('unsupported');
+      addToast('Desktop notifications are not supported in this browser.', 'info');
+      return 'unsupported';
+    }
+    try {
+      const result = await Notification.requestPermission();
+      setNotificationPermission(result);
+      if (result === 'granted') {
+        addToast('Desktop chat alerts enabled.', 'success');
+      } else if (result === 'denied') {
+        addToast('Desktop alerts were blocked. Enable notifications in browser site settings.', 'error');
+      }
+      return result;
+    } catch {
+      return Notification.permission;
+    }
+  }, [addToast]);
+
+  const markRoomRead = useCallback(async (roomId: string) => {
+    if (!roomId) return;
+    setRooms(prev => prev.map(r => (r.id === roomId ? { ...r, unreadCount: 0 } : r)));
+    try {
+      await authFetch(`/api/admin/chat/rooms/${encodeURIComponent(roomId)}/read`, {
+        method: 'POST'
+      });
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const fetchRoomMessages = useCallback(async (roomId: string, before?: string) => {
+    if (!roomId) return;
+    setLoadingMessagesRoomId(roomId);
+    try {
+      const qs = new URLSearchParams({ limit: '60' });
+      if (before) qs.set('before', before);
+      const res = await authFetch(`/api/admin/chat/rooms/${encodeURIComponent(roomId)}/messages?${qs.toString()}`);
+      if (!res.ok) throw new Error('Failed to load messages');
+      const data = await res.json();
+      const fetched: AdminChatMessage[] = Array.isArray(data.messages) ? data.messages : [];
+      setMessagesByRoom(prev => {
+        const existing = prev[roomId] || [];
+        if (!before) {
+          return { ...prev, [roomId]: fetched };
+        }
+        const mergedMap = new Map<string, AdminChatMessage>();
+        for (const m of fetched) mergedMap.set(m.id, m);
+        for (const m of existing) mergedMap.set(m.id, m);
+        const merged = Array.from(mergedMap.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        return { ...prev, [roomId]: merged };
+      });
+      setHasMoreByRoom(prev => ({ ...prev, [roomId]: Boolean(data.hasMore) }));
+    } catch (err: any) {
+      addToast(err?.message || 'Unable to load room messages.', 'error');
+    } finally {
+      setLoadingMessagesRoomId(curr => (curr === roomId ? null : curr));
+    }
+  }, [addToast]);
+
+  const selectRoom = useCallback(async (roomId: string) => {
+    setActiveRoomId(roomId);
+    await fetchRoomMessages(roomId);
+    await markRoomRead(roomId);
+  }, [fetchRoomMessages, markRoomRead]);
+
+  const loadOlderMessages = useCallback(async (roomId: string) => {
+    const existing = messagesByRoom[roomId] || [];
+    if (existing.length === 0) return;
+    await fetchRoomMessages(roomId, existing[0].createdAt);
+  }, [fetchRoomMessages, messagesByRoom]);
+
+  const refreshBootstrap = useCallback(async () => {
+    if (!currentUserRef.current) return;
+    setLoadingBootstrap(true);
+    try {
+      const res = await authFetch('/api/admin/chat/bootstrap');
+      if (!res.ok) return;
+      const data = await res.json();
+      const staffList: AdminChatStaffMember[] = Array.isArray(data.staff) ? data.staff : [];
+      const onlineIds: string[] = Array.isArray(data.onlineUserIds) ? data.onlineUserIds : [];
+      const rawRooms: AdminChatRoom[] = Array.isArray(data.rooms) ? data.rooms : [];
+      const normalized = sortRoomsByRecent(
+        rawRooms.map(r => normalizeRoomForViewer(r, staffList, currentUserRef.current?.id))
+      );
+
+      setStaff(staffList);
+      setOnlineUserIds(onlineIds);
+      setRooms(normalized);
+
+      const currentSelected = activeRoomIdRef.current;
+      const hasSelected = currentSelected && normalized.some(r => r.id === currentSelected);
+      if (!hasSelected && normalized.length > 0) {
+        const defaultRoom = normalized.find(r => r.id === 'chat_room_general') || normalized[0];
+        setActiveRoomId(defaultRoom.id);
+        fetchRoomMessages(defaultRoom.id);
+      }
+    } finally {
+      setLoadingBootstrap(false);
+    }
+  }, [fetchRoomMessages]);
+
+  // Mark active room as read automatically when user navigates into team-chat tab
+  useEffect(() => {
+    if (adminTab === 'team-chat' && activeRoomId) {
+      const room = rooms.find(r => r.id === activeRoomId);
+      if (!messagesByRoom[activeRoomId]) {
+        fetchRoomMessages(activeRoomId);
+      }
+      if (room && Number(room.unreadCount || 0) > 0) {
+        markRoomRead(activeRoomId);
+      }
+    }
+  }, [adminTab, activeRoomId, rooms, messagesByRoom, fetchRoomMessages, markRoomRead]);
+
+  // Clean up expired typing entries every second
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setTypingState(prev => {
+        let changed = false;
+        const next: Record<string, TypingEntry[]> = {};
+        for (const [roomId, entries] of Object.entries(prev)) {
+          const valid = entries.filter(e => e.expiresAt > now);
+          if (valid.length !== entries.length) changed = true;
+          if (valid.length > 0) next[roomId] = valid;
+        }
+        return changed ? next : prev;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Sync notification permission state on focus
+  useEffect(() => {
+    const syncPerm = () => {
+      if (typeof window !== 'undefined' && 'Notification' in window) {
+        setNotificationPermission(Notification.permission);
+      }
+    };
+    window.addEventListener('focus', syncPerm);
+    return () => window.removeEventListener('focus', syncPerm);
+  }, []);
+
+  // Persistent Admin Chat WebSocket + Bootstrap lifecycle
+  useEffect(() => {
+    if (!currentUser || activePage !== 'admin') {
+      setRooms([]);
+      setStaff([]);
+      setOnlineUserIds([]);
+      setMessagesByRoom({});
+      setActiveRoomId(null);
+      setWsConnected(false);
+      return;
+    }
+
+    let cancelled = false;
+    let reconnectAttempt = 0;
+    let reconnectTimer: number | null = null;
+
+    refreshBootstrap();
+
+    const triggerDesktopAndToastAlert = (
+      room: AdminChatRoom | undefined,
+      message: AdminChatMessage
+    ) => {
+      const me = currentUserRef.current;
+      if (!me || message.senderId === me.id) return;
+
+      const mode = notifyModeRef.current;
+      if (mode === 'muted') return;
+
+      const isMentioned = Array.isArray(message.mentions) && message.mentions.includes(me.id);
+      const isDm = room?.type === 'dm';
+      if (mode === 'mentions' && !isMentioned && !isDm) return;
+
+      const isViewingThisRoom =
+        adminTabRef.current === 'team-chat' &&
+        activeRoomIdRef.current === message.roomId &&
+        typeof document !== 'undefined' &&
+        !document.hidden;
+
+      if (isViewingThisRoom) return;
+
+      if (soundEnabledRef.current) {
+        playNotificationChime();
+      }
+
+      const roomLabel = isDm
+        ? message.senderName
+        : `#${room?.name || 'Team Chat'}`;
+      const preview = message.text
+        ? message.text.slice(0, 120)
+        : message.attachments?.length
+        ? `Sent ${message.attachments.length} attachment${message.attachments.length > 1 ? 's' : ''}`
+        : 'New message';
+
+      if (adminTabRef.current !== 'team-chat' || activeRoomIdRef.current !== message.roomId) {
+        addToast(`${message.senderName} (${roomLabel}): ${preview}`, 'info');
+      }
+
+      const shouldFireDesktop =
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted' &&
+        (document.hidden || adminTabRef.current !== 'team-chat' || activeRoomIdRef.current !== message.roomId);
+
+      if (shouldFireDesktop) {
+        try {
+          const title = isDm ? `Direct Message · ${message.senderName}` : `${message.senderName} in ${roomLabel}`;
+          const notif = new Notification(title, {
+            body: preview,
+            icon: '/logo.png',
+            tag: `nx_chat_${message.roomId}`
+          });
+          notif.onclick = () => {
+            try {
+              window.focus();
+            } catch {}
+            setActivePage('admin');
+            setAdminTab('team-chat');
+            selectRoom(message.roomId);
+            notif.close();
+          };
+        } catch {
+          // Ignore browser Notification constructor errors
+        }
+      }
+    };
+
+    const connectWs = () => {
+      if (cancelled || !currentUserRef.current) return;
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const token = getInMemoryAuthToken();
+      const wsUrl = `${proto}//${window.location.host}/ws/admin-chat${
+        token ? `?token=${encodeURIComponent(token)}` : ''
+      }`;
+
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        if (cancelled) {
+          ws.close();
+          return;
+        }
+        reconnectAttempt = 0;
+        setWsConnected(true);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data);
+          if (!data || !data.type) return;
+
+          if (data.type === 'chat:connected' || data.type === 'chat:presence') {
+            const ids: string[] = Array.isArray(data.onlineUserIds) ? data.onlineUserIds : [];
+            setOnlineUserIds(ids);
+            const idSet = new Set(ids);
+            setStaff(prev => prev.map(s => ({ ...s, online: idSet.has(s.id) })));
+            return;
+          }
+
+          if (data.type === 'chat:room_created' && data.room) {
+            const incoming = normalizeRoomForViewer(
+              data.room as AdminChatRoom,
+              staffRef.current,
+              currentUserRef.current?.id
+            );
+            setRooms(prev => {
+              if (prev.some(r => r.id === incoming.id)) return prev;
+              return sortRoomsByRecent([incoming, ...prev]);
+            });
+            return;
+          }
+
+          if (data.type === 'chat:room_updated' && data.room) {
+            const updated = normalizeRoomForViewer(
+              data.room as AdminChatRoom,
+              staffRef.current,
+              currentUserRef.current?.id
+            );
+            setRooms(prev => {
+              const exists = prev.some(r => r.id === updated.id);
+              const next = exists
+                ? prev.map(r => (r.id === updated.id ? { ...updated, unreadCount: r.unreadCount ?? updated.unreadCount ?? 0 } : r))
+                : [updated, ...prev];
+              return sortRoomsByRecent(next);
+            });
+            return;
+          }
+
+          if (data.type === 'chat:room_deleted' && data.roomId) {
+            const deletedId = String(data.roomId);
+            setRooms(prev => {
+              const next = prev.filter(r => r.id !== deletedId);
+              if (activeRoomIdRef.current === deletedId) {
+                const fallback = next.find(r => r.id === 'chat_room_general') || next[0] || null;
+                setActiveRoomId(fallback ? fallback.id : null);
+              }
+              return next;
+            });
+            setMessagesByRoom(prev => {
+              if (!prev[deletedId]) return prev;
+              const copy = { ...prev };
+              delete copy[deletedId];
+              return copy;
+            });
+            return;
+          }
+
+          if (data.type === 'chat:room_read' && data.roomId) {
+            const rid = String(data.roomId);
+            setRooms(prev => prev.map(r => (r.id === rid ? { ...r, unreadCount: 0 } : r)));
+            return;
+          }
+
+          if (data.type === 'chat:typing' && data.roomId && data.userId) {
+            const rid = String(data.roomId);
+            const uid = String(data.userId);
+            if (uid === currentUserRef.current?.id) return;
+            const uname = String(data.userName || 'Staff');
+            setTypingState(prev => {
+              const currentList = (prev[rid] || []).filter(e => e.userId !== uid);
+              if (data.isTyping) {
+                return {
+                  ...prev,
+                  [rid]: [...currentList, { userId: uid, userName: uname, expiresAt: Date.now() + 3500 }]
+                };
+              }
+              return { ...prev, [rid]: currentList };
+            });
+            return;
+          }
+
+          if (data.type === 'chat:message_created' && data.message) {
+            const msg = data.message as AdminChatMessage;
+            const rid = msg.roomId;
+            const meId = currentUserRef.current?.id;
+            const isActiveOpen =
+              adminTabRef.current === 'team-chat' &&
+              activeRoomIdRef.current === rid &&
+              typeof document !== 'undefined' &&
+              !document.hidden;
+
+            // Append idempotently
+            setMessagesByRoom(prev => {
+              const existing = prev[rid];
+              if (!existing) return prev;
+              if (existing.some(m => m.id === msg.id)) return prev;
+              return { ...prev, [rid]: [...existing, msg] };
+            });
+
+            // Clear sender typing indicator
+            setTypingState(prev => {
+              if (!prev[rid]) return prev;
+              return { ...prev, [rid]: prev[rid].filter(e => e.userId !== msg.senderId) };
+            });
+
+            const rawRoom: AdminChatRoom | undefined = data.room
+              ? normalizeRoomForViewer(data.room as AdminChatRoom, staffRef.current, meId)
+              : roomsRef.current.find(r => r.id === rid);
+
+            setRooms(prev => {
+              const idx = prev.findIndex(r => r.id === rid);
+              const existingUnread = idx >= 0 ? Number(prev[idx].unreadCount || 0) : 0;
+              const nextUnread =
+                msg.senderId === meId || isActiveOpen ? 0 : existingUnread + 1;
+
+              const updatedRoom: AdminChatRoom | null = idx >= 0
+                ? {
+                    ...prev[idx],
+                    ...(rawRoom || {}),
+                    unreadCount: nextUnread,
+                    lastMessageAt: msg.createdAt,
+                    lastMessageSenderName: msg.senderName,
+                    lastMessagePreview:
+                      msg.text?.slice(0, 90) ||
+                      (msg.attachments?.length ? `Sent ${msg.attachments.length} attachment${msg.attachments.length > 1 ? 's' : ''}` : 'New message')
+                  }
+                : rawRoom
+                ? { ...rawRoom, unreadCount: nextUnread }
+                : null;
+
+              if (!updatedRoom) return prev;
+              const next = idx >= 0 ? prev.map((r, i) => (i === idx ? updatedRoom : r)) : [updatedRoom, ...prev];
+              return sortRoomsByRecent(next);
+            });
+
+            if (isActiveOpen && msg.senderId !== meId) {
+              markRoomRead(rid);
+            } else {
+              triggerDesktopAndToastAlert(rawRoom, msg);
+            }
+            return;
+          }
+
+          if (data.type === 'chat:message_updated' && data.message) {
+            const msg = data.message as AdminChatMessage;
+            setMessagesByRoom(prev => {
+              const existing = prev[msg.roomId];
+              if (!existing) return prev;
+              return {
+                ...prev,
+                [msg.roomId]: existing.map(m => (m.id === msg.id ? msg : m))
+              };
+            });
+            return;
+          }
+
+          if (data.type === 'chat:message_deleted' && data.message) {
+            const msg = data.message as AdminChatMessage;
+            setMessagesByRoom(prev => {
+              const existing = prev[msg.roomId];
+              if (!existing) return prev;
+              return {
+                ...prev,
+                [msg.roomId]: existing.map(m => (m.id === msg.id ? msg : m))
+              };
+            });
+          }
+        } catch {
+          // Ignore malformed payloads
+        }
+      };
+
+      ws.onclose = () => {
+        setWsConnected(false);
+        wsRef.current = null;
+        if (cancelled || !currentUserRef.current) return;
+        const delay = Math.min(10000, 1500 * Math.pow(1.6, reconnectAttempt));
+        reconnectAttempt += 1;
+        reconnectTimer = window.setTimeout(() => {
+          refreshBootstrap();
+          connectWs();
+        }, delay);
+      };
+    };
+
+    connectWs();
+
+    return () => {
+      cancelled = true;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {}
+        wsRef.current = null;
+      }
+      setWsConnected(false);
+    };
+  }, [currentUser?.id, activePage, refreshBootstrap, addToast, markRoomRead, selectRoom, setActivePage, setAdminTab]);
+
+  const createRoom = useCallback(async (payload: {
+    type: 'public' | 'private';
+    name: string;
+    topic?: string;
+    memberIds?: string[];
+  }): Promise<AdminChatRoom> => {
+    const res = await authFetch('/api/admin/chat/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok || !data.room) throw new Error(data.error || 'Could not create chat room.');
+    const normalized = normalizeRoomForViewer(data.room, staffRef.current, currentUserRef.current?.id);
+    setRooms(prev => {
+      if (prev.some(r => r.id === normalized.id)) return prev;
+      return sortRoomsByRecent([normalized, ...prev]);
+    });
+    await selectRoom(normalized.id);
+    return normalized;
+  }, [selectRoom]);
+
+  const startDm = useCallback(async (targetUserId: string): Promise<AdminChatRoom> => {
+    const res = await authFetch('/api/admin/chat/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'dm' as AdminChatRoomType, targetUserId })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.room) throw new Error(data.error || 'Could not open direct message.');
+    const normalized = normalizeRoomForViewer(data.room, staffRef.current, currentUserRef.current?.id);
+    setRooms(prev => {
+      if (prev.some(r => r.id === normalized.id)) return prev;
+      return sortRoomsByRecent([normalized, ...prev]);
+    });
+    await selectRoom(normalized.id);
+    return normalized;
+  }, [selectRoom]);
+
+  const updateRoom = useCallback(async (
+    roomId: string,
+    patch: { name?: string; topic?: string; memberIds?: string[] }
+  ): Promise<AdminChatRoom> => {
+    const res = await authFetch(`/api/admin/chat/rooms/${encodeURIComponent(roomId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch)
+    });
+    const data = await res.json();
+    if (!res.ok || !data.room) throw new Error(data.error || 'Could not update chat room.');
+    const normalized = normalizeRoomForViewer(data.room, staffRef.current, currentUserRef.current?.id);
+    setRooms(prev => sortRoomsByRecent(prev.map(r => (r.id === normalized.id ? { ...normalized, unreadCount: r.unreadCount } : r))));
+    return normalized;
+  }, []);
+
+  const deleteRoom = useCallback(async (roomId: string): Promise<void> => {
+    const res = await authFetch(`/api/admin/chat/rooms/${encodeURIComponent(roomId)}`, {
+      method: 'DELETE'
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Could not delete chat room.');
+    setRooms(prev => {
+      const next = prev.filter(r => r.id !== roomId);
+      if (activeRoomIdRef.current === roomId) {
+        const fallback = next.find(r => r.id === 'chat_room_general') || next[0] || null;
+        setActiveRoomId(fallback ? fallback.id : null);
+      }
+      return next;
+    });
+  }, []);
+
+  const sendMessage = useCallback(async (
+    roomId: string,
+    payload: {
+      text?: string;
+      replyToId?: string;
+      mentions?: string[];
+      attachments?: AdminChatAttachment[];
+    }
+  ): Promise<AdminChatMessage> => {
+    const res = await authFetch(`/api/admin/chat/rooms/${encodeURIComponent(roomId)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok || !data.message) throw new Error(data.error || 'Failed to send message.');
+    const msg = data.message as AdminChatMessage;
+    setMessagesByRoom(prev => {
+      const existing = prev[roomId] || [];
+      if (existing.some(m => m.id === msg.id)) return prev;
+      return { ...prev, [roomId]: [...existing, msg] };
+    });
+    if (data.room) {
+      const updatedRoom = normalizeRoomForViewer(data.room, staffRef.current, currentUserRef.current?.id);
+      setRooms(prev =>
+        sortRoomsByRecent(
+          prev.map(r => (r.id === updatedRoom.id ? { ...updatedRoom, unreadCount: 0 } : r))
+        )
+      );
+    }
+    return msg;
+  }, []);
+
+  const editMessage = useCallback(async (messageId: string, newText: string): Promise<AdminChatMessage> => {
+    const res = await authFetch(`/api/admin/chat/messages/${encodeURIComponent(messageId)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: newText })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.message) throw new Error(data.error || 'Failed to edit message.');
+    const msg = data.message as AdminChatMessage;
+    setMessagesByRoom(prev => {
+      const existing = prev[msg.roomId];
+      if (!existing) return prev;
+      return { ...prev, [msg.roomId]: existing.map(m => (m.id === msg.id ? msg : m)) };
+    });
+    return msg;
+  }, []);
+
+  const deleteMessage = useCallback(async (messageId: string): Promise<AdminChatMessage> => {
+    const res = await authFetch(`/api/admin/chat/messages/${encodeURIComponent(messageId)}`, {
+      method: 'DELETE'
+    });
+    const data = await res.json();
+    if (!res.ok || !data.message) throw new Error(data.error || 'Failed to delete message.');
+    const msg = data.message as AdminChatMessage;
+    setMessagesByRoom(prev => {
+      const existing = prev[msg.roomId];
+      if (!existing) return prev;
+      return { ...prev, [msg.roomId]: existing.map(m => (m.id === msg.id ? msg : m)) };
+    });
+    return msg;
+  }, []);
+
+  const uploadAttachment = useCallback(async (file: File): Promise<AdminChatAttachment> => {
+    if (file.size > 8 * 1024 * 1024) {
+      throw new Error(`"${file.name}" exceeds the 8 MB upload limit.`);
+    }
+    const dataUrl = await readFileAsDataUrl(file);
+    const res = await authFetch('/api/admin/chat/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: file.name, dataUrl })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.attachment) throw new Error(data.error || 'Failed to upload file.');
+    return data.attachment as AdminChatAttachment;
+  }, []);
+
+  const sendTyping = useCallback((roomId: string, isTyping: boolean) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    try {
+      ws.send(JSON.stringify({ type: 'chat:typing', roomId, isTyping }));
+    } catch {}
+  }, []);
+
+  const totalUnreadCount = useMemo(
+    () => rooms.reduce((sum, r) => sum + Number(r.unreadCount || 0), 0),
+    [rooms]
+  );
+
+  const typingByRoom = useMemo(() => {
+    const mapped: Record<string, { userId: string; userName: string }[]> = {};
+    for (const [rid, entries] of Object.entries(typingState)) {
+      mapped[rid] = entries.map(e => ({ userId: e.userId, userName: e.userName }));
+    }
+    return mapped;
+  }, [typingState]);
+
+  const value: AdminChatContextValue = {
+    rooms,
+    staff,
+    onlineUserIds,
+    activeRoomId,
+    messagesByRoom,
+    hasMoreByRoom,
+    loadingBootstrap,
+    loadingMessagesRoomId,
+    wsConnected,
+    totalUnreadCount,
+    typingByRoom,
+    notificationPermission,
+    notifyMode,
+    soundEnabled,
+    setNotifyMode,
+    setSoundEnabled,
+    requestBrowserNotifications,
+    selectRoom,
+    loadOlderMessages,
+    refreshBootstrap,
+    createRoom,
+    startDm,
+    updateRoom,
+    deleteRoom,
+    sendMessage,
+    editMessage,
+    deleteMessage,
+    markRoomRead,
+    uploadAttachment,
+    sendTyping
+  };
+
+  return <AdminChatContext.Provider value={value}>{children}</AdminChatContext.Provider>;
+};
+
+export function useAdminChat(): AdminChatContextValue {
+  const ctx = useContext(AdminChatContext);
+  if (!ctx) {
+    throw new Error('useAdminChat must be used within AdminChatProvider');
+  }
+  return ctx;
+}

@@ -10,7 +10,7 @@ import { generateSecret, generateURI, verifySync } from 'otplib';
 import QRCode from 'qrcode';
 import { createServer as createViteServer } from 'vite';
 import { db } from './server/db.ts';
-import { Role, EventRegistrationStatus, DonationStatus, PaymentRecord, PaymentStatus, PaymentSourceType } from './src/types.ts';
+import { Role, EventRegistrationStatus, DonationStatus, PaymentRecord, PaymentStatus, PaymentSourceType, AdminChatRoom } from './src/types.ts';
 import { resolveEventRegistrationForm } from './src/lib/eventFormDefaults.ts';
 import {
   initMongo,
@@ -25,7 +25,11 @@ import {
   AnalyticsRange,
   mongoSaveMedia,
   mongoGetMedia,
-  mongoRestoreAllMediaToDisk
+  mongoDeleteMedia,
+  mongoRestoreAllMediaToDisk,
+  ensureMongoIndexes,
+  getMongoCollectionsDiagnostics,
+  listMongoMediaMetadata
 } from './server/mongo.ts';
 import {
   getSiteBaseUrl,
@@ -545,6 +549,60 @@ function broadcastToSupportVisitor(sessionId: string, payload: unknown) {
   if (!set) return;
   for (const ws of set) {
     safeWsSend(ws, payload);
+  }
+}
+
+// Live Admin Team Chat WebSocket Registry (real-time rooms, DMs, presence & desktop alerts)
+const ALL_STAFF_ROLES: Role[] = [
+  'SUPER_ADMIN',
+  'ADMIN',
+  'VOLUNTEER_MANAGER',
+  'CONTENT_MANAGER',
+  'COMMUNICATIONS_OFFICER',
+  'EVENT_COORDINATOR',
+  'MEETING_HOST',
+  'VIEWER'
+];
+const adminChatSocketsByUser = new Map<string, Set<WebSocket>>();
+
+function getOnlineAdminChatUserIds(): Set<string> {
+  const online = new Set<string>();
+  for (const [uid, sockets] of adminChatSocketsByUser.entries()) {
+    for (const ws of sockets) {
+      if (ws.readyState === WebSocket.OPEN) {
+        online.add(uid);
+        break;
+      }
+    }
+  }
+  return online;
+}
+
+function broadcastAdminChatToUser(userId: string, payload: unknown) {
+  const sockets = adminChatSocketsByUser.get(userId);
+  if (!sockets) return;
+  for (const ws of sockets) {
+    safeWsSend(ws, payload);
+  }
+}
+
+function broadcastAdminChatToRoomMembers(room: AdminChatRoom, payload: unknown, excludeUserId?: string) {
+  for (const [uid, sockets] of adminChatSocketsByUser.entries()) {
+    if (excludeUserId && uid === excludeUserId) continue;
+    if (room.type === 'public' || (Array.isArray(room.memberIds) && room.memberIds.includes(uid))) {
+      for (const ws of sockets) {
+        safeWsSend(ws, payload);
+      }
+    }
+  }
+}
+
+function broadcastAdminChatPresence() {
+  const onlineIds = Array.from(getOnlineAdminChatUserIds());
+  for (const sockets of adminChatSocketsByUser.values()) {
+    for (const ws of sockets) {
+      safeWsSend(ws, { type: 'chat:presence', onlineUserIds: onlineIds });
+    }
   }
 }
 
@@ -6997,13 +7055,19 @@ app.get('/api/analytics/export', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'CON
   }
 });
 
-// 16. MongoDB & System Status (Strictly Super Admin Authenticated)
+// 16. MongoDB & Complete Database Studio (Strictly Super Admin Authenticated)
 app.get('/api/system/database-status', requireAuth(['SUPER_ADMIN']), async (req, res) => {
   const mongoStatus = await getMongoStatus();
+  const diskStats = db.getDatabaseDiskStats();
+  const collectionsOverview = db.getDatabaseExplorerOverview();
+  const mediaList = await listMongoMediaMetadata();
   const summary = {
     ...mongoStatus,
     serverUptimeSeconds: Math.floor(process.uptime()),
     timestamp: new Date().toISOString(),
+    diskStats,
+    collectionsOverview,
+    mediaCount: mediaList.length,
     recordCounts: {
       users: db.getUsers().length,
       applications: db.getApplications().total,
@@ -7030,6 +7094,7 @@ app.post('/api/system/database-test', requireAuth(['SUPER_ADMIN']), async (req, 
 });
 
 app.post('/api/system/database-connect', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
   const { uri } = req.body;
   if (!uri || !uri.trim()) {
     return res.status(400).json({ success: false, message: 'Please provide a valid MongoDB connection URI.' });
@@ -7043,6 +7108,15 @@ app.post('/api/system/database-connect', requireAuth(['SUPER_ADMIN']), async (re
         [path.join(process.cwd(), 'data', 'protected_assets')]
       );
       await syncAllEntityImageFilenames();
+      db.logActivity({
+        userId: session.userId,
+        userName: session.name,
+        userRole: session.role,
+        action: 'DB_MONGODB_CONNECTED',
+        entityType: 'DATABASE',
+        details: 'Connected & hydrated live MongoDB connection',
+        ipAddress: getClientIp(req)
+      });
     }
     res.json(result);
   } catch (err: any) {
@@ -7051,12 +7125,461 @@ app.post('/api/system/database-connect', requireAuth(['SUPER_ADMIN']), async (re
 });
 
 app.post('/api/system/database-sync', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
   try {
     await db.syncAllToMongo();
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_SYNC_TO_MONGO',
+      entityType: 'DATABASE',
+      details: 'Manually synchronized all collections to MongoDB',
+      ipAddress: getClientIp(req)
+    });
     res.json({ success: true, message: 'Data synchronization to MongoDB triggered successfully.' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
   }
+});
+
+app.post('/api/system/database-pull', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    if (!isMongoConnected()) {
+      return res.status(400).json({ success: false, message: 'MongoDB is not currently connected.' });
+    }
+    await db.initFromMongo();
+    await mongoRestoreAllMediaToDisk(
+      [path.join(process.cwd(), 'public', 'uploads'), path.join(process.cwd(), 'data', 'uploads')],
+      [path.join(process.cwd(), 'data', 'protected_assets')]
+    );
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_PULL_FROM_MONGO',
+      entityType: 'DATABASE',
+      details: 'Hydrated local cache from live MongoDB collections',
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, message: 'Successfully pulled & hydrated latest collections from MongoDB.' });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err.message || 'Pull from MongoDB failed.' });
+  }
+});
+
+app.get('/api/system/database/collections/:name', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  try {
+    const name = String(req.params.name || '').trim();
+    const search = String(req.query.search || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1));
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 25)));
+    const sortBy = String(req.query.sortBy || '').trim();
+    const sortDir = req.query.sortDir === 'asc' ? 'asc' : 'desc';
+
+    if (name === 'media') {
+      let items = await listMongoMediaMetadata();
+      if (search) {
+        const q = search.toLowerCase();
+        items = items.filter(m =>
+          m.filename.toLowerCase().includes(q) ||
+          m.mimeType.toLowerCase().includes(q) ||
+          m.source.toLowerCase().includes(q)
+        );
+      }
+      items.sort((a, b) => {
+        const cmp = (a.uploadedAt || '').localeCompare(b.uploadedAt || '');
+        return sortDir === 'asc' ? cmp : -cmp;
+      });
+      const total = items.length;
+      const offset = (page - 1) * limit;
+      return res.json({
+        collection: {
+          key: 'media',
+          mongoName: 'media',
+          label: 'Uploaded Media Assets',
+          category: 'Content & CMS',
+          kind: 'media',
+          protectedClear: true
+        },
+        total,
+        page,
+        limit,
+        items: items.slice(offset, offset + limit)
+      });
+    }
+
+    const result = db.queryCollectionRecords(name, { search, page, limit, sortBy, sortDir });
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Could not query collection.' });
+  }
+});
+
+app.post('/api/system/database/collections/:name', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const name = String(req.params.name || '').trim();
+    if (name === 'media') {
+      return res.status(400).json({ error: 'Upload media files using the standard media uploader.' });
+    }
+    const created = db.createCollectionRecord(name, req.body?.document || req.body);
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_RECORD_CREATED',
+      entityType: name,
+      entityId: String(created?.id || ''),
+      details: `Inserted new document into ${name} (${created?.id})`,
+      ipAddress: getClientIp(req)
+    });
+    res.status(201).json({ success: true, item: created });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not create record.' });
+  }
+});
+
+app.put('/api/system/database/collections/:name/:id', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const name = String(req.params.name || '').trim();
+    const id = String(req.params.id || '').trim();
+    if (name === 'media') {
+      return res.status(400).json({ error: 'Media binary records are immutable; delete and re-upload to replace.' });
+    }
+    const updated = db.updateCollectionRecord(name, id, req.body?.document || req.body);
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_RECORD_UPDATED',
+      entityType: name,
+      entityId: id,
+      details: `Updated document ${id} in ${name}`,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, item: updated });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not update record.' });
+  }
+});
+
+app.delete('/api/system/database/collections/:name/:id', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const name = String(req.params.name || '').trim();
+    const id = String(req.params.id || '').trim();
+
+    if (name === 'media') {
+      const safeFile = path.basename(id);
+      if (!safeFile || safeFile !== id || safeFile.includes('..')) {
+        return res.status(400).json({ success: false, error: 'Invalid media filename.' });
+      }
+      await mongoDeleteMedia(safeFile);
+      for (const baseDir of [path.join(process.cwd(), 'data', 'uploads'), path.join(process.cwd(), 'public', 'uploads')]) {
+        const resolvedBase = path.resolve(baseDir);
+        const resolvedTarget = path.resolve(resolvedBase, safeFile);
+        if (resolvedTarget.startsWith(resolvedBase + path.sep) && fs.existsSync(resolvedTarget)) {
+          fs.unlinkSync(resolvedTarget);
+        }
+      }
+      db.logActivity({
+        userId: session.userId,
+        userName: session.name,
+        userRole: session.role,
+        action: 'DB_MEDIA_DELETED',
+        entityType: 'media',
+        entityId: safeFile,
+        details: `Deleted media asset ${safeFile}`,
+        ipAddress: getClientIp(req)
+      });
+      return res.json({ success: true, deletedCount: 1 });
+    }
+
+    const result = db.deleteCollectionRecords(name, [id], session.userId);
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_RECORD_DELETED',
+      entityType: name,
+      entityId: id,
+      details: `Deleted document ${id} from ${name}`,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not delete record.' });
+  }
+});
+
+app.post('/api/system/database/collections/:name/bulk-delete', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const name = String(req.params.name || '').trim();
+    const ids: string[] = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+    if (ids.length === 0) {
+      return res.status(400).json({ success: false, error: 'Provide at least one record ID.' });
+    }
+
+    if (name === 'media') {
+      let deletedCount = 0;
+      for (const rawId of ids) {
+        const safeFile = path.basename(String(rawId || '').trim());
+        if (!safeFile || safeFile !== rawId || safeFile.includes('..')) continue;
+        await mongoDeleteMedia(safeFile);
+        for (const baseDir of [path.join(process.cwd(), 'data', 'uploads'), path.join(process.cwd(), 'public', 'uploads')]) {
+          const resolvedBase = path.resolve(baseDir);
+          const resolvedTarget = path.resolve(resolvedBase, safeFile);
+          if (resolvedTarget.startsWith(resolvedBase + path.sep) && fs.existsSync(resolvedTarget)) {
+            fs.unlinkSync(resolvedTarget);
+          }
+        }
+        deletedCount++;
+      }
+      return res.json({ success: true, deletedCount });
+    }
+
+    const result = db.deleteCollectionRecords(name, ids, session.userId);
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_RECORDS_BULK_DELETED',
+      entityType: name,
+      details: `Bulk deleted ${result.deletedCount} records from ${name}`,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Bulk delete failed.' });
+  }
+});
+
+app.post('/api/system/database/collections/:name/clear', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const name = String(req.params.name || '').trim();
+    const confirmName = String(req.body?.confirmName || '').trim();
+    if (confirmName !== name) {
+      return res.status(400).json({ success: false, error: `Type "${name}" exactly to confirm emptying this collection.` });
+    }
+    const result = await db.clearSingleCollection(name);
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_COLLECTION_CLEARED',
+      entityType: name,
+      details: `Emptied collection ${name} (${result.clearedCount} documents removed)`,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not clear collection.' });
+  }
+});
+
+app.get('/api/system/database/export', requireAuth(['SUPER_ADMIN']), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  const rawCols = typeof req.query.collections === 'string' ? req.query.collections : '';
+  const cols = rawCols
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  const payload = db.exportSanitizedDatabase(cols.length > 0 ? cols : undefined);
+  db.logActivity({
+    userId: session.userId,
+    userName: session.name,
+    userRole: session.role,
+    action: 'DB_EXPORTED',
+    entityType: 'DATABASE',
+    details: cols.length > 0 ? `Exported collections: ${cols.join(', ')}` : 'Exported full sanitized database JSON backup',
+    ipAddress: getClientIp(req)
+  });
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="nexgen-db-backup-${stamp}.json"`);
+  res.send(JSON.stringify(payload, null, 2));
+});
+
+app.post('/api/system/database/import', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const payload = req.body?.payload;
+    const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
+    const collections = Array.isArray(req.body?.collections) ? req.body.collections.map(String) : undefined;
+    if (!payload || typeof payload !== 'object') {
+      return res.status(400).json({ success: false, error: 'Missing JSON backup payload.' });
+    }
+    try {
+      db.createDatabaseSnapshot('pre_import');
+    } catch {}
+    const result = await db.importDatabasePayload(payload, { mode, collections });
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_BACKUP_IMPORTED',
+      entityType: 'DATABASE',
+      details: `Imported ${result.totalRecordsImported} records across ${result.importedCollections.length} collections (mode: ${mode})`,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Import failed.' });
+  }
+});
+
+app.get('/api/system/database/snapshots', requireAuth(['SUPER_ADMIN']), (req, res) => {
+  const snapshots = db.listDatabaseSnapshots();
+  res.json({ snapshots });
+});
+
+app.post('/api/system/database/snapshots', requireAuth(['SUPER_ADMIN']), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const label = typeof req.body?.label === 'string' ? req.body.label : 'manual';
+    const snapshot = db.createDatabaseSnapshot(label);
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_SNAPSHOT_CREATED',
+      entityType: 'DATABASE',
+      details: `Created database snapshot ${snapshot.filename} (${snapshot.totalRecords} records)`,
+      ipAddress: getClientIp(req)
+    });
+    res.status(201).json({ success: true, snapshot });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message || 'Failed to create snapshot.' });
+  }
+});
+
+app.get('/api/system/database/snapshots/:filename/download', requireAuth(['SUPER_ADMIN']), (req, res) => {
+  try {
+    const filename = String(req.params.filename || '').trim();
+    const jsonContent = db.readSnapshotFile(filename);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filename)}"`);
+    res.send(jsonContent);
+  } catch (err: any) {
+    res.status(404).json({ error: err.message || 'Snapshot not found.' });
+  }
+});
+
+app.post('/api/system/database/snapshots/:filename/restore', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const filename = String(req.params.filename || '').trim();
+    const result = await db.restoreDatabaseSnapshot(filename);
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_SNAPSHOT_RESTORED',
+      entityType: 'DATABASE',
+      details: `Restored snapshot ${filename} (${result.restoredRecords} records)`,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Failed to restore snapshot.' });
+  }
+});
+
+app.delete('/api/system/database/snapshots/:filename', requireAuth(['SUPER_ADMIN']), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const filename = String(req.params.filename || '').trim();
+    const ok = db.deleteDatabaseSnapshot(filename);
+    if (!ok) return res.status(404).json({ success: false, error: 'Snapshot not found.' });
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_SNAPSHOT_DELETED',
+      entityType: 'DATABASE',
+      details: `Deleted snapshot ${filename}`,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not delete snapshot.' });
+  }
+});
+
+app.get('/api/system/database/diagnostics', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  try {
+    const mongoDiagnostics = await getMongoCollectionsDiagnostics();
+    const integrity = db.runDatabaseIntegrityCheck(false);
+    const diskStats = db.getDatabaseDiskStats();
+    res.json({ mongoDiagnostics, integrity, diskStats });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Diagnostics failed.' });
+  }
+});
+
+app.post('/api/system/database/rebuild-indexes', requireAuth(['SUPER_ADMIN']), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const result = await ensureMongoIndexes();
+    if (!result.ok) {
+      return res.status(400).json({ success: false, error: result.error || 'MongoDB not connected.' });
+    }
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_INDEXES_REBUILT',
+      entityType: 'DATABASE',
+      details: `Verified & rebuilt ${result.indexCount} MongoDB indexes across ${result.collectionsIndexed} collections`,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/system/database/integrity-check', requireAuth(['SUPER_ADMIN']), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  const repair = Boolean(req.body?.repair);
+  const report = db.runDatabaseIntegrityCheck(repair);
+  if (repair) {
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'DB_INTEGRITY_REPAIRED',
+      entityType: 'DATABASE',
+      details: `Ran schema integrity repair across ${report.totalCollectionsChecked} collections (${report.issues.length} issue groups handled)`,
+      ipAddress: getClientIp(req)
+    });
+  }
+  res.json({ success: true, report });
+});
+
+app.post('/api/system/database/prune-logs', requireAuth(['SUPER_ADMIN']), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  const target = String(req.body?.collection || '').trim();
+  const keepLatest = Number(req.body?.keepLatest ?? 100);
+  if (target !== 'activityLogs' && target !== 'emailLogs' && target !== 'paymentAlerts') {
+    return res.status(400).json({ success: false, error: 'Pruning is only supported for activityLogs, emailLogs, and paymentAlerts.' });
+  }
+  const result = db.pruneOldLogs(target, keepLatest);
+  db.logActivity({
+    userId: session.userId,
+    userName: session.name,
+    userRole: session.role,
+    action: 'DB_LOGS_PRUNED',
+    entityType: target,
+    details: `Pruned ${result.removedCount} older entries from ${target} (kept latest ${result.remainingCount})`,
+    ipAddress: getClientIp(req)
+  });
+  res.json({ success: true, ...result });
 });
 
 app.post('/api/system/database-purge-mock', requireAuth(['SUPER_ADMIN']), async (req, res) => {
@@ -7065,6 +7588,293 @@ app.post('/api/system/database-purge-mock', requireAuth(['SUPER_ADMIN']), async 
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// 16B. Admin Team Chat Rooms, Direct Messages, Attachments & Read Cursors
+const CHAT_ATTACHMENTS_DIR = path.join(process.cwd(), 'data', 'chat_attachments');
+const CHAT_ALLOWED_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.webp', '.gif',
+  '.pdf', '.txt', '.csv', '.doc', '.docx', '.xls', '.xlsx', '.zip'
+]);
+const CHAT_IMAGE_MIME_SET = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
+app.get('/api/admin/chat/bootstrap', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  const onlineSet = getOnlineAdminChatUserIds();
+  const rooms = db.getAdminChatRoomsForUser(session.userId);
+  const staff = db.getAdminChatStaffDirectory(onlineSet);
+  const totalUnreadCount = rooms.reduce((sum, r) => sum + Number(r.unreadCount || 0), 0);
+  res.json({
+    rooms,
+    staff,
+    onlineUserIds: Array.from(onlineSet),
+    totalUnreadCount
+  });
+});
+
+app.post('/api/admin/chat/rooms', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const type = req.body?.type === 'private' ? 'private' : req.body?.type === 'dm' ? 'dm' : 'public';
+    const { room, created } = db.createAdminChatRoom({
+      type,
+      name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+      topic: typeof req.body?.topic === 'string' ? req.body.topic : undefined,
+      createdBy: session.userId,
+      createdByName: session.name,
+      memberIds: Array.isArray(req.body?.memberIds) ? req.body.memberIds.map(String) : undefined,
+      targetUserId: typeof req.body?.targetUserId === 'string' ? req.body.targetUserId : undefined
+    });
+
+    if (created) {
+      broadcastAdminChatToRoomMembers(room, { type: 'chat:room_created', room });
+    }
+    res.status(created ? 201 : 200).json({ success: true, room, created });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not create chat room.' });
+  }
+});
+
+app.patch('/api/admin/chat/rooms/:roomId', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const roomId = String(req.params.roomId || '').trim();
+    const existing = db.getAdminChatRoomById(roomId);
+    const prevMembers = new Set(existing?.memberIds || []);
+    const updated = db.updateAdminChatRoom(roomId, session.userId, session.role, {
+      name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+      topic: typeof req.body?.topic === 'string' ? req.body.topic : undefined,
+      memberIds: Array.isArray(req.body?.memberIds) ? req.body.memberIds.map(String) : undefined
+    });
+
+    broadcastAdminChatToRoomMembers(updated, { type: 'chat:room_updated', room: updated });
+    if (updated.type === 'private') {
+      const nextMembers = new Set(updated.memberIds || []);
+      for (const oldUid of prevMembers) {
+        if (!nextMembers.has(oldUid)) {
+          broadcastAdminChatToUser(oldUid, { type: 'chat:room_deleted', roomId: updated.id });
+        }
+      }
+    }
+    res.json({ success: true, room: updated });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not update room.' });
+  }
+});
+
+app.delete('/api/admin/chat/rooms/:roomId', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const roomId = String(req.params.roomId || '').trim();
+    const existing = db.getAdminChatRoomById(roomId);
+    db.deleteAdminChatRoom(roomId, session.userId, session.role);
+    if (existing) {
+      broadcastAdminChatToRoomMembers(existing, { type: 'chat:room_deleted', roomId });
+    }
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not delete room.' });
+  }
+});
+
+app.get('/api/admin/chat/rooms/:roomId/messages', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const roomId = String(req.params.roomId || '').trim();
+    const limit = Number(req.query.limit || 60);
+    const before = typeof req.query.before === 'string' ? req.query.before : undefined;
+    const result = db.getAdminChatMessages(roomId, session.userId, { limit, before });
+    res.json(result);
+  } catch (err: any) {
+    res.status(403).json({ error: err.message || 'Access denied.' });
+  }
+});
+
+app.post('/api/admin/chat/rooms/:roomId/messages', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const roomId = String(req.params.roomId || '').trim();
+    const { message, room } = db.addAdminChatMessage(
+      roomId,
+      { userId: session.userId, name: session.name, role: session.role },
+      {
+        text: typeof req.body?.text === 'string' ? req.body.text : '',
+        replyToId: typeof req.body?.replyToId === 'string' ? req.body.replyToId : undefined,
+        mentions: Array.isArray(req.body?.mentions) ? req.body.mentions.map(String) : [],
+        attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : []
+      }
+    );
+
+    broadcastAdminChatToRoomMembers(room, {
+      type: 'chat:message_created',
+      roomId: room.id,
+      roomName: room.name,
+      roomType: room.type,
+      message,
+      room
+    });
+
+    res.status(201).json({ success: true, message, room });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Failed to send message.' });
+  }
+});
+
+app.patch('/api/admin/chat/messages/:messageId', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const messageId = String(req.params.messageId || '').trim();
+    const updated = db.editAdminChatMessage(messageId, session.userId, String(req.body?.text || ''));
+    const room = db.getAdminChatRoomById(updated.roomId);
+    if (room) {
+      broadcastAdminChatToRoomMembers(room, {
+        type: 'chat:message_updated',
+        roomId: room.id,
+        message: updated
+      });
+    }
+    res.json({ success: true, message: updated });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not edit message.' });
+  }
+});
+
+app.delete('/api/admin/chat/messages/:messageId', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const messageId = String(req.params.messageId || '').trim();
+    const deleted = db.deleteAdminChatMessage(messageId, session.userId, session.role);
+    const room = db.getAdminChatRoomById(deleted.roomId);
+    if (room) {
+      broadcastAdminChatToRoomMembers(room, {
+        type: 'chat:message_deleted',
+        roomId: room.id,
+        message: deleted
+      });
+    }
+    res.json({ success: true, message: deleted });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not delete message.' });
+  }
+});
+
+app.post('/api/admin/chat/rooms/:roomId/read', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const roomId = String(req.params.roomId || '').trim();
+    const room = db.getAdminChatRoomById(roomId);
+    if (!db.canUserAccessAdminChatRoom(room, session.userId)) {
+      return res.status(403).json({ success: false, error: 'Access denied.' });
+    }
+    const readState = db.markAdminChatRoomRead(roomId, session.userId);
+    broadcastAdminChatToUser(session.userId, {
+      type: 'chat:room_read',
+      roomId,
+      lastReadAt: readState.lastReadAt
+    });
+    res.json({ success: true, readState });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+app.post('/api/admin/chat/upload', requireAuth(ALL_STAFF_ROLES), async (req, res) => {
+  try {
+    const originalName = path.basename(String(req.body?.filename || 'attachment').trim());
+    const dataUrl = String(req.body?.dataUrl || '').trim();
+    if (!dataUrl) {
+      return res.status(400).json({ success: false, error: 'Missing file payload.' });
+    }
+
+    const match = dataUrl.match(/^data:([a-zA-Z0-9.+/-]+)(?:;[^;,=]+=[^;,]+)*;base64,([\s\S]+)$/);
+    if (!match) {
+      return res.status(400).json({ success: false, error: 'Invalid base64 data URL format.' });
+    }
+
+    const mimeType = match[1].toLowerCase();
+    const base64Body = match[2].replace(/\s+/g, '');
+    const buffer = Buffer.from(base64Body, 'base64');
+    if (buffer.length === 0 || buffer.length > 8 * 1024 * 1024) {
+      return res.status(400).json({ success: false, error: 'File must be between 1 byte and 8 MB.' });
+    }
+
+    const ext = path.extname(originalName).toLowerCase();
+    if (!CHAT_ALLOWED_EXTENSIONS.has(ext) || mimeType.includes('svg') || mimeType.includes('html') || mimeType.includes('javascript')) {
+      return res.status(400).json({ success: false, error: 'Unsupported or unsafe file type.' });
+    }
+
+    if (!fs.existsSync(CHAT_ATTACHMENTS_DIR)) {
+      fs.mkdirSync(CHAT_ATTACHMENTS_DIR, { recursive: true });
+    }
+
+    const safeFilename = `chatatt_${Date.now()}_${crypto.randomBytes(5).toString('hex')}${ext}`;
+    const resolvedBase = path.resolve(CHAT_ATTACHMENTS_DIR);
+    const resolvedTarget = path.resolve(resolvedBase, safeFilename);
+    if (!resolvedTarget.startsWith(resolvedBase + path.sep)) {
+      return res.status(400).json({ success: false, error: 'Invalid file destination.' });
+    }
+
+    fs.writeFileSync(resolvedTarget, buffer);
+    await mongoSaveMedia(safeFilename, dataUrl, mimeType, buffer.length);
+
+    const isImage = CHAT_IMAGE_MIME_SET.has(mimeType);
+    const attachment = {
+      id: `att_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      filename: safeFilename,
+      originalName: originalName.slice(0, 120),
+      url: `/api/admin/chat/attachments/${encodeURIComponent(safeFilename)}`,
+      mimeType,
+      sizeBytes: buffer.length,
+      isImage
+    };
+
+    res.status(201).json({ success: true, attachment });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err.message || 'Attachment upload failed.' });
+  }
+});
+
+app.get('/api/admin/chat/attachments/:filename', requireAuth(ALL_STAFF_ROLES), async (req, res) => {
+  try {
+    const rawName = String(req.params.filename || '').trim();
+    const safeFilename = path.basename(rawName);
+    if (!/^chatatt_[a-zA-Z0-9._-]+$/.test(safeFilename)) {
+      return res.status(400).send('Invalid attachment filename.');
+    }
+
+    const ext = path.extname(safeFilename).toLowerCase();
+    if (!CHAT_ALLOWED_EXTENSIONS.has(ext)) {
+      return res.status(400).send('Unsupported attachment format.');
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+
+    const resolvedBase = path.resolve(CHAT_ATTACHMENTS_DIR);
+    const resolvedTarget = path.resolve(resolvedBase, safeFilename);
+    if (resolvedTarget.startsWith(resolvedBase + path.sep) && fs.existsSync(resolvedTarget)) {
+      if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.pdf'].includes(ext)) {
+        res.setHeader('Content-Disposition', `inline; filename="${safeFilename}"`);
+      } else {
+        res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
+      }
+      return res.sendFile(resolvedTarget);
+    }
+
+    const mongoDoc = await mongoGetMedia(safeFilename);
+    if (mongoDoc?.dataUrl) {
+      const m = mongoDoc.dataUrl.match(/^data:([^;]+);base64,([\s\S]+)$/);
+      if (m) {
+        const buf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+        res.setHeader('Content-Type', m[1]);
+        return res.send(buf);
+      }
+    }
+
+    res.status(404).send('Attachment not found.');
+  } catch {
+    res.status(404).send('Attachment unavailable.');
   }
 });
 
@@ -7492,6 +8302,7 @@ async function startServer() {
   }, 60 * 60 * 1000);
 
   const supportWss = new WebSocketServer({ noServer: true });
+  const adminChatWss = new WebSocketServer({ noServer: true });
 
   const wsAliveMap = new WeakMap<WebSocket, boolean>();
 
@@ -7553,26 +8364,106 @@ async function startServer() {
     }
   });
 
-  const wsHeartbeatTimer = setInterval(() => {
-    for (const ws of supportWss.clients) {
-      if (wsAliveMap.get(ws) === false) {
-        try {
-          ws.terminate();
-        } catch {}
-        continue;
-      }
-      wsAliveMap.set(ws, false);
+  adminChatWss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, session: AuthSession) => {
+    wsAliveMap.set(ws, true);
+    ws.on('pong', () => {
+      wsAliveMap.set(ws, true);
+    });
+
+    if (!adminChatSocketsByUser.has(session.userId)) {
+      adminChatSocketsByUser.set(session.userId, new Set());
+    }
+    adminChatSocketsByUser.get(session.userId)!.add(ws);
+
+    safeWsSend(ws, {
+      type: 'chat:connected',
+      userId: session.userId,
+      onlineUserIds: Array.from(getOnlineAdminChatUserIds())
+    });
+    broadcastAdminChatPresence();
+
+    ws.on('message', (raw) => {
       try {
-        ws.ping();
+        const data = JSON.parse(raw.toString());
+        if (data?.type === 'chat:typing' && typeof data.roomId === 'string') {
+          const room = db.getAdminChatRoomById(data.roomId);
+          if (room && db.canUserAccessAdminChatRoom(room, session.userId)) {
+            broadcastAdminChatToRoomMembers(
+              room,
+              {
+                type: 'chat:typing',
+                roomId: room.id,
+                userId: session.userId,
+                userName: session.name,
+                isTyping: Boolean(data.isTyping)
+              },
+              session.userId
+            );
+          }
+        }
       } catch {}
+    });
+
+    const cleanup = () => {
+      const set = adminChatSocketsByUser.get(session.userId);
+      if (set) {
+        set.delete(ws);
+        if (set.size === 0) {
+          adminChatSocketsByUser.delete(session.userId);
+        }
+      }
+      broadcastAdminChatPresence();
+    };
+    ws.on('close', cleanup);
+    ws.on('error', cleanup);
+  });
+
+  const wsHeartbeatTimer = setInterval(() => {
+    for (const clientSet of [supportWss.clients, adminChatWss.clients]) {
+      for (const ws of clientSet) {
+        if (wsAliveMap.get(ws) === false) {
+          try {
+            ws.terminate();
+          } catch {}
+          continue;
+        }
+        wsAliveMap.set(ws, false);
+        try {
+          ws.ping();
+        } catch {}
+      }
     }
   }, 25000).unref();
 
   supportWss.on('close', () => clearInterval(wsHeartbeatTimer));
+  adminChatWss.on('close', () => clearInterval(wsHeartbeatTimer));
 
   httpServer.on('upgrade', (request, socket, head) => {
     try {
       const parsedUrl = new URL(request.url || '/', 'http://localhost');
+
+      if (parsedUrl.pathname === '/ws/admin-chat') {
+        const cookies = parseCookies(request.headers.cookie);
+        const queryToken = parsedUrl.searchParams.get('token') || undefined;
+        const authHeader = typeof request.headers.authorization === 'string' && request.headers.authorization.startsWith('Bearer ')
+          ? request.headers.authorization.slice(7).trim()
+          : undefined;
+        const session = verifyToken(queryToken) || verifyToken(authHeader) || verifyToken(cookies['ng_session']);
+        const userRecord = session ? db.getUserById(session.userId) : null;
+        const expectedTv = session ? db.getUserTokenVersion(session.userId) : 0;
+        const roleNorm = normalizeRole(session?.role);
+        const allowed = ALL_STAFF_ROLES.map(r => normalizeRole(r));
+        if (!session || !userRecord || (session.tv || 1) !== expectedTv || !allowed.includes(roleNorm)) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
+        adminChatWss.handleUpgrade(request, socket, head, (ws) => {
+          adminChatWss.emit('connection', ws, request, session);
+        });
+        return;
+      }
+
       if (parsedUrl.pathname !== '/ws/support') {
         const wsProto = String(request.headers['sec-websocket-protocol'] || '').toLowerCase();
         if (process.env.NODE_ENV !== 'production' && (wsProto.includes('vite') || parsedUrl.pathname === '/')) {
