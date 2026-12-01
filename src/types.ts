@@ -385,6 +385,27 @@ export interface PaymentGatewayConfig {
   updatedAt?: string;
 }
 
+export interface AdminPaymentApplicationSummary {
+  id: string;
+  referenceCode: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  city: string;
+  membershipTier: string;
+  preferredCommittee: string;
+  status: string;
+  paymentId?: string;
+  paymentInvoiceNumber?: string;
+  paymentReceiptNumber?: string;
+  paymentAmountPkr?: number;
+  paymentChannel?: string;
+  paymentTransactionId?: string;
+  paymentProofUrl?: string;
+  paymentStatus?: string;
+  createdAt: string;
+}
+
 export interface DonationRecord {
   id: string;
   referenceCode: string;

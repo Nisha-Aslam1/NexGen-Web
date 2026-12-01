@@ -5401,9 +5401,33 @@ app.get('/api/admin/payments', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWE
       ? { ...fullConfig, webhookSecret: activeSecret }
       : { ...fullConfig, webhookSecret: '•••••••• (Admin/Super Admin only)' };
 
+  const applications = db
+    .getMembershipApplications({ page: 1, perPage: 500 })
+    .data.map(a => ({
+      id: a.id,
+      referenceCode: a.referenceCode,
+      fullName: a.fullName,
+      email: a.email,
+      phone: a.phone,
+      city: a.city,
+      membershipTier: a.membershipTier,
+      preferredCommittee: a.preferredCommittee,
+      status: a.status,
+      paymentId: a.paymentId,
+      paymentInvoiceNumber: a.paymentInvoiceNumber,
+      paymentReceiptNumber: a.paymentReceiptNumber,
+      paymentAmountPkr: a.paymentAmountPkr,
+      paymentChannel: a.paymentChannel,
+      paymentTransactionId: a.paymentTransactionId,
+      paymentProofUrl: a.paymentProofUrl,
+      paymentStatus: a.paymentStatus,
+      createdAt: a.createdAt
+    }));
+
   res.json({
     payments: db.getPayments(),
     alerts: db.getPaymentAlerts(),
+    applications,
     config: safeConfig
   });
 });
@@ -5519,19 +5543,127 @@ app.post('/api/admin/payments/manual', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER'
 });
 
 app.patch('/api/admin/payments/:id/decision', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), async (req, res) => {
-  const { status, adminNotes, sendReceiptEmail } = req.body || {};
+  const { status, adminNotes, sendReceiptEmail, applicationId, transactionId, alertId } = req.body || {};
   if (!['Verified', 'Rejected', 'Pending Verification'].includes(status)) {
     return res.status(400).json({ error: 'Invalid payment decision status.' });
   }
 
   const actor = (req as any).user as AuthSession;
-  const updated = db.approveOrRejectPayment(req.params.id, status, actor.name, adminNotes, 'Manual Admin');
+  const cleanTid = typeof transactionId === 'string' ? transactionId.trim().slice(0, 100) : '';
+  if (cleanTid) {
+    const used = db.isTidAlreadyConsumed(cleanTid, req.params.id);
+    if (used.used) {
+      return res.status(409).json({ error: used.reason || 'Transaction ID already used on another payment.' });
+    }
+  }
+
+  const cleanAppId = typeof applicationId === 'string' ? applicationId.trim() : '';
+  const cleanAlertId = typeof alertId === 'string' ? alertId.trim() : '';
+  if (cleanAppId) {
+    const linkRes = db.linkPaymentToApplication({
+      paymentId: req.params.id,
+      alertId: cleanAlertId || undefined,
+      applicationId: cleanAppId,
+      actorName: actor.name,
+      verify: false,
+      adminNotes: typeof adminNotes === 'string' ? adminNotes.trim().slice(0, 600) : undefined,
+      transactionId: cleanTid || undefined
+    });
+    if (!linkRes) {
+      return res.status(404).json({ error: 'Payment record or target user application not found.' });
+    }
+  } else if (cleanTid) {
+    db.updatePayment(req.params.id, { transactionId: cleanTid });
+  }
+
+  const updated = db.approveOrRejectPayment(
+    req.params.id,
+    status,
+    actor.name,
+    typeof adminNotes === 'string' ? adminNotes.trim().slice(0, 600) : undefined,
+    'Manual Admin'
+  );
   if (!updated) return res.status(404).json({ error: 'Payment record not found.' });
+
+  if (cleanAlertId && status === 'Verified' && !cleanAppId) {
+    db.manuallyMatchAlertToPayment(cleanAlertId, updated.id, actor.name);
+  }
 
   let emailSent = false;
   let emailError: string | undefined;
   if (status === 'Verified' && sendReceiptEmail === true) {
-    const emailRes = await dispatchPaymentReceiptEmail(updated, actor);
+    const emailRes = await dispatchPaymentReceiptEmail(
+      db.getPaymentById(updated.id) || updated,
+      actor,
+      typeof adminNotes === 'string' ? adminNotes.trim().slice(0, 600) : undefined
+    );
+    emailSent = emailRes.success;
+    emailError = emailRes.error;
+  }
+
+  const finalPayment = db.getPaymentById(updated.id) || updated;
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'PAYMENT_DECISION',
+    entityType: 'Payment',
+    entityId: finalPayment.id,
+    details: `Marked payment ${finalPayment.invoiceNumber} (${finalPayment.payerName}, PKR ${finalPayment.amountPkr.toLocaleString()}) as ${status}${finalPayment.referenceCode ? ` · linked to ${finalPayment.referenceCode}` : ''}.${emailSent ? ' Official receipt email sent.' : ''}`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.json({
+    ok: true,
+    payment: finalPayment,
+    emailSent,
+    emailError
+  });
+});
+
+app.post('/api/admin/payments/link-application', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const paymentId = typeof body.paymentId === 'string' ? body.paymentId.trim() : '';
+  const alertId = typeof body.alertId === 'string' ? body.alertId.trim() : '';
+  const applicationId = typeof body.applicationId === 'string' ? body.applicationId.trim() : '';
+  const verify = body.verify !== false;
+  const sendReceiptEmail = body.sendReceiptEmail !== false;
+  const adminNotes = typeof body.adminNotes === 'string' ? body.adminNotes.trim().slice(0, 600) : undefined;
+  const cleanTid = typeof body.transactionId === 'string' ? body.transactionId.trim().slice(0, 100) : '';
+
+  if (!applicationId) {
+    return res.status(400).json({ error: 'Target user application ID is required.' });
+  }
+  if (!paymentId && !alertId) {
+    return res.status(400).json({ error: 'Provide either a payment record ID or an incoming payment notification ID.' });
+  }
+
+  if (cleanTid) {
+    const used = db.isTidAlreadyConsumed(cleanTid, paymentId || undefined);
+    if (used.used) {
+      return res.status(409).json({ error: used.reason || 'Transaction ID is already verified on another payment.' });
+    }
+  }
+
+  const actor = (req as any).user as AuthSession;
+  const linked = db.linkPaymentToApplication({
+    paymentId: paymentId || undefined,
+    alertId: alertId || undefined,
+    applicationId,
+    actorName: actor.name,
+    verify,
+    adminNotes,
+    transactionId: cleanTid || undefined
+  });
+
+  if (!linked) {
+    return res.status(404).json({ error: 'Target user application, payment, or notification was not found.' });
+  }
+
+  let emailSent = false;
+  let emailError: string | undefined;
+  if (verify && linked.payment.status === 'Verified' && sendReceiptEmail) {
+    const emailRes = await dispatchPaymentReceiptEmail(linked.payment, actor, adminNotes);
     emailSent = emailRes.success;
     emailError = emailRes.error;
   }
@@ -5540,16 +5672,18 @@ app.patch('/api/admin/payments/:id/decision', requireAuth(['ADMIN', 'VOLUNTEER_M
     userId: actor.userId,
     userName: actor.name,
     userRole: actor.role,
-    action: 'PAYMENT_DECISION',
+    action: 'PAYMENT_LINKED_TO_APPLICATION',
     entityType: 'Payment',
-    entityId: updated.id,
-    details: `Marked payment ${updated.invoiceNumber} (${updated.payerName}, PKR ${updated.amountPkr.toLocaleString()}) as ${status}.${emailSent ? ' Official receipt email sent.' : ''}`,
+    entityId: linked.payment.id,
+    details: `Linked ${alertId ? `notification ${alertId}` : `payment ${linked.payment.invoiceNumber}`} to application ${linked.application.referenceCode} (${linked.application.fullName})${verify ? ' & verified' : ''}.`,
     ipAddress: getClientIp(req)
   });
 
   res.json({
     ok: true,
-    payment: db.getPaymentById(updated.id) || updated,
+    payment: db.getPaymentById(linked.payment.id) || linked.payment,
+    application: linked.application,
+    alert: linked.alert,
     emailSent,
     emailError
   });

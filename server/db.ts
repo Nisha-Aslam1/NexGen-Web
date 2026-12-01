@@ -4711,6 +4711,109 @@ class Database {
     return { payment, alert };
   }
 
+  linkPaymentToApplication(opts: {
+    paymentId?: string;
+    alertId?: string;
+    applicationId: string;
+    actorName: string;
+    verify?: boolean;
+    adminNotes?: string;
+    transactionId?: string;
+  }): { payment: PaymentRecord; application: MembershipApplication; alert?: PaymentAlertRecord } | null {
+    this.ensureMeetingArrays();
+    const application = this.getMembershipApplicationById(opts.applicationId);
+    if (!application) return null;
+
+    const alert = opts.alertId
+      ? (this.data.paymentAlerts || []).find(a => a.id === opts.alertId)
+      : undefined;
+    if (opts.alertId && !alert) return null;
+
+    let payment: PaymentRecord | null = opts.paymentId ? this.getPaymentById(opts.paymentId) : null;
+    if (opts.paymentId && !payment) return null;
+
+    const now = new Date().toISOString();
+    const cfg = this.getPaymentConfig();
+
+    if (!payment && application.paymentId) {
+      payment = this.getPaymentById(application.paymentId);
+    }
+
+    if (!payment) {
+      const channel =
+        alert?.provider === 'Easypaisa'
+          ? 'Easypaisa Merchant QR'
+          : alert?.provider === 'JazzCash'
+          ? 'JazzCash'
+          : alert?.provider === 'Raast'
+          ? 'Raast / Bank Transfer'
+          : alert?.provider === 'Bank'
+          ? 'Bank Transfer'
+          : 'Easypaisa Merchant QR';
+      payment = this.createPayment({
+        sourceType: 'membership',
+        referenceId: application.id,
+        referenceCode: application.referenceCode,
+        payerName: application.fullName,
+        payerEmail: application.email,
+        payerPhone: application.phone,
+        payerCity: application.city,
+        purpose: `Official Membership Fee — ${application.membershipTier}`,
+        amountPkr: alert?.parsedAmountPkr || cfg.membershipFeePkr || 2000,
+        channel,
+        transactionId: (opts.transactionId || alert?.parsedTid || '').trim() || undefined,
+        status: opts.verify ? 'Verified' : 'Pending Verification',
+        verificationMethod: opts.verify ? 'Manual Admin' : undefined,
+        verifiedBy: opts.verify ? opts.actorName : undefined,
+        adminNotes: opts.adminNotes
+      });
+    } else {
+      payment.sourceType = 'membership';
+      payment.referenceId = application.id;
+      payment.referenceCode = application.referenceCode;
+      if (opts.transactionId !== undefined && opts.transactionId.trim()) {
+        payment.transactionId = opts.transactionId.trim();
+        payment.transactionIdNormalized = normalizeTid(opts.transactionId.trim());
+      } else if (!payment.transactionId && alert?.parsedTid) {
+        payment.transactionId = alert.parsedTid;
+        payment.transactionIdNormalized = alert.parsedTidNormalized || normalizeTid(alert.parsedTid);
+      }
+      if (opts.adminNotes !== undefined) {
+        payment.adminNotes = opts.adminNotes.trim() || undefined;
+      }
+      if (opts.verify) {
+        payment.status = 'Verified';
+        payment.receiptNumber = payment.receiptNumber || this.generateReceiptNumber();
+        payment.verificationMethod = payment.verificationMethod || 'Manual Admin';
+        payment.verifiedBy = opts.actorName;
+        payment.verifiedAt = payment.verifiedAt || now;
+      }
+      payment.updatedAt = now;
+    }
+
+    if (alert) {
+      payment.matchedAlertId = alert.id;
+      payment.matchedEmailSubject = alert.subject;
+      alert.matchedStatus = 'Matched';
+      alert.matchedPaymentId = payment.id;
+      alert.matchedInvoiceNumber = payment.invoiceNumber;
+      alert.matchedBy = 'Manual Admin Match';
+    }
+
+    this.syncLinkedRecordsFromPayment(payment);
+    this.save();
+    mongoUpsert('payments', payment.id, payment).catch(() => {});
+    if (alert) {
+      mongoUpsert('paymentAlerts', alert.id, alert).catch(() => {});
+    }
+
+    return {
+      payment,
+      application: this.getMembershipApplicationById(application.id) || application,
+      alert
+    };
+  }
+
   // --- News ---
   getNews(publishedOnly = false) {
     if (publishedOnly) {

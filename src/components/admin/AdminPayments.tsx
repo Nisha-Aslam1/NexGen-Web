@@ -23,20 +23,23 @@ import {
   ShieldCheck,
   AlertCircle,
   Terminal,
-  QrCode
+  QrCode,
+  Bell
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { authFetch } from '../../lib/api.ts';
 import { buildPrefilledMerchantQrPayload, generateQrDataUrl } from '../../lib/merchantQr.ts';
 import {
+  AdminPaymentApplicationSummary,
   PaymentAlertRecord,
   PaymentGatewayConfig,
   PaymentRecord,
   PaymentStatus
 } from '../../types.ts';
 import { PaymentReceiptModal, PrintablePaymentReceiptData } from '../shared/PaymentReceiptModal.tsx';
+import { PaymentNotificationsModule } from './PaymentNotificationsModule.tsx';
 
-type PaymentsSubTab = 'ledger' | 'alerts' | 'setup';
+type PaymentsSubTab = 'ledger' | 'notifications' | 'alerts' | 'setup';
 
 export const AdminPayments: React.FC = () => {
   const { addToast, currentUser, triggerRealtimeSync } = useApp();
@@ -46,6 +49,7 @@ export const AdminPayments: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [payments, setPayments] = useState<PaymentRecord[]>([]);
   const [alerts, setAlerts] = useState<PaymentAlertRecord[]>([]);
+  const [applications, setApplications] = useState<AdminPaymentApplicationSummary[]>([]);
   const [config, setConfig] = useState<PaymentGatewayConfig | null>(null);
 
   // Filters
@@ -116,6 +120,7 @@ export const AdminPayments: React.FC = () => {
       if (!res.ok) throw new Error(data.error || 'Failed to load payment records.');
       setPayments(Array.isArray(data.payments) ? data.payments : []);
       setAlerts(Array.isArray(data.alerts) ? data.alerts : []);
+      setApplications(Array.isArray(data.applications) ? data.applications : []);
       setConfig(data.config || null);
     } catch (err: any) {
       addToast(err.message || 'Could not load payments dashboard.', 'error');
@@ -545,14 +550,16 @@ function authorizeAndTestWebhook() {
   const stats = useMemo(() => {
     const verifiedList = payments.filter(p => p.status === 'Verified');
     const pendingList = payments.filter(p => p.status === 'Pending Verification');
-    const unmatchedAlerts = alerts.filter(a => a.matchedStatus === 'Unmatched');
+    const unmatchedAlerts = alerts.filter(a => (a.matchedStatus || 'Unmatched') === 'Unmatched');
     const easypaisaAlerts = alerts.filter(a => a.provider === 'Easypaisa').length;
+    const pendingScreenshots = pendingList.filter(p => Boolean(p.proofImageUrl)).length;
     return {
       totalCollected: verifiedList.reduce((acc, p) => acc + (Number(p.amountPkr) || 0), 0),
       verifiedCount: verifiedList.length,
       pendingCount: pendingList.length,
       unmatchedAlertsCount: unmatchedAlerts.length,
-      easypaisaAlertsCount: easypaisaAlerts
+      easypaisaAlertsCount: easypaisaAlerts,
+      pendingScreenshotsCount: pendingScreenshots
     };
   }, [payments, alerts]);
 
@@ -688,6 +695,24 @@ function authorizeAndTestWebhook() {
 
         <button
           type="button"
+          onClick={() => setSubTab('notifications')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold transition-colors cursor-pointer ${
+            subTab === 'notifications'
+              ? 'bg-indigo-950 text-white'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <Bell className="w-3.5 h-3.5" />
+          <span>Notifications &amp; Screenshot Verify</span>
+          {stats.pendingScreenshotsCount + stats.unmatchedAlertsCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-bold">
+              {stats.pendingScreenshotsCount + stats.unmatchedAlertsCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
           onClick={() => setSubTab('alerts')}
           className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold transition-colors cursor-pointer ${
             subTab === 'alerts'
@@ -717,6 +742,21 @@ function authorizeAndTestWebhook() {
           <span>24/7 Apps Script &amp; QR Setup</span>
         </button>
       </div>
+
+      {/* NEW MODULE: INCOMING NOTIFICATIONS, SCREENSHOT VERIFICATION & APPLICATION LINKER */}
+      {subTab === 'notifications' && (
+        <PaymentNotificationsModule
+          payments={payments}
+          alerts={alerts}
+          applications={applications}
+          isSuperOrAdmin={isSuperOrAdmin}
+          onRefresh={loadData}
+          onOpenTestEmailModal={() => setShowTestEmailModal(true)}
+          onOpenLogFromAlert={openLogPaymentFromAlert}
+          onViewReceipt={receipt => setReceiptModalData(receipt)}
+          onDeleteAlert={handleDeleteAlert}
+        />
+      )}
 
       {/* TAB 1: PAYMENT RECORDS & MANUAL APPROVAL */}
       {subTab === 'ledger' && (
