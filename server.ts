@@ -10,7 +10,7 @@ import { generateSecret, generateURI, verifySync } from 'otplib';
 import QRCode from 'qrcode';
 import { createServer as createViteServer } from 'vite';
 import { db } from './server/db.ts';
-import { Role, EventRegistrationStatus, DonationStatus } from './src/types.ts';
+import { Role, EventRegistrationStatus, DonationStatus, PaymentRecord, PaymentStatus, PaymentSourceType } from './src/types.ts';
 import { resolveEventRegistrationForm } from './src/lib/eventFormDefaults.ts';
 import {
   initMongo,
@@ -58,6 +58,7 @@ import {
 } from './server/email.ts';
 import { generateAppointmentLetterPdfBuffer } from './server/appointmentPdf.ts';
 import { handleSupportAiChat, SUPPORT_AI_MODEL } from './server/supportAi.ts';
+import { parsePaymentEmailText, normalizeTid, buildPaymentReceiptEmail } from './server/paymentParser.ts';
 // android download zip packaging handled dynamically or via prebuilt assets
 
 const app = express();
@@ -326,6 +327,8 @@ const PRIVILEGED_CSRF_PREFIXES = [
 // Origin / Referer / Custom-Header CSRF guard for cookie-authenticated state-changing requests
 app.use('/api', (req, res, next) => {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+  // Machine-to-machine Apps Script webhook authenticates via timing-safe webhook secret
+  if (req.path === '/payments/email-webhook') return next();
   // Skip check for explicit Bearer header API clients (including mobile APK & in-memory web header)
   if (req.headers.authorization?.startsWith('Bearer ')) return next();
 
@@ -1321,8 +1324,8 @@ app.post('/api/applications', (req, res) => {
 });
 
 // 3b. Public Official Membership Application Submission
-app.post('/api/memberships/apply', (req, res) => {
-  const body = req.body || {};
+app.post('/api/memberships/apply', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
 
   if (!body.fullName || String(body.fullName).trim().length < 2) {
     return res.status(400).json({ error: 'Full legal name is required (at least 2 characters).' });
@@ -1361,6 +1364,37 @@ app.post('/api/memberships/apply', (req, res) => {
     return res.status(400).json({ error: 'Please confirm that all submitted membership details are accurate.' });
   }
 
+  const payCfg = db.getPaymentConfig();
+  const paymentIdInput = typeof body.paymentId === 'string' ? body.paymentId.trim() : '';
+  const paymentTidInput = typeof body.paymentTransactionId === 'string' ? body.paymentTransactionId.trim().slice(0, 100) : '';
+  const paymentChannelInput = typeof body.paymentChannel === 'string' && body.paymentChannel.trim()
+    ? body.paymentChannel.trim().slice(0, 120)
+    : 'Easypaisa Merchant QR';
+  const paymentProofInput =
+    typeof body.paymentProofUrl === 'string' && body.paymentProofUrl.trim().startsWith('/uploads/payment-proof-')
+      ? body.paymentProofUrl.trim().slice(0, 300)
+      : '';
+  const paymentNoteInput = typeof body.paymentNote === 'string' ? body.paymentNote.trim().slice(0, 500) : '';
+
+  let existingPayment = paymentIdInput ? db.getPaymentById(paymentIdInput) : null;
+  if (payCfg.membershipFeeEnabled) {
+    const hasTid = paymentTidInput.length >= 5;
+    const hasProof = paymentProofInput.length > 0;
+    const isAlreadyVerifiedInvoice = existingPayment?.status === 'Verified';
+    if (!hasTid && !hasProof && !isAlreadyVerifiedInvoice && !(existingPayment?.transactionId && existingPayment.transactionId.length >= 5)) {
+      return res.status(400).json({
+        error: `Please pay the PKR ${payCfg.membershipFeePkr.toLocaleString()} membership fee via QR and enter your Transaction ID (TID) or upload payment screenshot before submitting.`
+      });
+    }
+    const effectiveTid = paymentTidInput || existingPayment?.transactionId || '';
+    if (effectiveTid) {
+      const tidUsed = db.isTidAlreadyConsumed(effectiveTid, existingPayment?.id);
+      if (tidUsed.used) {
+        return res.status(409).json({ error: tidUsed.reason || 'This Transaction ID has already been used.' });
+      }
+    }
+  }
+
   const dupCheck = db.findDuplicateMembershipByIdentity(body.email, body.phone);
   if (dupCheck.duplicate) {
     return res.status(409).json({
@@ -1371,7 +1405,7 @@ app.post('/api/memberships/apply', (req, res) => {
     });
   }
 
-  const application = db.createMembershipApplication({
+  let application = db.createMembershipApplication({
     fullName: String(body.fullName).trim(),
     email: String(body.email).trim().toLowerCase(),
     phone: String(body.phone).trim(),
@@ -1404,6 +1438,70 @@ app.post('/api/memberships/apply', (req, res) => {
     confirmedAccurate: true
   });
 
+  let linkedPayment: PaymentRecord | null = null;
+  if (payCfg.membershipFeeEnabled) {
+    const effectiveTid = paymentTidInput || existingPayment?.transactionId || undefined;
+    const effectiveProof = paymentProofInput || existingPayment?.proofImageUrl || undefined;
+    if (existingPayment) {
+      linkedPayment = db.updatePayment(existingPayment.id, {
+        referenceId: application.id,
+        referenceCode: application.referenceCode,
+        payerName: application.fullName,
+        payerEmail: application.email,
+        payerPhone: application.phone,
+        payerCity: application.city,
+        purpose: `Official Membership Fee — ${application.membershipTier}`,
+        channel: paymentChannelInput || existingPayment.channel,
+        transactionId: effectiveTid,
+        proofImageUrl: effectiveProof,
+        payerNote: paymentNoteInput || existingPayment.payerNote,
+        status: existingPayment.status === 'Verified' ? 'Verified' : 'Pending Verification'
+      });
+    } else {
+      linkedPayment = db.createPayment({
+        sourceType: 'membership',
+        referenceId: application.id,
+        referenceCode: application.referenceCode,
+        payerName: application.fullName,
+        payerEmail: application.email,
+        payerPhone: application.phone,
+        payerCity: application.city,
+        purpose: `Official Membership Fee — ${application.membershipTier}`,
+        amountPkr: payCfg.membershipFeePkr,
+        channel: paymentChannelInput,
+        transactionId: effectiveTid,
+        proofImageUrl: effectiveProof,
+        payerNote: paymentNoteInput || undefined,
+        status: 'Pending Verification'
+      });
+    }
+
+    if (linkedPayment && linkedPayment.status !== 'Verified' && linkedPayment.transactionId) {
+      const recRes = db.reconcileTidForPayment(linkedPayment.id);
+      if (recRes.payment) linkedPayment = recRes.payment;
+    }
+
+    if (linkedPayment) {
+      application =
+        db.updateMembershipApplication(application.id, {
+          paymentId: linkedPayment.id,
+          paymentInvoiceNumber: linkedPayment.invoiceNumber,
+          paymentReceiptNumber: linkedPayment.receiptNumber,
+          paymentAmountPkr: linkedPayment.amountPkr,
+          paymentChannel: linkedPayment.channel,
+          paymentTransactionId: linkedPayment.transactionId,
+          paymentProofUrl: linkedPayment.proofImageUrl,
+          paymentStatus: linkedPayment.status,
+          paymentVerificationMethod: linkedPayment.verificationMethod,
+          paymentVerifiedAt: linkedPayment.verifiedAt
+        }) || application;
+
+      if (linkedPayment.status === 'Verified' && !linkedPayment.receiptEmailSentAt) {
+        dispatchPaymentReceiptEmail(linkedPayment).catch(() => {});
+      }
+    }
+  }
+
   db.logActivity({
     userId: 'public_applicant',
     userName: application.fullName,
@@ -1411,7 +1509,7 @@ app.post('/api/memberships/apply', (req, res) => {
     action: 'MEMBERSHIP_APPLICATION_SUBMITTED',
     entityType: 'MembershipApplication',
     entityId: application.id,
-    details: `New ${application.membershipTier} membership application submitted by ${application.fullName} (${application.referenceCode}) from ${application.city}.`,
+    details: `New ${application.membershipTier} membership application submitted by ${application.fullName} (${application.referenceCode}) from ${application.city}.${linkedPayment ? ` Invoice ${linkedPayment.invoiceNumber} — ${linkedPayment.status} (PKR ${linkedPayment.amountPkr.toLocaleString()}).` : ''}`,
     ipAddress: req.ip || 'unknown'
   });
 
@@ -1421,6 +1519,20 @@ app.post('/api/memberships/apply', (req, res) => {
     applicationId: application.id,
     membershipTier: application.membershipTier,
     preferredCommittee: application.preferredCommittee,
+    payment: linkedPayment
+      ? {
+          id: linkedPayment.id,
+          invoiceNumber: linkedPayment.invoiceNumber,
+          receiptNumber: linkedPayment.receiptNumber,
+          amountPkr: linkedPayment.amountPkr,
+          channel: linkedPayment.channel,
+          transactionId: linkedPayment.transactionId,
+          status: linkedPayment.status,
+          verificationMethod: linkedPayment.verificationMethod,
+          verifiedAt: linkedPayment.verifiedAt,
+          createdAt: linkedPayment.createdAt
+        }
+      : null,
     message: 'Your official membership application has been submitted!'
   });
 });
@@ -1580,6 +1692,39 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
     });
   }
 
+  const resolvePaymentSummary = (appRec: typeof memAppItem | null, refLookup?: string) => {
+    const payRec =
+      (appRec?.paymentId ? db.getPaymentById(appRec.paymentId) : null) ||
+      (refLookup ? db.getPaymentByInvoiceOrRef(refLookup) : null);
+    if (payRec) {
+      return {
+        invoiceNumber: payRec.invoiceNumber,
+        receiptNumber: payRec.receiptNumber,
+        amountPkr: payRec.amountPkr,
+        channel: payRec.channel,
+        transactionId: payRec.transactionId,
+        status: payRec.status,
+        verificationMethod: payRec.verificationMethod,
+        verifiedAt: payRec.verifiedAt,
+        createdAt: payRec.createdAt
+      };
+    }
+    if (appRec?.paymentInvoiceNumber || appRec?.paymentStatus) {
+      return {
+        invoiceNumber: appRec.paymentInvoiceNumber,
+        receiptNumber: appRec.paymentReceiptNumber,
+        amountPkr: appRec.paymentAmountPkr,
+        channel: appRec.paymentChannel,
+        transactionId: appRec.paymentTransactionId,
+        status: appRec.paymentStatus,
+        verificationMethod: appRec.paymentVerificationMethod,
+        verifiedAt: appRec.paymentVerifiedAt,
+        createdAt: appRec.createdAt
+      };
+    }
+    return null;
+  };
+
   if (memAppItem) {
     const resolvedAvatar =
       idRecord?.photoUrl ||
@@ -1617,6 +1762,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       idCardIssuedAt: idRecord?.issuedAt || memberMatch?.idCardIssuedAt || memAppItem.idCardIssuedAt,
       idCardPhotoUrl: idRecord?.photoUrl || memberMatch?.idCardPhotoUrl || memAppItem.idCardPhotoUrl || resolvedAvatar,
       idCardPhotoLocked: isPhotoLocked,
+      payment: resolvePaymentSummary(memAppItem, memAppItem.referenceCode),
       appointmentLetter: buildAppointmentSummary(memAppItem.referenceCode, memAppItem.status === 'Approved')
     });
   }
@@ -1626,6 +1772,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
     const resolvedAvatar = mbrRecord?.photoUrl || memberMatch.idCardPhotoUrl || memberMatch.avatar;
     const isIssuedLocked = Boolean(mbrRecord ? mbrRecord.locked : memberMatch.idCardIssued);
     const isPhotoLocked = Boolean(isIssuedLocked || mbrRecord?.photoLocked || memberMatch.idCardPhotoLocked);
+    const linkedMemApp = memberMatch.applicationId ? db.getMembershipApplicationById(memberMatch.applicationId) : null;
     return res.json({
       id: memberMatch.id,
       applicationType: 'membership',
@@ -1647,6 +1794,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       idCardIssuedAt: mbrRecord?.issuedAt || memberMatch.idCardIssuedAt,
       idCardPhotoUrl: mbrRecord?.photoUrl || memberMatch.idCardPhotoUrl || resolvedAvatar,
       idCardPhotoLocked: isPhotoLocked,
+      payment: resolvePaymentSummary(linkedMemApp, memberMatch.referenceCode || canonicalCode),
       appointmentLetter: buildAppointmentSummary(canonicalCode, true)
     });
   }
@@ -4305,7 +4453,14 @@ app.post('/api/donations', donationSubmitLimiter, (req, res) => {
     return res.status(400).json({ error: 'Please select the payment channel used.' });
   }
 
-  const donation = db.createDonation({
+  if (transactionId) {
+    const usedCheck = db.isTidAlreadyConsumed(transactionId);
+    if (usedCheck.used) {
+      return res.status(409).json({ error: usedCheck.reason || 'This Transaction ID has already been recorded.' });
+    }
+  }
+
+  let donation = db.createDonation({
     donorName,
     donorEmail,
     donorPhone: donorPhone || undefined,
@@ -4319,6 +4474,28 @@ app.post('/api/donations', donationSubmitLimiter, (req, res) => {
     status: 'Pending Verification'
   });
 
+  if (donation.transactionId) {
+    const payCfg = db.getPaymentConfig();
+    if (payCfg.autoVerifyEnabled) {
+      const tidNorm = normalizeTid(donation.transactionId);
+      const unmatchedAlert = db
+        .getPaymentAlerts()
+        .find(
+          a =>
+            a.matchedStatus === 'Unmatched' &&
+            a.parsedTidNormalized === tidNorm &&
+            a.parsedAmountPkr !== undefined &&
+            a.parsedAmountPkr >= donation.amountPkr
+        );
+      if (unmatchedAlert) {
+        const reconciled = db.reconcileAlertAgainstPending(unmatchedAlert.id);
+        if (reconciled.donation) {
+          donation = reconciled.donation;
+        }
+      }
+    }
+  }
+
   db.logActivity({
     userId: 'public_visitor',
     userName: donorName,
@@ -4326,7 +4503,7 @@ app.post('/api/donations', donationSubmitLimiter, (req, res) => {
     action: 'DONATION_SUBMITTED',
     entityType: 'Donation',
     entityId: donation.id,
-    details: `Donation confirmation ${donation.referenceCode}: PKR ${donation.amountPkr.toLocaleString()} for "${donation.causeTitle}" via ${donation.paymentMethod}${donation.transactionId ? ` (TID: ${donation.transactionId})` : ''}.`,
+    details: `Donation confirmation ${donation.referenceCode}: PKR ${donation.amountPkr.toLocaleString()} for "${donation.causeTitle}" via ${donation.paymentMethod}${donation.transactionId ? ` (TID: ${donation.transactionId})` : ''} — ${donation.status}.`,
     ipAddress: getClientIp(req)
   });
 
@@ -4335,7 +4512,10 @@ app.post('/api/donations', donationSubmitLimiter, (req, res) => {
     id: donation.id,
     referenceCode: donation.referenceCode,
     donation,
-    message: 'Your donation confirmation has been recorded for secretariat verification.'
+    message:
+      donation.status === 'Verified'
+        ? 'Your donation has been auto-verified via incoming payment alert!'
+        : 'Your donation confirmation has been recorded for secretariat verification.'
   });
 });
 
@@ -4646,6 +4826,743 @@ app.delete('/api/donations/:id', requireAuth(['ADMIN']), (req, res) => {
     details: `Deleted donation record ${target?.referenceCode || req.params.id} (${target?.donorName || ''}).`,
     ipAddress: getClientIp(req)
   });
+  res.json({ ok: true });
+});
+
+// 10c. Email-Based Payment Verification, Invoices, Proof Screenshots & Official Receipts
+const paymentPublicLimiter = rateLimit(60, 15 * 60 * 1000, 'payment_public');
+const paymentProofUploadLimiter = rateLimit(20, 15 * 60 * 1000, 'payment_proof');
+const paymentWebhookLimiter = rateLimit(120, 5 * 60 * 1000, 'payment_webhook');
+
+function savePaymentProofRasterImage(
+  photoDataUrl: string
+): { ok: true; proofUrl: string } | { ok: false; status: number; error: string } {
+  const matches = photoDataUrl.match(
+    /^data:image\/(png|jpeg|jpg|webp)(?:;[^;,=]+=[^;,]+)*;base64,([\s\S]+)$/i
+  );
+  if (!matches) {
+    return { ok: false, status: 400, error: 'Only PNG, JPG, and WEBP payment screenshots are allowed.' };
+  }
+  const rawExt = matches[1].toLowerCase();
+  const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+  const mimeType = `image/${ext === 'jpg' ? 'jpeg' : ext}`;
+  const base64Data = matches[2].replace(/\s+/g, '');
+  const buffer = Buffer.from(base64Data, 'base64');
+
+  if (buffer.length > 5 * 1024 * 1024) {
+    return { ok: false, status: 413, error: 'Screenshot exceeds the 5MB maximum size limit.' };
+  }
+
+  const publicUploadsDir = path.join(process.cwd(), 'public', 'uploads');
+  const persistentUploadsDir = path.join(process.cwd(), 'data', 'uploads');
+  if (!fs.existsSync(publicUploadsDir)) fs.mkdirSync(publicUploadsDir, { recursive: true });
+  if (!fs.existsSync(persistentUploadsDir)) fs.mkdirSync(persistentUploadsDir, { recursive: true });
+
+  const token = crypto.randomBytes(4).toString('hex');
+  const finalName = `payment-proof-${Date.now()}-${token}.${ext}`;
+  fs.writeFileSync(path.join(publicUploadsDir, finalName), buffer);
+  try {
+    fs.writeFileSync(path.join(persistentUploadsDir, finalName), buffer);
+  } catch {}
+
+  mongoSaveMedia(finalName, photoDataUrl, mimeType, buffer.length).catch(() => {});
+  return { ok: true, proofUrl: `/uploads/${finalName}` };
+}
+
+async function dispatchPaymentReceiptEmail(
+  payment: PaymentRecord,
+  actor?: { userId: string; name: string },
+  customNote?: string
+): Promise<{ success: boolean; error?: string; payment?: PaymentRecord | null }> {
+  if (!isValidEmailAddress(payment.payerEmail)) {
+    return { success: false, error: 'Payer does not have a valid email address.' };
+  }
+
+  const ensured = payment.receiptNumber
+    ? payment
+    : db.approveOrRejectPayment(
+        payment.id,
+        'Verified',
+        actor?.name || payment.verifiedBy || 'Council Secretariat',
+        payment.adminNotes,
+        payment.verificationMethod || 'Manual Admin'
+      ) || payment;
+
+  const settings = db.getSettings();
+  const emailConfig = db.getEmailSenderConfig();
+  const siteUrl = settings.siteUrl || 'https://nexgencouncil.bond';
+
+  const tpl = buildPaymentReceiptEmail({
+    payerName: ensured.payerName,
+    invoiceNumber: ensured.invoiceNumber,
+    receiptNumber: ensured.receiptNumber || ensured.invoiceNumber,
+    referenceCode: ensured.referenceCode,
+    purpose: ensured.purpose,
+    amountPkr: ensured.amountPkr,
+    channel: ensured.channel,
+    transactionId: ensured.transactionId,
+    verifiedAt: ensured.verifiedAt || ensured.updatedAt,
+    verificationMethod: ensured.verificationMethod,
+    siteUrl
+  });
+
+  const result = await sendCouncilEmail({
+    to: ensured.payerEmail,
+    fromName: emailConfig.senderName || 'NexGen Council',
+    fromEmail: 'admin@nexgencouncil.bond',
+    replyTo: emailConfig.replyTo || settings.contactEmail || undefined,
+    subject: tpl.subject,
+    message: tpl.message,
+    html: tpl.html,
+    logoUrl: emailConfig.logoUrl || undefined,
+    siteUrl
+  });
+
+  if (result.attemptedDispatch && result.resolvedMeta) {
+    db.addEmailLog({
+      resendId: result.data?.id,
+      fromName: result.resolvedMeta.fromName,
+      fromEmail: result.resolvedMeta.fromEmail,
+      to: result.resolvedMeta.recipients,
+      replyTo: result.resolvedMeta.replyTo,
+      subject: result.resolvedMeta.subject,
+      message: result.resolvedMeta.message,
+      html: result.resolvedMeta.html,
+      logoUrl: result.resolvedMeta.logoUrl,
+      status: result.success ? 'Sent' : 'Failed',
+      error: result.success ? undefined : result.error || 'Failed to dispatch payment receipt email.',
+      sentByUserId: actor?.userId || 'system_payment_verifier',
+      sentByName: actor?.name || 'Automated Payment System'
+    });
+  }
+
+  if (!result.success) {
+    return { success: false, error: result.error || 'Could not send receipt email.' };
+  }
+
+  const updated = db.markPaymentReceiptSent(ensured.id);
+  return { success: true, payment: updated };
+}
+
+function timingSafeSecretMatches(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  try {
+    const a = Buffer.from(provided.trim(), 'utf8');
+    const b = Buffer.from(expected.trim(), 'utf8');
+    if (a.length !== b.length || a.length === 0) return false;
+    return crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+
+app.get('/api/payments/public-config', (req, res) => {
+  res.json(db.getPublicPaymentConfig());
+});
+
+app.post('/api/payments/invoice', paymentPublicLimiter, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const payerName = typeof body.payerName === 'string' ? body.payerName.trim().slice(0, 120) : 'Applicant';
+  const payerEmail = typeof body.payerEmail === 'string' ? body.payerEmail.trim().toLowerCase().slice(0, 160) : '';
+  const payerPhone = typeof body.payerPhone === 'string' ? body.payerPhone.trim().slice(0, 50) : '';
+  const payerCity = typeof body.payerCity === 'string' ? body.payerCity.trim().slice(0, 80) : '';
+  const invoiceId = typeof body.invoiceId === 'string' ? body.invoiceId.trim() : undefined;
+  const channel = typeof body.channel === 'string' ? body.channel.trim().slice(0, 120) : 'Easypaisa Merchant QR';
+  const purpose = typeof body.purpose === 'string' ? body.purpose.trim().slice(0, 160) : 'Official Council Membership Fee';
+  const sourceType: PaymentSourceType = body.sourceType === 'donation' || body.sourceType === 'other' ? body.sourceType : 'membership';
+  const amountOverride = body.amountPkr !== undefined ? Number(body.amountPkr) : undefined;
+
+  if (!payerEmail || !isValidEmailAddress(payerEmail)) {
+    return res.status(400).json({ error: 'A valid applicant email is required to generate an official invoice.' });
+  }
+
+  const cfg = db.getPaymentConfig();
+  const invoice = db.upsertProformaInvoice({
+    invoiceId,
+    payerName: payerName.length >= 2 ? payerName : 'Applicant',
+    payerEmail,
+    payerPhone,
+    payerCity,
+    sourceType,
+    amountPkr:
+      sourceType === 'membership'
+        ? cfg.membershipFeePkr
+        : amountOverride && Number.isFinite(amountOverride) && amountOverride > 0
+        ? amountOverride
+        : cfg.membershipFeePkr,
+    channel,
+    purpose
+  });
+
+  res.status(200).json({
+    ok: true,
+    invoice: {
+      id: invoice.id,
+      invoiceNumber: invoice.invoiceNumber,
+      receiptNumber: invoice.receiptNumber,
+      amountPkr: invoice.amountPkr,
+      channel: invoice.channel,
+      purpose: invoice.purpose,
+      status: invoice.status,
+      transactionId: invoice.transactionId,
+      proofImageUrl: invoice.proofImageUrl,
+      verificationMethod: invoice.verificationMethod,
+      verifiedAt: invoice.verifiedAt,
+      createdAt: invoice.createdAt
+    }
+  });
+});
+
+app.post('/api/payments/proof-upload', paymentProofUploadLimiter, (req, res) => {
+  const dataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+  if (!dataUrl) {
+    return res.status(400).json({ error: 'Please select a payment screenshot image (PNG, JPG, or WEBP).' });
+  }
+  const saved = savePaymentProofRasterImage(dataUrl);
+  if (!saved.ok) {
+    const errRes = saved as { ok: false; status: number; error: string };
+    return res.status(errRes.status).json({ error: errRes.error });
+  }
+  const okRes = saved as { ok: true; proofUrl: string };
+  if (typeof req.body?.invoiceId === 'string' && req.body.invoiceId.trim()) {
+    db.updatePayment(req.body.invoiceId.trim(), { proofImageUrl: okRes.proofUrl });
+  }
+  res.json({ ok: true, proofUrl: okRes.proofUrl });
+});
+
+app.post('/api/payments/verify-tid', paymentPublicLimiter, (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const invoiceId = typeof body.invoiceId === 'string' ? body.invoiceId.trim() : '';
+  const transactionId = typeof body.transactionId === 'string' ? body.transactionId.trim().slice(0, 100) : '';
+  const channel = typeof body.channel === 'string' && body.channel.trim()
+    ? body.channel.trim().slice(0, 120)
+    : 'Easypaisa Merchant QR';
+  const proofImageUrl =
+    typeof body.proofImageUrl === 'string' && body.proofImageUrl.trim().startsWith('/uploads/payment-proof-')
+      ? body.proofImageUrl.trim().slice(0, 300)
+      : undefined;
+  const payerNote = typeof body.payerNote === 'string' ? body.payerNote.trim().slice(0, 500) : undefined;
+  const payerName = typeof body.payerName === 'string' ? body.payerName.trim().slice(0, 120) : 'Applicant';
+  const payerEmail = typeof body.payerEmail === 'string' ? body.payerEmail.trim().toLowerCase().slice(0, 160) : '';
+  const payerPhone = typeof body.payerPhone === 'string' ? body.payerPhone.trim().slice(0, 50) : undefined;
+  const payerCity = typeof body.payerCity === 'string' ? body.payerCity.trim().slice(0, 80) : undefined;
+
+  if (!transactionId || normalizeTid(transactionId).length < 5) {
+    return res.status(400).json({ error: 'Please enter a valid Transaction ID (TID) — at least 5 characters.' });
+  }
+
+  let target = invoiceId ? db.getPaymentById(invoiceId) : null;
+  if (!target) {
+    if (!isValidEmailAddress(payerEmail)) {
+      return res.status(400).json({ error: 'Valid email or active invoice reference is required.' });
+    }
+    const cfg = db.getPaymentConfig();
+    target = db.upsertProformaInvoice({
+      payerName,
+      payerEmail,
+      payerPhone,
+      payerCity,
+      sourceType: 'membership',
+      amountPkr: cfg.membershipFeePkr,
+      channel,
+      purpose: typeof body.purpose === 'string' ? body.purpose : 'Official Council Membership Fee'
+    });
+  }
+
+  if (target.status === 'Verified') {
+    return res.json({
+      ok: true,
+      verified: true,
+      status: target.status,
+      payment: {
+        id: target.id,
+        invoiceNumber: target.invoiceNumber,
+        receiptNumber: target.receiptNumber,
+        amountPkr: target.amountPkr,
+        channel: target.channel,
+        transactionId: target.transactionId,
+        proofImageUrl: target.proofImageUrl,
+        status: target.status,
+        verificationMethod: target.verificationMethod,
+        verifiedAt: target.verifiedAt,
+        createdAt: target.createdAt
+      },
+      message: 'Payment already verified!'
+    });
+  }
+
+  const tidCheck = db.isTidAlreadyConsumed(transactionId, target.id);
+  if (tidCheck.used) {
+    return res.status(409).json({ error: tidCheck.reason || 'This Transaction ID has already been redeemed.' });
+  }
+
+  target =
+    db.updatePayment(target.id, {
+      channel,
+      transactionId,
+      proofImageUrl: proofImageUrl || target.proofImageUrl,
+      payerNote: payerNote || target.payerNote,
+      status: 'Pending Verification'
+    }) || target;
+
+  const rec = db.reconcileTidForPayment(target.id);
+  const finalPayment = rec.payment || target;
+
+  if (rec.matched && finalPayment.status === 'Verified' && !finalPayment.receiptEmailSentAt) {
+    dispatchPaymentReceiptEmail(finalPayment).catch(() => {});
+  }
+
+  res.json({
+    ok: true,
+    verified: finalPayment.status === 'Verified',
+    status: finalPayment.status,
+    payment: {
+      id: finalPayment.id,
+      invoiceNumber: finalPayment.invoiceNumber,
+      receiptNumber: finalPayment.receiptNumber,
+      amountPkr: finalPayment.amountPkr,
+      channel: finalPayment.channel,
+      transactionId: finalPayment.transactionId,
+      proofImageUrl: finalPayment.proofImageUrl,
+      status: finalPayment.status,
+      verificationMethod: finalPayment.verificationMethod,
+      verifiedAt: finalPayment.verifiedAt,
+      createdAt: finalPayment.createdAt
+    },
+    message:
+      finalPayment.status === 'Verified'
+        ? `Payment verified automatically via incoming ${rec.alert?.provider || 'merchant'} alert! Official Receipt ${finalPayment.receiptNumber} issued.`
+        : 'Transaction ID recorded. Checking incoming merchant email alerts — you may wait a few seconds or submit your application now for automatic verification.'
+  });
+});
+
+app.get('/api/payments/receipt/:code', paymentPublicLimiter, (req, res) => {
+  const code = String(req.params.code || '').trim();
+  const payment = db.getPaymentByInvoiceOrRef(code);
+  if (!payment) {
+    return res.status(404).json({ error: 'Invoice or receipt record not found.' });
+  }
+  res.json({
+    id: payment.id,
+    invoiceNumber: payment.invoiceNumber,
+    receiptNumber: payment.receiptNumber,
+    referenceCode: payment.referenceCode,
+    payerName: payment.payerName,
+    payerCity: payment.payerCity,
+    purpose: payment.purpose,
+    amountPkr: payment.amountPkr,
+    channel: payment.channel,
+    transactionId: payment.transactionId,
+    status: payment.status,
+    verificationMethod: payment.verificationMethod,
+    verifiedAt: payment.verifiedAt,
+    createdAt: payment.createdAt
+  });
+});
+
+// 24/7 Google Apps Script Gmail Webhook
+app.post('/api/payments/email-webhook', paymentWebhookLimiter, async (req, res) => {
+  const cfg = db.getPaymentConfig();
+  const headerSecret = String(req.headers['x-webhook-secret'] || '').trim();
+  const bearerHeader = req.headers.authorization?.startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : '';
+  const bodySecret = typeof req.body?.secret === 'string' ? req.body.secret.trim() : '';
+  const providedSecret = headerSecret || bearerHeader || bodySecret;
+
+  if (!timingSafeSecretMatches(providedSecret, cfg.webhookSecret)) {
+    return res.status(401).json({ error: 'Unauthorized webhook secret.' });
+  }
+
+  db.recordWebhookPing();
+
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const isTestPing = body.ping === true || body.type === 'ping';
+  if (isTestPing && !body.text && !body.html && !body.subject) {
+    return res.json({ ok: true, ping: true, message: 'NexGen Payment Webhook is online and authenticated.' });
+  }
+
+  const sender = typeof body.from === 'string' ? body.from : typeof body.sender === 'string' ? body.sender : 'Gmail Alert';
+  const subject = typeof body.subject === 'string' ? body.subject : 'Payment Notification';
+  const text = typeof body.text === 'string' ? body.text : typeof body.plainBody === 'string' ? body.plainBody : '';
+  const html = typeof body.html === 'string' ? body.html : typeof body.htmlBody === 'string' ? body.htmlBody : '';
+  const messageId = typeof body.messageId === 'string' ? body.messageId : '';
+  const emailDate = typeof body.date === 'string' ? body.date : undefined;
+
+  const parsed = parsePaymentEmailText({
+    subject,
+    sender,
+    text,
+    html,
+    merchantTill: cfg.merchantTillNumber
+  });
+
+  if (!parsed.isLikelyPayment && !parsed.amountPkr && !parsed.tid) {
+    return res.status(200).json({
+      ok: true,
+      ignored: true,
+      reason: 'Email did not match Pakistani payment alert indicators (no PKR amount or TID detected).'
+    });
+  }
+
+  const saved = db.addPaymentAlert({
+    messageId: messageId || `gas_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    sender,
+    subject,
+    bodySnippet: parsed.snippet,
+    provider: parsed.provider,
+    parsedAmountPkr: parsed.amountPkr,
+    parsedTid: parsed.tid,
+    parsedTidNormalized: parsed.tidNormalized,
+    parsedSenderAccount: parsed.senderAccount,
+    emailDate
+  });
+
+  if (saved.duplicate) {
+    return res.status(200).json({
+      ok: true,
+      duplicate: true,
+      alertId: saved.alert.id,
+      matchedStatus: saved.alert.matchedStatus
+    });
+  }
+
+  const reconcileRes = db.reconcileAlertAgainstPending(saved.alert.id);
+  if (reconcileRes.matched && reconcileRes.payment && !reconcileRes.payment.receiptEmailSentAt) {
+    dispatchPaymentReceiptEmail(reconcileRes.payment).catch(() => {});
+  }
+
+  db.logActivity({
+    userId: 'gmail_apps_script',
+    userName: 'Email Payment Webhook',
+    userRole: 'SYSTEM',
+    action: reconcileRes.matched ? 'PAYMENT_AUTO_VERIFIED' : 'PAYMENT_ALERT_CAPTURED',
+    entityType: 'PaymentAlert',
+    entityId: saved.alert.id,
+    details: reconcileRes.matched
+      ? `Auto-verified ${reconcileRes.payment?.invoiceNumber || reconcileRes.donation?.referenceCode} via ${parsed.provider} email alert (PKR ${parsed.amountPkr || 0}, TID ${parsed.tid || 'N/A'}).`
+      : `Captured ${parsed.provider} payment alert (PKR ${parsed.amountPkr || 0}, TID ${parsed.tid || 'Not Detected'}) — awaiting invoice TID match.`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.status(200).json({
+    ok: true,
+    alert: saved.alert,
+    matched: reconcileRes.matched,
+    matchedInvoice: reconcileRes.payment?.invoiceNumber || reconcileRes.donation?.referenceCode || null
+  });
+});
+
+// Admin Payments Management Routes
+app.get('/api/admin/payments', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER']), (req, res) => {
+  const actor = (req as any).user as AuthSession;
+  const fullConfig = db.getPaymentConfig();
+  const safeConfig =
+    actor.role === 'SUPER_ADMIN' || actor.role === 'ADMIN'
+      ? fullConfig
+      : { ...fullConfig, webhookSecret: '•••••••• (Admin/Super Admin only)' };
+
+  res.json({
+    payments: db.getPayments(),
+    alerts: db.getPaymentAlerts(),
+    config: safeConfig
+  });
+});
+
+app.put('/api/admin/payments/config', requireAuth(['ADMIN']), (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const regenerateSecret = body.regenerateSecret === true;
+  const updated = db.updatePaymentConfig(
+    {
+      ...(typeof body.membershipFeeEnabled === 'boolean' ? { membershipFeeEnabled: body.membershipFeeEnabled } : {}),
+      ...(body.membershipFeePkr !== undefined ? { membershipFeePkr: Number(body.membershipFeePkr) } : {}),
+      ...(typeof body.merchantAccountTitle === 'string' ? { merchantAccountTitle: body.merchantAccountTitle.trim().slice(0, 120) } : {}),
+      ...(typeof body.merchantTillNumber === 'string' ? { merchantTillNumber: body.merchantTillNumber.trim().slice(0, 40) } : {}),
+      ...(typeof body.easypaisaNumber === 'string' ? { easypaisaNumber: body.easypaisaNumber.trim().slice(0, 40) } : {}),
+      ...(typeof body.easypaisaTitle === 'string' ? { easypaisaTitle: body.easypaisaTitle.trim().slice(0, 80) } : {}),
+      ...(typeof body.jazzcashNumber === 'string' ? { jazzcashNumber: body.jazzcashNumber.trim().slice(0, 40) } : {}),
+      ...(typeof body.jazzcashTitle === 'string' ? { jazzcashTitle: body.jazzcashTitle.trim().slice(0, 80) } : {}),
+      ...(typeof body.autoVerifyEnabled === 'boolean' ? { autoVerifyEnabled: body.autoVerifyEnabled } : {}),
+      ...(typeof body.allowPendingSubmission === 'boolean' ? { allowPendingSubmission: body.allowPendingSubmission } : {}),
+      ...(typeof body.instructionsText === 'string' ? { instructionsText: body.instructionsText.trim().slice(0, 600) } : {})
+    },
+    regenerateSecret
+  );
+
+  const actor = (req as any).user as AuthSession;
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'PAYMENT_CONFIG_UPDATED',
+    entityType: 'PaymentConfig',
+    details: `Updated payment settings (Membership Fee: PKR ${updated.membershipFeePkr.toLocaleString()}, Till: ${updated.merchantTillNumber}${regenerateSecret ? ', regenerated webhook secret' : ''}).`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.json({ ok: true, config: updated });
+});
+
+app.post('/api/admin/payments/manual', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const payerName = typeof body.payerName === 'string' ? body.payerName.trim().slice(0, 120) : '';
+  const payerEmail = typeof body.payerEmail === 'string' ? body.payerEmail.trim().toLowerCase().slice(0, 160) : '';
+  const payerPhone = typeof body.payerPhone === 'string' ? body.payerPhone.trim().slice(0, 50) : '';
+  const payerCity = typeof body.payerCity === 'string' ? body.payerCity.trim().slice(0, 80) : '';
+  const purpose = typeof body.purpose === 'string' && body.purpose.trim()
+    ? body.purpose.trim().slice(0, 160)
+    : 'Official Council Membership Fee';
+  const amountPkr = Number(body.amountPkr);
+  const channel = typeof body.channel === 'string' && body.channel.trim()
+    ? body.channel.trim().slice(0, 120)
+    : 'Easypaisa Merchant QR';
+  const transactionId = typeof body.transactionId === 'string' ? body.transactionId.trim().slice(0, 100) : '';
+  const adminNotes = typeof body.adminNotes === 'string' ? body.adminNotes.trim().slice(0, 600) : '';
+  const status: PaymentStatus = ['Pending Verification', 'Verified', 'Rejected'].includes(body.status)
+    ? body.status
+    : 'Verified';
+  const sourceType: PaymentSourceType = ['membership', 'donation', 'other'].includes(body.sourceType)
+    ? body.sourceType
+    : 'membership';
+
+  if (payerName.length < 2 || !isValidEmailAddress(payerEmail)) {
+    return res.status(400).json({ error: 'Payer name and valid email address are required.' });
+  }
+  if (!Number.isFinite(amountPkr) || amountPkr <= 0) {
+    return res.status(400).json({ error: 'Valid PKR amount is required.' });
+  }
+  if (transactionId) {
+    const used = db.isTidAlreadyConsumed(transactionId);
+    if (used.used) {
+      return res.status(409).json({ error: used.reason || 'Transaction ID already used.' });
+    }
+  }
+
+  const actor = (req as any).user as AuthSession;
+  const created = db.createPayment({
+    sourceType,
+    referenceCode: typeof body.referenceCode === 'string' ? body.referenceCode.trim() : undefined,
+    payerName,
+    payerEmail,
+    payerPhone: payerPhone || undefined,
+    payerCity: payerCity || undefined,
+    purpose,
+    amountPkr,
+    channel,
+    transactionId: transactionId || undefined,
+    status,
+    verificationMethod: 'Manual Admin',
+    verifiedBy: actor.name,
+    adminNotes: adminNotes || undefined
+  });
+
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'PAYMENT_MANUAL_CREATED',
+    entityType: 'Payment',
+    entityId: created.id,
+    details: `Recorded manual payment ${created.invoiceNumber} (${created.payerName}, PKR ${created.amountPkr.toLocaleString()}, ${created.status}).`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.status(201).json(created);
+});
+
+app.patch('/api/admin/payments/:id/decision', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), async (req, res) => {
+  const { status, adminNotes, sendReceiptEmail } = req.body || {};
+  if (!['Verified', 'Rejected', 'Pending Verification'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid payment decision status.' });
+  }
+
+  const actor = (req as any).user as AuthSession;
+  const updated = db.approveOrRejectPayment(req.params.id, status, actor.name, adminNotes, 'Manual Admin');
+  if (!updated) return res.status(404).json({ error: 'Payment record not found.' });
+
+  let emailSent = false;
+  let emailError: string | undefined;
+  if (status === 'Verified' && sendReceiptEmail === true) {
+    const emailRes = await dispatchPaymentReceiptEmail(updated, actor);
+    emailSent = emailRes.success;
+    emailError = emailRes.error;
+  }
+
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'PAYMENT_DECISION',
+    entityType: 'Payment',
+    entityId: updated.id,
+    details: `Marked payment ${updated.invoiceNumber} (${updated.payerName}, PKR ${updated.amountPkr.toLocaleString()}) as ${status}.${emailSent ? ' Official receipt email sent.' : ''}`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.json({
+    ok: true,
+    payment: db.getPaymentById(updated.id) || updated,
+    emailSent,
+    emailError
+  });
+});
+
+app.post('/api/admin/payments/:id/send-receipt', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), async (req, res) => {
+  const existing = db.getPaymentById(req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Payment record not found.' });
+  const actor = (req as any).user as AuthSession;
+  const customNote = typeof req.body?.customNote === 'string' ? req.body.customNote.trim().slice(0, 600) : undefined;
+  const result = await dispatchPaymentReceiptEmail(existing, actor, customNote);
+  if (!result.success) {
+    return res.status(502).json({ error: result.error || 'Failed to dispatch receipt email.' });
+  }
+
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'PAYMENT_RECEIPT_SENT',
+    entityType: 'Payment',
+    entityId: existing.id,
+    details: `Dispatched official payment receipt ${result.payment?.receiptNumber || existing.invoiceNumber} to ${existing.payerEmail}.`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.json({ ok: true, payment: result.payment });
+});
+
+app.post('/api/admin/payments/ingest-test-email', requireAuth(['ADMIN']), async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const sender = typeof body.sender === 'string' && body.sender.trim() ? body.sender.trim() : 'alerts@easypaisa.com.pk';
+  const subject = typeof body.subject === 'string' && body.subject.trim() ? body.subject.trim() : 'Payment Received Alert';
+  const text = typeof body.text === 'string' ? body.text : '';
+  if (!text.trim()) {
+    return res.status(400).json({ error: 'Please paste an email alert body to test or ingest.' });
+  }
+
+  const cfg = db.getPaymentConfig();
+  const parsed = parsePaymentEmailText({
+    sender,
+    subject,
+    text,
+    merchantTill: cfg.merchantTillNumber
+  });
+
+  const saved = db.addPaymentAlert({
+    messageId: `manual_test_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+    sender,
+    subject,
+    bodySnippet: parsed.snippet,
+    provider: parsed.provider,
+    parsedAmountPkr: parsed.amountPkr,
+    parsedTid: parsed.tid,
+    parsedTidNormalized: parsed.tidNormalized,
+    parsedSenderAccount: parsed.senderAccount
+  });
+
+  const reconcileRes = db.reconcileAlertAgainstPending(saved.alert.id);
+  if (reconcileRes.matched && reconcileRes.payment && !reconcileRes.payment.receiptEmailSentAt) {
+    dispatchPaymentReceiptEmail(reconcileRes.payment).catch(() => {});
+  }
+
+  res.json({
+    ok: true,
+    parsed,
+    alert: saved.alert,
+    matched: reconcileRes.matched,
+    matchedInvoice: reconcileRes.payment?.invoiceNumber || reconcileRes.donation?.referenceCode || null
+  });
+});
+
+app.post('/api/admin/payments/alerts/:id/match', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const paymentId = typeof req.body?.paymentId === 'string' ? req.body.paymentId.trim() : '';
+  if (!paymentId) {
+    return res.status(400).json({ error: 'Target payment ID is required.' });
+  }
+  const actor = (req as any).user as AuthSession;
+  const result = db.manuallyMatchAlertToPayment(req.params.id, paymentId, actor.name);
+  if (!result) {
+    return res.status(404).json({ error: 'Payment alert or target invoice not found.' });
+  }
+  db.logActivity({
+    userId: actor.userId,
+    userName: actor.name,
+    userRole: actor.role,
+    action: 'PAYMENT_ALERT_MATCHED',
+    entityType: 'Payment',
+    entityId: result.payment.id,
+    details: `Manually matched email alert ${result.alert.id} (TID ${result.alert.parsedTid || 'N/A'}) to invoice ${result.payment.invoiceNumber}.`,
+    ipAddress: getClientIp(req)
+  });
+  res.json({ ok: true, ...result });
+});
+
+app.get('/api/admin/payments/export/csv', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const rows = db.getPayments();
+  const escapeCsvCell = (val: unknown) => {
+    const raw = String(val ?? '').replace(/\r?\n/g, ' ');
+    const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  };
+  const headers = [
+    'Invoice Number',
+    'Receipt Number',
+    'Application Ref',
+    'Source',
+    'Payer Name',
+    'Email',
+    'Phone',
+    'City',
+    'Purpose',
+    'Amount (PKR)',
+    'Channel',
+    'Transaction ID',
+    'Status',
+    'Verification Method',
+    'Verified By',
+    'Verified At',
+    'Created At'
+  ];
+  const lines = [headers.map(escapeCsvCell).join(',')];
+  for (const p of rows) {
+    lines.push(
+      [
+        p.invoiceNumber,
+        p.receiptNumber || '',
+        p.referenceCode || '',
+        p.sourceType,
+        p.payerName,
+        p.payerEmail,
+        p.payerPhone || '',
+        p.payerCity || '',
+        p.purpose,
+        p.amountPkr,
+        p.channel,
+        p.transactionId || '',
+        p.status,
+        p.verificationMethod || '',
+        p.verifiedBy || '',
+        p.verifiedAt || '',
+        p.createdAt
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+  }
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="nexgen-payments-${new Date().toISOString().slice(0, 10)}.csv"`);
+  res.send(lines.join('\n'));
+});
+
+app.delete('/api/admin/payments/:id', requireAuth(['ADMIN']), (req, res) => {
+  const ok = db.deletePayment(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Payment record not found.' });
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/payments/alerts/:id', requireAuth(['ADMIN']), (req, res) => {
+  const ok = db.deletePaymentAlert(req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Payment alert not found.' });
   res.json({ ok: true });
 });
 

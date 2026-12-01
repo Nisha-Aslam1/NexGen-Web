@@ -24,6 +24,7 @@ import {
 import { VolunteerIdCardModal, IssueOfficialCardPayload, IssueOfficialCardResult } from '../admin/VolunteerIdCardModal.tsx';
 import { CardScannerModal } from './CardScannerModal.tsx';
 import { PublicAppointmentVerification } from '../../types.ts';
+import { PaymentReceiptModal, PrintablePaymentReceiptData } from '../shared/PaymentReceiptModal.tsx';
 
 export const TrackApplication: React.FC = () => {
   const { setActivePage } = useApp();
@@ -42,6 +43,7 @@ export const TrackApplication: React.FC = () => {
   const [loadingLetterPdf, setLoadingLetterPdf] = useState<boolean>(false);
   const [letterPdfError, setLetterPdfError] = useState<string | null>(null);
   const [downloadingLetterPdf, setDownloadingLetterPdf] = useState<boolean>(false);
+  const [trackReceiptModalData, setTrackReceiptModalData] = useState<PrintablePaymentReceiptData | null>(null);
 
   useDocumentSEO({
     title: 'Track Application Status | NexGen Council',
@@ -644,6 +646,76 @@ export const TrackApplication: React.FC = () => {
               </div>
             </div>
 
+            {/* Membership Fee & Payment Status Card */}
+            {applicationData.applicationType === 'membership' && (
+              <div className="bg-emerald-950/5 p-4 rounded-2xl border border-emerald-900/15 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-emerald-950 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                    <FileCheck2 className="w-4 h-4 text-emerald-700" />
+                    <span>Official Membership Fee &amp; Payment Status</span>
+                  </span>
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                    applicationData.paymentStatus === 'Verified'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-900'
+                  }`}>
+                    {applicationData.paymentStatus === 'Verified' ? 'Paid & Verified' : (applicationData.paymentStatus || 'Pending Verification')}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-white p-3 rounded-xl border border-emerald-900/10 text-xs">
+                  <div>
+                    <span className="text-slate-400 block">Invoice #:</span>
+                    <strong className="font-mono text-slate-900">{applicationData.paymentInvoiceNumber || 'INV-NG-2026-0000'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Receipt #:</span>
+                    <strong className="font-mono text-emerald-800">{applicationData.paymentReceiptNumber || '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Amount (PKR):</span>
+                    <strong className="text-slate-900">PKR {applicationData.paymentAmountPkr || 2000}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Transaction ID:</span>
+                    <strong className="font-mono text-indigo-900">{applicationData.paymentTransactionId || 'Awaiting TID'}</strong>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-[11px] text-slate-600">
+                    {applicationData.paymentStatus === 'Verified'
+                      ? 'Payment verified via automated Easypaisa notification / admin review. Official Paid Receipt issued.'
+                      : 'Payment submitted or pending webhook / admin confirmation. Will auto-verify upon receipt.'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTrackReceiptModalData({
+                        invoiceNumber: applicationData.paymentInvoiceNumber || 'INV-NG-2026-0000',
+                        receiptNumber: applicationData.paymentReceiptNumber,
+                        referenceCode: applicationData.referenceCode,
+                        payerName: applicationData.fullName,
+                        payerEmail: applicationData.email,
+                        payerPhone: applicationData.phone,
+                        payerCity: applicationData.city,
+                        purpose: `Membership Fee (${applicationData.membershipTier || 'General Member'})`,
+                        amountPkr: applicationData.paymentAmountPkr || 2000,
+                        channel: applicationData.paymentChannel || 'Easypaisa Merchant QR',
+                        transactionId: applicationData.paymentTransactionId,
+                        status: applicationData.paymentStatus || 'Pending Verification',
+                        createdAt: applicationData.createdAt
+                      });
+                    }}
+                    className="px-3.5 py-1.5 rounded-xl bg-emerald-900 hover:bg-emerald-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5 text-amber-300" />
+                    <span>View / Print Official Receipt</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Status Information Box */}
             <div className="p-4 rounded-xl bg-indigo-900/5 border border-indigo-900/10 text-xs text-slate-700 space-y-1.5">
               <p className="font-semibold text-indigo-950">Status Clarification</p>
@@ -1006,6 +1078,14 @@ export const TrackApplication: React.FC = () => {
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>
+
+      {/* TRACK PAYMENT RECEIPT MODAL */}
+      {trackReceiptModalData && (
+        <PaymentReceiptModal
+          receipt={trackReceiptModalData}
+          onClose={() => setTrackReceiptModalData(null)}
+        />
+      )}
     </div>
   );
 };

@@ -19,8 +19,16 @@ import {
   Printer,
   Edit3,
   MessageCircle,
-  Building2
+  Building2,
+  QrCode,
+  Download,
+  Upload,
+  Receipt,
+  Sparkles,
+  RefreshCw,
+  CreditCard
 } from 'lucide-react';
+import { PaymentReceiptModal, PrintablePaymentReceiptData } from '../shared/PaymentReceiptModal.tsx';
 
 interface MembershipFormData {
   // Step 1: Identity & Chapter Profile
@@ -61,6 +69,37 @@ interface MembershipFormData {
   additionalMessage: string;
   agreedToTerms: boolean;
   confirmedAccurate: boolean;
+}
+
+interface PublicPaymentConfig {
+  membershipFeeEnabled: boolean;
+  membershipFeePkr: number;
+  merchantAccountTitle: string;
+  merchantTillNumber: string;
+  easypaisaNumber: string;
+  easypaisaTitle: string;
+  jazzcashNumber: string;
+  jazzcashTitle: string;
+  qrImageUrl: string;
+  merchantCardImageUrl?: string;
+  autoVerifyEnabled: boolean;
+  allowPendingSubmission: boolean;
+  instructionsText?: string;
+}
+
+interface ActiveInvoiceState {
+  id: string;
+  invoiceNumber: string;
+  receiptNumber?: string;
+  amountPkr: number;
+  channel: string;
+  purpose: string;
+  status: string;
+  transactionId?: string;
+  proofImageUrl?: string;
+  verificationMethod?: string;
+  verifiedAt?: string;
+  createdAt?: string;
 }
 
 const MEMBERSHIP_DRAFT_STORAGE_KEY = 'nexgen_membership_draft_v1';
@@ -184,7 +223,7 @@ const STEP_ITEMS = [
   { num: 1, title: 'Identity', subtitle: 'Profile & Chapter', icon: User },
   { num: 2, title: 'Credentials', subtitle: 'Org & Strengths', icon: Briefcase },
   { num: 3, title: 'Membership', subtitle: 'Tier & Vision', icon: Award },
-  { num: 4, title: 'Dossier Review', subtitle: 'Pledge & Submit', icon: ShieldCheck }
+  { num: 4, title: 'Fee & Submit', subtitle: 'QR Pay & Pledge', icon: ShieldCheck }
 ];
 
 function loadSavedDraft(): { step: number; formData: MembershipFormData } | null {
@@ -226,9 +265,122 @@ export const MembershipForm: React.FC = () => {
     membershipTier: string;
     preferredCommittee: string;
     applicantCity: string;
+    payment?: ActiveInvoiceState | null;
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [draftRestoredNotice, setDraftRestoredNotice] = useState<boolean>(() => Boolean(initialDraft));
+
+  // Payment Gateway & Invoice States
+  const [paymentConfig, setPaymentConfig] = useState<PublicPaymentConfig>({
+    membershipFeeEnabled: true,
+    membershipFeePkr: 2000,
+    merchantAccountTitle: 'NexGen Council / Momna Kokab',
+    merchantTillNumber: '992191268',
+    easypaisaNumber: '03497100560',
+    easypaisaTitle: 'Momna Kokab',
+    jazzcashNumber: '03418408350',
+    jazzcashTitle: 'Minahil Imran',
+    qrImageUrl: '/assets/donation-qr-easypaisa.png',
+    merchantCardImageUrl: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.04.33_PM_ae4e7388.jpeg',
+    autoVerifyEnabled: true,
+    allowPendingSubmission: true
+  });
+  const [paymentInvoice, setPaymentInvoice] = useState<ActiveInvoiceState | null>(null);
+  const [paymentChannel, setPaymentChannel] = useState<string>('Easypaisa Merchant QR');
+  const [paymentTransactionId, setPaymentTransactionId] = useState<string>('');
+  const [paymentProofUrl, setPaymentProofUrl] = useState<string>('');
+  const [paymentNote, setPaymentNote] = useState<string>('');
+  const [qrViewMode, setQrViewMode] = useState<'qr' | 'card'>('qr');
+  const [uploadingProof, setUploadingProof] = useState<boolean>(false);
+  const [verifyingTid, setVerifyingTid] = useState<boolean>(false);
+  const [isAutoPolling, setIsAutoPolling] = useState<boolean>(false);
+  const [copiedAccountKey, setCopiedAccountKey] = useState<string | null>(null);
+  const [receiptModalData, setReceiptModalData] = useState<PrintablePaymentReceiptData | null>(null);
+
+  useEffect(() => {
+    fetch('/api/payments/public-config')
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (data && typeof data === 'object') {
+          setPaymentConfig(prev => ({ ...prev, ...data }));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Automatically create/refresh Proforma Invoice when user reaches Step 4
+  useEffect(() => {
+    if (step !== 4 || submissionResult || !paymentConfig.membershipFeeEnabled) return;
+    if (!formData.email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) return;
+
+    fetch('/api/payments/invoice', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        invoiceId: paymentInvoice?.id,
+        payerName: formData.fullName,
+        payerEmail: formData.email,
+        payerPhone: formData.phone,
+        payerCity: formData.city,
+        sourceType: 'membership',
+        channel: paymentChannel,
+        purpose: `Official Membership Fee — ${formData.membershipTier}`
+      })
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (data?.invoice) {
+          setPaymentInvoice(data.invoice);
+        }
+      })
+      .catch(() => {});
+  }, [step, paymentConfig.membershipFeeEnabled, formData.email, formData.membershipTier]);
+
+  // Background polling up to 60s when waiting for email alert verification
+  useEffect(() => {
+    if (!isAutoPolling || !paymentInvoice?.id || !paymentTransactionId.trim()) return;
+    if (paymentInvoice.status === 'Verified') {
+      setIsAutoPolling(false);
+      return;
+    }
+
+    let attempts = 0;
+    const interval = setInterval(async () => {
+      attempts++;
+      if (attempts > 12) {
+        setIsAutoPolling(false);
+        clearInterval(interval);
+        return;
+      }
+      try {
+        const res = await fetch('/api/payments/verify-tid', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            invoiceId: paymentInvoice.id,
+            transactionId: paymentTransactionId.trim(),
+            channel: paymentChannel,
+            proofImageUrl: paymentProofUrl || undefined,
+            payerName: formData.fullName,
+            payerEmail: formData.email,
+            payerPhone: formData.phone,
+            payerCity: formData.city
+          })
+        });
+        const data = await res.json();
+        if (res.ok && data?.payment) {
+          setPaymentInvoice(data.payment);
+          if (data.verified || data.payment.status === 'Verified') {
+            setIsAutoPolling(false);
+            clearInterval(interval);
+            addToast(`Payment Verified! Official Receipt ${data.payment.receiptNumber || ''} issued.`, 'success');
+          }
+        }
+      } catch {}
+    }, 5000);
+
+    return () => clearInterval(interval);
+  }, [isAutoPolling, paymentInvoice?.id, paymentInvoice?.status]);
 
   useDocumentSEO({
     title: 'Apply for Official Membership | NexGen Council',
@@ -379,6 +531,14 @@ export const MembershipForm: React.FC = () => {
     }
 
     if (currentStep === 4) {
+      if (paymentConfig.membershipFeeEnabled) {
+        const hasTid = paymentTransactionId.trim().length >= 5;
+        const hasProof = paymentProofUrl.trim().length > 0;
+        const isPaid = paymentInvoice?.status === 'Verified';
+        if (!hasTid && !hasProof && !isPaid) {
+          errs.payment = `Please pay PKR ${paymentConfig.membershipFeePkr.toLocaleString()} via QR or Easypaisa/JazzCash and enter your Transaction ID (TID) or upload a screenshot.`;
+        }
+      }
       if (!formData.agreedToTerms) {
         errs.agreedToTerms = 'You must agree to the Membership Charter & Code of Conduct.';
       }
@@ -461,7 +621,12 @@ export const MembershipForm: React.FC = () => {
         emergencyContactPhone: formData.emergencyContactPhone,
         additionalMessage: formData.additionalMessage,
         agreedToTerms: formData.agreedToTerms,
-        confirmedAccurate: formData.confirmedAccurate
+        confirmedAccurate: formData.confirmedAccurate,
+        paymentId: paymentInvoice?.id || undefined,
+        paymentTransactionId: paymentTransactionId.trim() || undefined,
+        paymentChannel,
+        paymentProofUrl: paymentProofUrl || undefined,
+        paymentNote: paymentNote.trim() || undefined
       };
 
       const res = await fetch('/api/memberships/apply', {
@@ -486,13 +651,15 @@ export const MembershipForm: React.FC = () => {
         localStorage.removeItem(MEMBERSHIP_DRAFT_STORAGE_KEY);
       } catch {}
 
+      setIsAutoPolling(false);
       setSubmissionResult({
         referenceCode: data.referenceCode,
         applicationId: data.applicationId,
         applicantName: formData.fullName,
         membershipTier: formData.membershipTier,
         preferredCommittee: formData.preferredCommittee,
-        applicantCity: formData.city
+        applicantCity: formData.city,
+        payment: data.payment || paymentInvoice
       });
       addToast('Official membership application submitted successfully!', 'success');
       window.scrollTo({ top: 120, behavior: 'smooth' });
@@ -502,6 +669,104 @@ export const MembershipForm: React.FC = () => {
       addToast(msg, 'error');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleCopyPaymentField = (key: string, value: string, label: string) => {
+    navigator.clipboard.writeText(value);
+    setCopiedAccountKey(key);
+    addToast(`${label} copied!`, 'info');
+    setTimeout(() => setCopiedAccountKey(null), 2000);
+  };
+
+  const handleProofFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type)) {
+      addToast('Please upload a PNG, JPG, or WEBP screenshot.', 'error');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      addToast('Screenshot image must be under 5MB.', 'error');
+      return;
+    }
+    setUploadingProof(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read image'));
+        reader.readAsDataURL(file);
+      });
+      const res = await fetch('/api/payments/proof-upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataUrl, invoiceId: paymentInvoice?.id })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Upload failed');
+      setPaymentProofUrl(data.proofUrl);
+      if (errors.payment) {
+        setErrors(prev => {
+          const next = { ...prev };
+          delete next.payment;
+          return next;
+        });
+      }
+      addToast('Payment screenshot attached successfully!', 'success');
+    } catch (err: any) {
+      addToast(err.message || 'Failed to upload screenshot.', 'error');
+    } finally {
+      setUploadingProof(false);
+    }
+  };
+
+  const handleVerifyTidClick = async () => {
+    const cleanTid = paymentTransactionId.trim();
+    if (cleanTid.length < 5) {
+      addToast('Please enter your Transaction ID (TID) — at least 5 characters.', 'error');
+      return;
+    }
+    setVerifyingTid(true);
+    try {
+      const res = await fetch('/api/payments/verify-tid', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          invoiceId: paymentInvoice?.id,
+          transactionId: cleanTid,
+          channel: paymentChannel,
+          proofImageUrl: paymentProofUrl || undefined,
+          payerNote: paymentNote.trim() || undefined,
+          payerName: formData.fullName,
+          payerEmail: formData.email,
+          payerPhone: formData.phone,
+          payerCity: formData.city,
+          purpose: `Official Membership Fee — ${formData.membershipTier}`
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to verify Transaction ID.');
+
+      if (data.payment) setPaymentInvoice(data.payment);
+      if (errors.payment) {
+        setErrors(prev => {
+          const next = { ...prev };
+          delete next.payment;
+          return next;
+        });
+      }
+      if (data.verified) {
+        setIsAutoPolling(false);
+        addToast(data.message || 'Payment Verified & Official Receipt Issued!', 'success');
+      } else {
+        setIsAutoPolling(true);
+        addToast('TID recorded! Checking incoming email alerts automatically (or submit application now).', 'info');
+      }
+    } catch (err: any) {
+      addToast(err.message || 'Verification error.', 'error');
+    } finally {
+      setVerifyingTid(false);
     }
   };
 
@@ -591,6 +856,93 @@ export const MembershipForm: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {submissionResult.payment && (
+            <div
+              className={`rounded-2xl p-5 border space-y-4 ${
+                submissionResult.payment.status === 'Verified'
+                  ? 'bg-emerald-50 border-emerald-200'
+                  : 'bg-amber-50 border-amber-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      submissionResult.payment.status === 'Verified'
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-amber-500 text-slate-950'
+                    }`}
+                  >
+                    <Receipt className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                      Membership Fee Invoice &amp; Receipt
+                    </span>
+                    <h4 className="font-serif font-bold text-base text-slate-900">
+                      {submissionResult.payment.status === 'Verified'
+                        ? `Paid & Verified — ${submissionResult.payment.receiptNumber || submissionResult.payment.invoiceNumber}`
+                        : `Invoice ${submissionResult.payment.invoiceNumber} — ${submissionResult.payment.status}`}
+                    </h4>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setReceiptModalData({
+                      invoiceNumber: submissionResult.payment!.invoiceNumber,
+                      receiptNumber: submissionResult.payment!.receiptNumber,
+                      referenceCode: submissionResult.referenceCode,
+                      payerName: submissionResult.applicantName,
+                      payerEmail: formData.email,
+                      payerPhone: formData.phone,
+                      payerCity: submissionResult.applicantCity,
+                      purpose: `Official Membership Fee — ${submissionResult.membershipTier}`,
+                      amountPkr: submissionResult.payment!.amountPkr,
+                      channel: submissionResult.payment!.channel,
+                      transactionId: submissionResult.payment!.transactionId,
+                      status: submissionResult.payment!.status,
+                      verificationMethod: submissionResult.payment!.verificationMethod,
+                      verifiedAt: submissionResult.payment!.verifiedAt,
+                      createdAt: submissionResult.payment!.createdAt
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-amber-300" />
+                  <span>
+                    {submissionResult.payment.status === 'Verified' ? 'View / Print Paid Receipt' : 'View / Print Invoice'}
+                  </span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs pt-2 border-t border-black/10">
+                <div>
+                  <span className="text-slate-500 block">Amount</span>
+                  <strong className="text-slate-900">PKR {submissionResult.payment.amountPkr.toLocaleString()}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Channel</span>
+                  <strong className="text-slate-900">{submissionResult.payment.channel}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Transaction ID</span>
+                  <strong className="font-mono text-slate-900">{submissionResult.payment.transactionId || 'Attached Proof'}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Verification</span>
+                  <strong className={submissionResult.payment.status === 'Verified' ? 'text-emerald-800' : 'text-amber-900'}>
+                    {submissionResult.payment.status}
+                  </strong>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {receiptModalData && (
+            <PaymentReceiptModal receipt={receiptModalData} onClose={() => setReceiptModalData(null)} />
+          )}
 
           <div className="bg-slate-50 p-6 rounded-2xl border border-slate-200 space-y-4">
             <h4 className="font-semibold text-sm text-slate-900 flex items-center gap-2">
@@ -723,9 +1075,13 @@ export const MembershipForm: React.FC = () => {
           <div className="px-5 py-3.5 flex flex-col gap-0.5">
             <dt className="text-slate-500 font-medium flex items-center gap-1.5">
               <Award className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-              <span>Induction Fee</span>
+              <span>Membership Fee</span>
             </dt>
-            <dd className="font-semibold text-emerald-800">100% Merit-Based (Free)</dd>
+            <dd className="font-semibold text-indigo-950">
+              {paymentConfig.membershipFeeEnabled
+                ? `PKR ${paymentConfig.membershipFeePkr.toLocaleString()} (QR / Instant Verify)`
+                : 'Merit-Based'}
+            </dd>
           </div>
           <div className="px-5 py-3.5 flex flex-col gap-0.5">
             <dt className="text-slate-500 font-medium">Membership Tenure</dt>
@@ -1530,6 +1886,334 @@ export const MembershipForm: React.FC = () => {
                       </div>
                     </div>
                   </div>
+
+                  {/* OFFICIAL FEE INVOICE, QR PAYMENT & VERIFICATION MODULE */}
+                  {paymentConfig.membershipFeeEnabled && (
+                    <div className="rounded-3xl border-2 border-indigo-950/15 bg-white shadow-md overflow-hidden">
+                      {/* Invoice Header Banner */}
+                      <div className="bg-slate-950 text-white px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 border-b-4 border-amber-400">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
+                            <QrCode className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300">
+                                Official Membership Fee Invoice
+                              </span>
+                              {paymentInvoice?.invoiceNumber && (
+                                <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-white/10 text-white">
+                                  {paymentInvoice.invoiceNumber}
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="font-serif font-bold text-lg text-white">
+                              Amount Payable: PKR {paymentConfig.membershipFeePkr.toLocaleString()}
+                            </h3>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`px-3 py-1 rounded-full text-[11px] font-bold uppercase tracking-wider ${
+                              paymentInvoice?.status === 'Verified'
+                                ? 'bg-emerald-400 text-slate-950'
+                                : paymentInvoice?.status === 'Pending Verification'
+                                ? 'bg-amber-300 text-slate-950'
+                                : 'bg-white/15 text-white'
+                            }`}
+                          >
+                            {paymentInvoice?.status === 'Verified'
+                              ? 'PAID & VERIFIED'
+                              : paymentInvoice?.status || 'Awaiting Payment'}
+                          </span>
+                          {paymentInvoice && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReceiptModalData({
+                                  invoiceNumber: paymentInvoice.invoiceNumber,
+                                  receiptNumber: paymentInvoice.receiptNumber,
+                                  payerName: formData.fullName || 'Applicant',
+                                  payerEmail: formData.email,
+                                  payerPhone: formData.phone,
+                                  payerCity: formData.city,
+                                  purpose: `Official Membership Fee — ${formData.membershipTier}`,
+                                  amountPkr: paymentInvoice.amountPkr,
+                                  channel: paymentChannel,
+                                  transactionId: paymentTransactionId || paymentInvoice.transactionId,
+                                  status: paymentInvoice.status,
+                                  verificationMethod: paymentInvoice.verificationMethod,
+                                  verifiedAt: paymentInvoice.verifiedAt,
+                                  createdAt: paymentInvoice.createdAt
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-amber-300" />
+                              <span>{paymentInvoice.status === 'Verified' ? 'Paid Receipt' : 'Print Invoice'}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+                        {/* Left Column: Easypaisa Merchant QR + Mobile Gallery Save + Till Copy */}
+                        <div className="lg:col-span-5 bg-slate-50 rounded-2xl border border-slate-200 p-4 flex flex-col items-center text-center space-y-3">
+                          <div className="flex items-center justify-between w-full text-[11px]">
+                            <span className="font-bold text-emerald-800 uppercase tracking-wider">
+                              Easypaisa Merchant QR
+                            </span>
+                            {paymentConfig.merchantCardImageUrl && (
+                              <div className="flex rounded-lg border border-slate-200 bg-white p-0.5 text-[10px] font-semibold">
+                                <button
+                                  type="button"
+                                  onClick={() => setQrViewMode('qr')}
+                                  className={`px-2 py-0.5 rounded cursor-pointer ${
+                                    qrViewMode === 'qr' ? 'bg-indigo-950 text-white' : 'text-slate-600'
+                                  }`}
+                                >
+                                  QR Only
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setQrViewMode('card')}
+                                  className={`px-2 py-0.5 rounded cursor-pointer ${
+                                    qrViewMode === 'card' ? 'bg-indigo-950 text-white' : 'text-slate-600'
+                                  }`}
+                                >
+                                  Standee
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="bg-white p-2.5 rounded-2xl border border-slate-200 shadow-xs w-full max-w-[220px]">
+                            <img
+                              src={
+                                qrViewMode === 'card' && paymentConfig.merchantCardImageUrl
+                                  ? paymentConfig.merchantCardImageUrl
+                                  : paymentConfig.qrImageUrl || '/assets/donation-qr-easypaisa.png'
+                              }
+                              alt="Easypaisa Merchant QR Code — NexGen Council"
+                              className="w-full h-48 object-contain rounded-xl"
+                            />
+                          </div>
+
+                          <div className="w-full space-y-1.5 text-xs">
+                            <p className="font-bold text-slate-900">{paymentConfig.merchantAccountTitle}</p>
+                            <div className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200">
+                              <div className="text-left">
+                                <span className="text-[10px] text-slate-500 block">Merchant Till ID</span>
+                                <strong className="font-mono text-indigo-950">{paymentConfig.merchantTillNumber}</strong>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPaymentField('till', paymentConfig.merchantTillNumber, 'Merchant Till ID')}
+                                className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                {copiedAccountKey === 'till' ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                                <span>Copy</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <a
+                            href={paymentConfig.qrImageUrl || '/assets/donation-qr-easypaisa.png'}
+                            download="NexGen-Easypaisa-Merchant-QR.png"
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Save QR to Gallery (Scan in App)</span>
+                          </a>
+
+                          <div className="w-full pt-2 border-t border-slate-200 text-left space-y-1.5 text-[11px]">
+                            <p className="font-semibold text-slate-700">Alternate Wallet Transfers:</p>
+                            <div className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-slate-200">
+                              <div>
+                                <span className="text-slate-500">Easypaisa:</span>{' '}
+                                <strong className="font-mono text-slate-900">{paymentConfig.easypaisaNumber}</strong>{' '}
+                                <span className="text-slate-500">({paymentConfig.easypaisaTitle})</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPaymentField('ep', paymentConfig.easypaisaNumber, 'Easypaisa Number')}
+                                className="text-indigo-800 font-semibold cursor-pointer"
+                              >
+                                {copiedAccountKey === 'ep' ? 'Copied' : 'Copy'}
+                              </button>
+                            </div>
+                            <div className="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-slate-200">
+                              <div>
+                                <span className="text-slate-500">JazzCash:</span>{' '}
+                                <strong className="font-mono text-slate-900">{paymentConfig.jazzcashNumber}</strong>{' '}
+                                <span className="text-slate-500">({paymentConfig.jazzcashTitle})</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPaymentField('jc', paymentConfig.jazzcashNumber, 'JazzCash Number')}
+                                className="text-indigo-800 font-semibold cursor-pointer"
+                              >
+                                {copiedAccountKey === 'jc' ? 'Copied' : 'Copy'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Right Column: Instant Email Verification & Screenshot Proof */}
+                        <div className="lg:col-span-7 space-y-4">
+                          <div className="p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 text-xs text-indigo-950 space-y-1">
+                            <p className="font-bold flex items-center gap-1.5">
+                              <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+                              <span>How to Pay &amp; Verify Instantly (30 Seconds)</span>
+                            </p>
+                            <p className="text-[11.5px] text-slate-700 leading-relaxed">
+                              1. Scan the QR code (or save QR to gallery &amp; scan inside Easypaisa / JazzCash / Raast) and send exact{' '}
+                              <strong>PKR {paymentConfig.membershipFeePkr.toLocaleString()}</strong>.<br />
+                              2. Enter your <strong>Transaction ID (TID)</strong> below and click <strong>Verify Payment</strong>. Even if email confirmation takes a moment, you can still submit your application safely.
+                            </p>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">Payment Channel Used</label>
+                              <select
+                                value={paymentChannel}
+                                onChange={e => setPaymentChannel(e.target.value)}
+                                disabled={paymentInvoice?.status === 'Verified'}
+                                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-medium"
+                              >
+                                <option value="Easypaisa Merchant QR">Easypaisa Merchant QR (Till {paymentConfig.merchantTillNumber})</option>
+                                <option value="Easypaisa App Transfer">Easypaisa Direct ({paymentConfig.easypaisaNumber})</option>
+                                <option value="JazzCash / NayaPay">JazzCash / NayaPay ({paymentConfig.jazzcashNumber})</option>
+                                <option value="Raast / Bank QR">Raast / Bank App QR</option>
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block font-semibold text-slate-700 mb-1">
+                                Transaction ID (TID / Ref #) <span className="text-rose-500">*</span>
+                              </label>
+                              <input
+                                type="text"
+                                value={paymentTransactionId}
+                                disabled={paymentInvoice?.status === 'Verified'}
+                                onChange={e => {
+                                  setPaymentTransactionId(e.target.value);
+                                  if (errors.payment) {
+                                    setErrors(prev => {
+                                      const next = { ...prev };
+                                      delete next.payment;
+                                      return next;
+                                    });
+                                  }
+                                }}
+                                placeholder="e.g. 45892019482"
+                                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-indigo-300"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Verify Action Button + Live Auto-Check Status */}
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={handleVerifyTidClick}
+                              disabled={verifyingTid || paymentInvoice?.status === 'Verified' || paymentTransactionId.trim().length < 5}
+                              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
+                            >
+                              {verifyingTid ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <ShieldCheck className="w-3.5 h-3.5 text-amber-300" />
+                              )}
+                              <span>
+                                {paymentInvoice?.status === 'Verified'
+                                  ? 'Verified & Paid'
+                                  : verifyingTid
+                                  ? 'Checking Email Alerts...'
+                                  : 'Verify Transaction ID'}
+                              </span>
+                            </button>
+
+                            {isAutoPolling && paymentInvoice?.status !== 'Verified' && (
+                              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-medium">
+                                <RefreshCw className="w-3 h-3 animate-spin" />
+                                <span>Listening for incoming Easypaisa alert...</span>
+                              </span>
+                            )}
+                          </div>
+
+                          {paymentInvoice?.status === 'Verified' && (
+                            <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs flex items-start gap-2.5">
+                              <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                              <div>
+                                <p className="font-bold">
+                                  Payment Automatically Verified! Official Receipt: {paymentInvoice.receiptNumber}
+                                </p>
+                                <p className="text-[11px] text-emerald-800 mt-0.5">
+                                  Verified via {paymentInvoice.verificationMethod || 'Email Alert'}. Click &quot;Submit Membership Application&quot; below to complete registration.
+                                </p>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Optional Screenshot Proof Upload */}
+                          <div className="pt-2 border-t border-slate-200 space-y-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="font-semibold text-slate-700 flex items-center gap-1.5">
+                                <CreditCard className="w-3.5 h-3.5 text-slate-500" />
+                                <span>Upload Payment Screenshot (Optional Backup Proof)</span>
+                              </label>
+                              {paymentProofUrl && (
+                                <span className="text-[11px] font-bold text-emerald-700">✓ Screenshot attached</span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-3">
+                              <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 font-semibold cursor-pointer">
+                                <Upload className="w-3.5 h-3.5 text-indigo-800" />
+                                <span>{uploadingProof ? 'Uploading...' : paymentProofUrl ? 'Replace Screenshot' : 'Choose Screenshot'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/png,image/jpeg,image/jpg,image/webp"
+                                  onChange={handleProofFileChange}
+                                  disabled={uploadingProof}
+                                  className="hidden"
+                                />
+                              </label>
+                              {paymentProofUrl && (
+                                <img
+                                  src={paymentProofUrl}
+                                  alt="Uploaded payment proof"
+                                  className="h-10 w-10 rounded-lg object-cover border border-slate-300"
+                                />
+                              )}
+                            </div>
+
+                            <input
+                              type="text"
+                              value={paymentNote}
+                              onChange={e => setPaymentNote(e.target.value)}
+                              placeholder="Sender Account Title or Transfer Note (optional, helps manual verification)"
+                              className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                            />
+                          </div>
+
+                          {errors.payment && (
+                            <p className="text-rose-600 text-xs font-semibold flex items-center gap-1.5">
+                              <AlertCircle className="w-4 h-4 shrink-0" />
+                              <span>{errors.payment}</span>
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {receiptModalData && (
+                    <PaymentReceiptModal receipt={receiptModalData} onClose={() => setReceiptModalData(null)} />
+                  )}
 
                   {/* Mandatory Agreements */}
                   <div className="space-y-3.5 pt-1">

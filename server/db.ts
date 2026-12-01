@@ -40,8 +40,15 @@ import {
   EventRegistration,
   EventRegistrationStatus,
   DonationRecord,
-  DonationStatus
+  DonationStatus,
+  PaymentRecord,
+  PaymentAlertRecord,
+  PaymentGatewayConfig,
+  PaymentStatus,
+  PaymentSourceType,
+  PaymentVerificationMethod
 } from '../src/types.ts';
+import { normalizeTid } from './paymentParser.ts';
 import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoClearCollections, isMongoConnected } from './mongo.ts';
 
 const PERSISTENCE_DIR = path.join(process.cwd(), 'data');
@@ -187,6 +194,9 @@ export interface DatabaseSchema {
   appointmentLetters?: AppointmentLetter[];
   eventRegistrations?: EventRegistration[];
   donations?: DonationRecord[];
+  payments?: PaymentRecord[];
+  paymentAlerts?: PaymentAlertRecord[];
+  paymentConfig?: PaymentGatewayConfig;
   minValidTokenIssuedAt?: number;
 }
 
@@ -213,6 +223,27 @@ export function verifyPassword(password: string, hash: string, salt: string): bo
   } catch {
     return false;
   }
+}
+
+function createDefaultPaymentConfig(): PaymentGatewayConfig {
+  return {
+    membershipFeeEnabled: true,
+    membershipFeePkr: 2000,
+    merchantAccountTitle: 'NexGen Council / Momna Kokab',
+    merchantTillNumber: '992191268',
+    easypaisaNumber: '03497100560',
+    easypaisaTitle: 'Momna Kokab',
+    jazzcashNumber: '03418408350',
+    jazzcashTitle: 'Minahil Imran',
+    qrImageUrl: '/assets/donation-qr-easypaisa.png',
+    merchantCardImageUrl: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.04.33_PM_ae4e7388.jpeg',
+    autoVerifyEnabled: true,
+    allowPendingSubmission: true,
+    webhookSecret: crypto.randomBytes(24).toString('hex'),
+    webhookAlertCount: 0,
+    instructionsText:
+      'Scan the Easypaisa Merchant QR code (or save QR to Gallery and upload inside Easypaisa / JazzCash / bank app) to pay the exact Membership Fee, then enter your Transaction ID (TID) to verify.'
+  };
 }
 
 const defaultSettings: WebsiteSettings = {
@@ -774,7 +805,10 @@ function getSeedData(): DatabaseSchema {
     signatories: [],
     appointmentLetters: [],
     eventRegistrations: [],
-    donations: []
+    donations: [],
+    payments: [],
+    paymentAlerts: [],
+    paymentConfig: createDefaultPaymentConfig()
   };
 }
 
@@ -823,6 +857,25 @@ class Database {
     }
     if (!Array.isArray(this.data.donations)) {
       this.data.donations = [];
+    }
+    if (!Array.isArray(this.data.payments)) {
+      this.data.payments = [];
+    }
+    if (!Array.isArray(this.data.paymentAlerts)) {
+      this.data.paymentAlerts = [];
+    }
+    if (!this.data.paymentConfig) {
+      this.data.paymentConfig = createDefaultPaymentConfig();
+    } else {
+      const defaults = createDefaultPaymentConfig();
+      this.data.paymentConfig = {
+        ...defaults,
+        ...this.data.paymentConfig,
+        webhookSecret:
+          this.data.paymentConfig.webhookSecret && this.data.paymentConfig.webhookSecret.length >= 24
+            ? this.data.paymentConfig.webhookSecret
+            : defaults.webhookSecret
+      };
     }
     this.backfillLegacyDonationsFromContacts();
   }
@@ -4072,6 +4125,590 @@ class Database {
     return true;
   }
 
+  // --- Payment Gateway Config, Invoices, Receipts & Email Alerts ---
+  getPaymentConfig(): PaymentGatewayConfig {
+    this.ensureMeetingArrays();
+    return { ...this.data.paymentConfig! };
+  }
+
+  getPublicPaymentConfig(): Omit<PaymentGatewayConfig, 'webhookSecret'> {
+    const cfg = this.getPaymentConfig();
+    const { webhookSecret: _secret, ...publicCfg } = cfg;
+    return publicCfg;
+  }
+
+  updatePaymentConfig(
+    updates: Partial<Omit<PaymentGatewayConfig, 'webhookSecret'>>,
+    regenerateSecret = false
+  ): PaymentGatewayConfig {
+    this.ensureMeetingArrays();
+    const current = this.data.paymentConfig!;
+    const feeRaw = updates.membershipFeePkr !== undefined ? Number(updates.membershipFeePkr) : current.membershipFeePkr;
+    const updated: PaymentGatewayConfig = {
+      ...current,
+      ...updates,
+      membershipFeePkr: Number.isFinite(feeRaw) && feeRaw >= 1 ? Math.round(feeRaw) : current.membershipFeePkr,
+      webhookSecret: regenerateSecret ? crypto.randomBytes(24).toString('hex') : current.webhookSecret
+    };
+    this.data.paymentConfig = updated;
+    this.save();
+    return { ...updated };
+  }
+
+  recordWebhookPing() {
+    this.ensureMeetingArrays();
+    this.data.paymentConfig = {
+      ...this.data.paymentConfig!,
+      lastWebhookPingAt: new Date().toISOString(),
+      webhookAlertCount: (this.data.paymentConfig?.webhookAlertCount || 0) + 1
+    };
+    this.save();
+  }
+
+  getPayments(): PaymentRecord[] {
+    this.ensureMeetingArrays();
+    return [...(this.data.payments || [])].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  getPaymentById(id: string): PaymentRecord | null {
+    this.ensureMeetingArrays();
+    return (this.data.payments || []).find(p => p.id === id) || null;
+  }
+
+  getPaymentByInvoiceOrRef(code: string): PaymentRecord | null {
+    this.ensureMeetingArrays();
+    const clean = (code || '').trim().toLowerCase();
+    if (!clean) return null;
+    return (
+      (this.data.payments || []).find(
+        p =>
+          p.invoiceNumber.toLowerCase() === clean ||
+          (p.receiptNumber && p.receiptNumber.toLowerCase() === clean) ||
+          (p.referenceCode && p.referenceCode.toLowerCase() === clean) ||
+          p.id.toLowerCase() === clean
+      ) || null
+    );
+  }
+
+  isTidAlreadyConsumed(tid: string, excludePaymentId?: string): { used: boolean; reason?: string } {
+    this.ensureMeetingArrays();
+    const norm = normalizeTid(tid);
+    if (!norm || norm.length < 4) return { used: false };
+
+    const matchingPayment = (this.data.payments || []).find(
+      p =>
+        p.id !== excludePaymentId &&
+        p.status !== 'Rejected' &&
+        (p.transactionIdNormalized === norm || normalizeTid(p.transactionId || '') === norm) &&
+        (p.status === 'Verified' || p.status === 'Pending Verification')
+    );
+    if (matchingPayment) {
+      return {
+        used: true,
+        reason: `Transaction ID (${tid.trim()}) is already linked to invoice ${matchingPayment.invoiceNumber}.`
+      };
+    }
+
+    const matchingDonation = (this.data.donations || []).find(
+      d =>
+        d.status !== 'Flagged' &&
+        d.transactionId &&
+        normalizeTid(d.transactionId) === norm &&
+        (d.status === 'Verified' || d.status === 'Receipt Sent')
+    );
+    if (matchingDonation) {
+      return {
+        used: true,
+        reason: `Transaction ID (${tid.trim()}) has already been redeemed for record ${matchingDonation.referenceCode}.`
+      };
+    }
+
+    return { used: false };
+  }
+
+  private generateInvoiceNumber(): string {
+    const year = new Date().getFullYear();
+    let code = `INV-NG-${year}-${Math.floor(1000 + Math.random() * 9000)}`;
+    while ((this.data.payments || []).some(p => p.invoiceNumber === code)) {
+      code = `INV-NG-${year}-${Math.floor(1000 + Math.random() * 9000)}`;
+    }
+    return code;
+  }
+
+  private generateReceiptNumber(): string {
+    const year = new Date().getFullYear();
+    let code = `RCPT-NG-${year}-${Math.floor(1000 + Math.random() * 9000)}`;
+    while ((this.data.payments || []).some(p => p.receiptNumber === code)) {
+      code = `RCPT-NG-${year}-${Math.floor(1000 + Math.random() * 9000)}`;
+    }
+    return code;
+  }
+
+  upsertProformaInvoice(payload: {
+    invoiceId?: string;
+    payerName: string;
+    payerEmail: string;
+    payerPhone?: string;
+    payerCity?: string;
+    sourceType?: PaymentSourceType;
+    amountPkr?: number;
+    channel?: string;
+    purpose?: string;
+  }): PaymentRecord {
+    this.ensureMeetingArrays();
+    const cfg = this.getPaymentConfig();
+    const now = new Date().toISOString();
+    const amountPkr =
+      payload.amountPkr && Number(payload.amountPkr) > 0
+        ? Math.round(Number(payload.amountPkr))
+        : cfg.membershipFeePkr;
+
+    if (payload.invoiceId) {
+      const existing = this.getPaymentById(payload.invoiceId);
+      if (existing && existing.status === 'Awaiting Payment') {
+        existing.payerName = payload.payerName.trim() || existing.payerName;
+        existing.payerEmail = payload.payerEmail.trim().toLowerCase() || existing.payerEmail;
+        if (payload.payerPhone !== undefined) existing.payerPhone = payload.payerPhone.trim() || undefined;
+        if (payload.payerCity !== undefined) existing.payerCity = payload.payerCity.trim() || undefined;
+        if (payload.channel) existing.channel = payload.channel.trim();
+        if (payload.purpose) existing.purpose = payload.purpose.trim();
+        existing.amountPkr = amountPkr;
+        existing.updatedAt = now;
+        this.save();
+        mongoUpsert('payments', existing.id, existing).catch(() => {});
+        return existing;
+      }
+      if (existing) {
+        return existing;
+      }
+    }
+
+    const record: PaymentRecord = {
+      id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      invoiceNumber: this.generateInvoiceNumber(),
+      sourceType: payload.sourceType || 'membership',
+      payerName: payload.payerName.trim() || 'Applicant',
+      payerEmail: payload.payerEmail.trim().toLowerCase(),
+      payerPhone: payload.payerPhone?.trim() || undefined,
+      payerCity: payload.payerCity?.trim() || undefined,
+      purpose: payload.purpose?.trim() || 'Official Council Membership Fee',
+      amountPkr,
+      channel: payload.channel?.trim() || 'Easypaisa Merchant QR',
+      status: 'Awaiting Payment',
+      receiptEmailCount: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.data.payments!.unshift(record);
+    this.save();
+    mongoUpsert('payments', record.id, record).catch(() => {});
+    return record;
+  }
+
+  createPayment(payload: {
+    sourceType: PaymentSourceType;
+    referenceId?: string;
+    referenceCode?: string;
+    payerName: string;
+    payerEmail: string;
+    payerPhone?: string;
+    payerCity?: string;
+    purpose: string;
+    amountPkr: number;
+    channel: string;
+    transactionId?: string;
+    proofImageUrl?: string;
+    payerNote?: string;
+    status?: PaymentStatus;
+    verificationMethod?: PaymentVerificationMethod;
+    verifiedBy?: string;
+    adminNotes?: string;
+  }): PaymentRecord {
+    this.ensureMeetingArrays();
+    const now = new Date().toISOString();
+    const status: PaymentStatus = payload.status || 'Pending Verification';
+    const isVerified = status === 'Verified';
+    const tidNorm = payload.transactionId ? normalizeTid(payload.transactionId) : undefined;
+
+    const record: PaymentRecord = {
+      id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      invoiceNumber: this.generateInvoiceNumber(),
+      receiptNumber: isVerified ? this.generateReceiptNumber() : undefined,
+      sourceType: payload.sourceType,
+      referenceId: payload.referenceId,
+      referenceCode: payload.referenceCode,
+      payerName: payload.payerName.trim(),
+      payerEmail: payload.payerEmail.trim().toLowerCase(),
+      payerPhone: payload.payerPhone?.trim() || undefined,
+      payerCity: payload.payerCity?.trim() || undefined,
+      purpose: payload.purpose.trim(),
+      amountPkr: Math.max(1, Math.round(Number(payload.amountPkr) || 0)),
+      channel: payload.channel.trim(),
+      transactionId: payload.transactionId?.trim() || undefined,
+      transactionIdNormalized: tidNorm || undefined,
+      proofImageUrl: payload.proofImageUrl || undefined,
+      payerNote: payload.payerNote?.trim() || undefined,
+      status,
+      verificationMethod: isVerified ? payload.verificationMethod || 'Manual Admin' : undefined,
+      verifiedBy: isVerified ? payload.verifiedBy || 'Council Secretariat' : undefined,
+      verifiedAt: isVerified ? now : undefined,
+      adminNotes: payload.adminNotes?.trim() || undefined,
+      receiptEmailCount: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    this.data.payments!.unshift(record);
+    this.save();
+    mongoUpsert('payments', record.id, record).catch(() => {});
+    return record;
+  }
+
+  updatePayment(id: string, updates: Partial<PaymentRecord>): PaymentRecord | null {
+    this.ensureMeetingArrays();
+    const idx = (this.data.payments || []).findIndex(p => p.id === id);
+    if (idx === -1) return null;
+    const current = this.data.payments![idx];
+    const nextTid = updates.transactionId !== undefined ? updates.transactionId?.trim() : current.transactionId;
+    const nextNorm = nextTid ? normalizeTid(nextTid) : undefined;
+    const updated: PaymentRecord = {
+      ...current,
+      ...updates,
+      transactionId: nextTid || undefined,
+      transactionIdNormalized: nextNorm || undefined,
+      updatedAt: new Date().toISOString()
+    };
+    this.data.payments![idx] = updated;
+    this.save();
+    mongoUpsert('payments', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  private syncLinkedRecordsFromPayment(payment: PaymentRecord) {
+    if (payment.referenceId && payment.sourceType === 'membership') {
+      const app = (this.data.membershipApplications || []).find(a => a.id === payment.referenceId);
+      if (app) {
+        app.paymentId = payment.id;
+        app.paymentInvoiceNumber = payment.invoiceNumber;
+        app.paymentReceiptNumber = payment.receiptNumber;
+        app.paymentAmountPkr = payment.amountPkr;
+        app.paymentChannel = payment.channel;
+        app.paymentTransactionId = payment.transactionId;
+        app.paymentProofUrl = payment.proofImageUrl;
+        app.paymentStatus = payment.status;
+        app.paymentVerificationMethod = payment.verificationMethod;
+        app.paymentVerifiedAt = payment.verifiedAt;
+        app.updatedAt = new Date().toISOString();
+        mongoUpsert('membershipApplications', app.id, app).catch(() => {});
+      }
+    } else if (payment.referenceId && payment.sourceType === 'donation') {
+      const don = (this.data.donations || []).find(d => d.id === payment.referenceId);
+      if (don) {
+        don.status =
+          payment.status === 'Verified'
+            ? don.receiptSentAt
+              ? 'Receipt Sent'
+              : 'Verified'
+            : payment.status === 'Rejected'
+            ? 'Flagged'
+            : 'Pending Verification';
+        if (payment.verifiedAt) don.verifiedAt = payment.verifiedAt;
+        if (payment.verifiedBy) don.verifiedBy = payment.verifiedBy;
+        if (payment.transactionId) don.transactionId = payment.transactionId;
+        don.updatedAt = new Date().toISOString();
+        mongoUpsert('donations', don.id, don).catch(() => {});
+      }
+    }
+  }
+
+  approveOrRejectPayment(
+    paymentId: string,
+    decision: 'Verified' | 'Rejected' | 'Pending Verification',
+    actorName: string,
+    adminNotes?: string,
+    method: PaymentVerificationMethod = 'Manual Admin'
+  ): PaymentRecord | null {
+    this.ensureMeetingArrays();
+    const payment = this.getPaymentById(paymentId);
+    if (!payment) return null;
+
+    const now = new Date().toISOString();
+    payment.status = decision;
+    if (adminNotes !== undefined) {
+      payment.adminNotes = adminNotes.trim() || undefined;
+    }
+
+    if (decision === 'Verified') {
+      payment.receiptNumber = payment.receiptNumber || this.generateReceiptNumber();
+      payment.verificationMethod = payment.verificationMethod || method;
+      payment.verifiedBy = actorName;
+      payment.verifiedAt = payment.verifiedAt || now;
+    } else if (decision === 'Rejected') {
+      payment.verifiedBy = actorName;
+      payment.verifiedAt = undefined;
+    }
+    payment.updatedAt = now;
+
+    this.syncLinkedRecordsFromPayment(payment);
+    this.save();
+    mongoUpsert('payments', payment.id, payment).catch(() => {});
+    return payment;
+  }
+
+  markPaymentReceiptSent(paymentId: string): PaymentRecord | null {
+    this.ensureMeetingArrays();
+    const payment = this.getPaymentById(paymentId);
+    if (!payment) return null;
+    const now = new Date().toISOString();
+    payment.receiptNumber = payment.receiptNumber || this.generateReceiptNumber();
+    payment.receiptEmailSentAt = now;
+    payment.receiptEmailCount = (payment.receiptEmailCount || 0) + 1;
+    payment.updatedAt = now;
+    this.syncLinkedRecordsFromPayment(payment);
+    this.save();
+    mongoUpsert('payments', payment.id, payment).catch(() => {});
+    return payment;
+  }
+
+  deletePayment(id: string): boolean {
+    this.ensureMeetingArrays();
+    const list = this.data.payments || [];
+    const exists = list.some(p => p.id === id);
+    if (!exists) return false;
+    this.data.payments = list.filter(p => p.id !== id);
+    this.save();
+    mongoDelete('payments', id).catch(() => {});
+    return true;
+  }
+
+  // --- Payment Email Alerts & Auto-Reconciliation ---
+  getPaymentAlerts(): PaymentAlertRecord[] {
+    this.ensureMeetingArrays();
+    return [...(this.data.paymentAlerts || [])].sort(
+      (a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime()
+    );
+  }
+
+  addPaymentAlert(payload: {
+    messageId: string;
+    sender: string;
+    subject: string;
+    bodySnippet: string;
+    provider: PaymentAlertRecord['provider'];
+    parsedAmountPkr?: number;
+    parsedTid?: string;
+    parsedTidNormalized?: string;
+    parsedSenderAccount?: string;
+    emailDate?: string;
+  }): { alert: PaymentAlertRecord; duplicate: boolean } {
+    this.ensureMeetingArrays();
+    const cleanMsgId = (payload.messageId || '').trim();
+    if (cleanMsgId) {
+      const existing = (this.data.paymentAlerts || []).find(a => a.messageId === cleanMsgId);
+      if (existing) {
+        return { alert: existing, duplicate: true };
+      }
+    }
+
+    const now = new Date().toISOString();
+    const alert: PaymentAlertRecord = {
+      id: `pal_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      messageId: cleanMsgId || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      sender: payload.sender.trim(),
+      subject: payload.subject.trim(),
+      bodySnippet: payload.bodySnippet.slice(0, 1200),
+      provider: payload.provider,
+      parsedAmountPkr: payload.parsedAmountPkr,
+      parsedTid: payload.parsedTid,
+      parsedTidNormalized: payload.parsedTidNormalized || (payload.parsedTid ? normalizeTid(payload.parsedTid) : undefined),
+      parsedSenderAccount: payload.parsedSenderAccount,
+      matchedStatus: 'Unmatched',
+      emailDate: payload.emailDate || now,
+      receivedAt: now
+    };
+
+    this.data.paymentAlerts!.unshift(alert);
+    // Keep up to 1500 recent email alerts cleanly
+    if (this.data.paymentAlerts!.length > 1500) {
+      this.data.paymentAlerts = this.data.paymentAlerts!.slice(0, 1500);
+    }
+    this.save();
+    mongoUpsert('paymentAlerts', alert.id, alert).catch(() => {});
+    return { alert, duplicate: false };
+  }
+
+  deletePaymentAlert(id: string): boolean {
+    this.ensureMeetingArrays();
+    const list = this.data.paymentAlerts || [];
+    const exists = list.some(a => a.id === id);
+    if (!exists) return false;
+    this.data.paymentAlerts = list.filter(a => a.id !== id);
+    this.save();
+    mongoDelete('paymentAlerts', id).catch(() => {});
+    return true;
+  }
+
+  reconcileTidForPayment(paymentId: string): {
+    matched: boolean;
+    payment: PaymentRecord | null;
+    alert?: PaymentAlertRecord;
+  } {
+    this.ensureMeetingArrays();
+    const cfg = this.getPaymentConfig();
+    const payment = this.getPaymentById(paymentId);
+    if (!payment || !payment.transactionIdNormalized) {
+      return { matched: false, payment };
+    }
+    if (payment.status === 'Verified') {
+      return { matched: true, payment };
+    }
+    if (!cfg.autoVerifyEnabled) {
+      return { matched: false, payment };
+    }
+
+    const matchingAlert = (this.data.paymentAlerts || []).find(
+      a =>
+        a.matchedStatus === 'Unmatched' &&
+        a.parsedTidNormalized === payment.transactionIdNormalized &&
+        a.parsedAmountPkr !== undefined &&
+        a.parsedAmountPkr >= payment.amountPkr
+    );
+
+    if (!matchingAlert) {
+      return { matched: false, payment };
+    }
+
+    const now = new Date().toISOString();
+    payment.status = 'Verified';
+    payment.receiptNumber = payment.receiptNumber || this.generateReceiptNumber();
+    payment.verificationMethod = 'Auto Email Webhook';
+    payment.verifiedBy = `Email Webhook (${matchingAlert.provider})`;
+    payment.verifiedAt = now;
+    payment.matchedAlertId = matchingAlert.id;
+    payment.updatedAt = now;
+
+    matchingAlert.matchedStatus = 'Matched';
+    matchingAlert.matchedPaymentId = payment.id;
+    matchingAlert.matchedInvoiceNumber = payment.invoiceNumber;
+
+    this.syncLinkedRecordsFromPayment(payment);
+    this.save();
+    mongoUpsert('payments', payment.id, payment).catch(() => {});
+    mongoUpsert('paymentAlerts', matchingAlert.id, matchingAlert).catch(() => {});
+    return { matched: true, payment, alert: matchingAlert };
+  }
+
+  reconcileAlertAgainstPending(alertId: string): {
+    matched: boolean;
+    payment?: PaymentRecord;
+    donation?: DonationRecord;
+    alert?: PaymentAlertRecord;
+  } {
+    this.ensureMeetingArrays();
+    const cfg = this.getPaymentConfig();
+    const alert = (this.data.paymentAlerts || []).find(a => a.id === alertId);
+    if (!alert || alert.matchedStatus !== 'Unmatched' || !alert.parsedTidNormalized || !cfg.autoVerifyEnabled) {
+      return { matched: false, alert: alert || undefined };
+    }
+
+    if (alert.parsedAmountPkr === undefined || alert.parsedAmountPkr <= 0) {
+      return { matched: false, alert };
+    }
+
+    // 1. Match against PaymentRecords first
+    const candidatePayment = (this.data.payments || []).find(
+      p =>
+        (p.status === 'Pending Verification' || p.status === 'Awaiting Payment') &&
+        p.transactionIdNormalized === alert.parsedTidNormalized &&
+        alert.parsedAmountPkr! >= p.amountPkr
+    );
+
+    if (candidatePayment) {
+      const now = new Date().toISOString();
+      candidatePayment.status = 'Verified';
+      candidatePayment.receiptNumber = candidatePayment.receiptNumber || this.generateReceiptNumber();
+      candidatePayment.verificationMethod = 'Auto Email Webhook';
+      candidatePayment.verifiedBy = `Email Webhook (${alert.provider})`;
+      candidatePayment.verifiedAt = now;
+      candidatePayment.matchedAlertId = alert.id;
+      candidatePayment.updatedAt = now;
+
+      alert.matchedStatus = 'Matched';
+      alert.matchedPaymentId = candidatePayment.id;
+      alert.matchedInvoiceNumber = candidatePayment.invoiceNumber;
+
+      this.syncLinkedRecordsFromPayment(candidatePayment);
+      this.save();
+      mongoUpsert('payments', candidatePayment.id, candidatePayment).catch(() => {});
+      mongoUpsert('paymentAlerts', alert.id, alert).catch(() => {});
+      return { matched: true, payment: candidatePayment, alert };
+    }
+
+    // 2. Match against standalone Pending Verification Donations
+    const candidateDonation = (this.data.donations || []).find(
+      d =>
+        d.status === 'Pending Verification' &&
+        d.transactionId &&
+        normalizeTid(d.transactionId) === alert.parsedTidNormalized &&
+        alert.parsedAmountPkr! >= d.amountPkr
+    );
+
+    if (candidateDonation) {
+      const now = new Date().toISOString();
+      candidateDonation.status = 'Verified';
+      candidateDonation.verifiedBy = `Email Webhook (${alert.provider})`;
+      candidateDonation.verifiedAt = now;
+      candidateDonation.updatedAt = now;
+
+      alert.matchedStatus = 'Matched';
+      alert.matchedInvoiceNumber = candidateDonation.referenceCode;
+
+      this.save();
+      mongoUpsert('donations', candidateDonation.id, candidateDonation).catch(() => {});
+      mongoUpsert('paymentAlerts', alert.id, alert).catch(() => {});
+      return { matched: true, donation: candidateDonation, alert };
+    }
+
+    return { matched: false, alert };
+  }
+
+  manuallyMatchAlertToPayment(
+    alertId: string,
+    paymentId: string,
+    actorName: string
+  ): { payment: PaymentRecord; alert: PaymentAlertRecord } | null {
+    this.ensureMeetingArrays();
+    const alert = (this.data.paymentAlerts || []).find(a => a.id === alertId);
+    const payment = this.getPaymentById(paymentId);
+    if (!alert || !payment) return null;
+
+    const now = new Date().toISOString();
+    if (!payment.transactionId && alert.parsedTid) {
+      payment.transactionId = alert.parsedTid;
+      payment.transactionIdNormalized = alert.parsedTidNormalized;
+    }
+    payment.status = 'Verified';
+    payment.receiptNumber = payment.receiptNumber || this.generateReceiptNumber();
+    payment.verificationMethod = 'Manual Admin';
+    payment.verifiedBy = actorName;
+    payment.verifiedAt = now;
+    payment.matchedAlertId = alert.id;
+    payment.updatedAt = now;
+
+    alert.matchedStatus = 'Matched';
+    alert.matchedPaymentId = payment.id;
+    alert.matchedInvoiceNumber = payment.invoiceNumber;
+
+    this.syncLinkedRecordsFromPayment(payment);
+    this.save();
+    mongoUpsert('payments', payment.id, payment).catch(() => {});
+    mongoUpsert('paymentAlerts', alert.id, alert).catch(() => {});
+    return { payment, alert };
+  }
+
   // --- News ---
   getNews(publishedOnly = false) {
     if (publishedOnly) {
@@ -5327,6 +5964,12 @@ class Database {
       totalVerifiedDonationsAmount: (this.data.donations || [])
         .filter(d => d.status === 'Verified' || d.status === 'Receipt Sent')
         .reduce((acc, d) => acc + (Number(d.amountPkr) || 0), 0),
+      totalPayments: (this.data.payments || []).filter(p => p.status !== 'Awaiting Payment').length,
+      pendingPayments: (this.data.payments || []).filter(p => p.status === 'Pending Verification').length,
+      totalVerifiedPaymentsAmount: (this.data.payments || [])
+        .filter(p => p.status === 'Verified')
+        .reduce((acc, p) => acc + (Number(p.amountPkr) || 0), 0),
+      totalPaymentAlerts: (this.data.paymentAlerts || []).length,
       totalEventRegistrations: (this.data.eventRegistrations || []).filter(r => r.status !== 'Cancelled').length,
       recentActivity: this.data.activityLogs.slice(0, 8),
       monthlyApplications,

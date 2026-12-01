@@ -147,6 +147,18 @@ export interface MembershipApplication {
   agreedToTerms: boolean;
   confirmedAccurate: boolean;
 
+  // Fee Payment & Invoice Verification
+  paymentId?: string;
+  paymentInvoiceNumber?: string;
+  paymentReceiptNumber?: string;
+  paymentAmountPkr?: number;
+  paymentChannel?: string;
+  paymentTransactionId?: string;
+  paymentProofUrl?: string;
+  paymentStatus?: PaymentStatus;
+  paymentVerificationMethod?: string;
+  paymentVerifiedAt?: string;
+
   // Admin Review Lifecycle
   status: ApplicationStatus;
   internalNotes?: string;
@@ -289,6 +301,89 @@ export interface EventRegistration {
 }
 
 export type DonationStatus = 'Pending Verification' | 'Verified' | 'Receipt Sent' | 'Flagged';
+
+export type PaymentStatus = 'Unpaid' | 'Awaiting Payment' | 'Pending Verification' | 'Verified' | 'Rejected';
+export type PaymentSourceType = 'Membership Fee' | 'Donation' | 'Event' | 'Manual Record' | 'membership' | 'donation';
+export type PaymentVerificationMethod = 'Email Auto-Match' | 'Manual Admin Approval' | 'Pending' | 'Auto Email Webhook' | 'Manual Admin';
+
+export interface PaymentAlertRecord {
+  id: string;
+  messageId?: string;
+  sender?: string;
+  subject?: string;
+  receivedAt: string;
+  emailDate?: string;
+  rawText?: string;
+  bodySnippet?: string;
+  provider: 'Easypaisa' | 'JazzCash' | 'Raast' | 'Bank' | 'Other';
+  parsedAmountPkr?: number;
+  parsedTid?: string;
+  parsedTidNormalized?: string;
+  parsedSenderAccount?: string;
+  matchStatus?: 'Unmatched' | 'Matched' | 'Duplicate Ignored';
+  matchedStatus?: 'Unmatched' | 'Matched' | 'Duplicate Ignored';
+  matchedPaymentId?: string;
+  matchedInvoiceNumber?: string;
+  matchedBy?: 'Auto Email Webhook' | 'Auto on TID Submit' | 'Manual Admin Match';
+  createdAt?: string;
+}
+
+export interface PaymentRecord {
+  id: string;
+  invoiceNumber: string;
+  receiptNumber?: string;
+  sourceType: PaymentSourceType;
+  entityId?: string;
+  referenceCode?: string;
+  referenceId?: string;
+  payerName: string;
+  payerEmail: string;
+  payerPhone?: string;
+  payerCity?: string;
+  description?: string;
+  purpose?: string;
+  amountPkr: number;
+  channel: string;
+  transactionId?: string;
+  transactionIdNormalized?: string;
+  proofImageUrl?: string;
+  payerNote?: string;
+  status: PaymentStatus;
+  verificationMethod?: PaymentVerificationMethod;
+  matchedAlertId?: string;
+  matchedEmailSubject?: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  adminNotes?: string;
+  receiptSentAt?: string;
+  receiptEmailSentAt?: string;
+  receiptCount?: number;
+  receiptEmailCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PaymentGatewayConfig {
+  membershipFeePkr: number;
+  membershipFeeEnabled?: boolean;
+  merchantTillNumber: string;
+  merchantAccountTitle: string;
+  merchantCardImageUrl?: string;
+  easypaisaNumber: string;
+  easypaisaTitle?: string;
+  jazzcashNumber: string;
+  jazzcashTitle: string;
+  instructionsText?: string;
+  qrImageUrl?: string;
+  autoVerifyEnabled: boolean;
+  allowPendingSubmission?: boolean;
+  webhookSecret?: string;
+  lastWebhookAt?: string;
+  lastWebhookPingAt?: string;
+  lastWebhookSubject?: string;
+  webhookAlertCount?: number;
+  updatedAt?: string;
+}
 
 export interface DonationRecord {
   id: string;
@@ -630,6 +725,10 @@ export interface DashboardStats {
   totalDonations?: number;
   pendingDonations?: number;
   totalVerifiedDonationsAmount?: number;
+  totalPayments?: number;
+  pendingPayments?: number;
+  totalVerifiedPaymentsAmount?: number;
+  totalPaymentAlerts?: number;
   totalEventRegistrations?: number;
   recentActivity: ActivityLog[];
   monthlyApplications: { month: string; count: number }[];

@@ -1,0 +1,1620 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Wallet,
+  CheckCircle2,
+  Clock,
+  XCircle,
+  Search,
+  Download,
+  Plus,
+  Mail,
+  Receipt,
+  Eye,
+  Trash2,
+  RefreshCw,
+  Copy,
+  Check,
+  KeyRound,
+  Webhook,
+  Sliders,
+  Sparkles,
+  Link2,
+  Image as ImageIcon,
+  ShieldCheck,
+  AlertCircle,
+  Terminal
+} from 'lucide-react';
+import { useApp } from '../../context/AppContext.tsx';
+import { authFetch } from '../../lib/api.ts';
+import {
+  PaymentAlertRecord,
+  PaymentGatewayConfig,
+  PaymentRecord,
+  PaymentStatus
+} from '../../types.ts';
+import { PaymentReceiptModal, PrintablePaymentReceiptData } from '../shared/PaymentReceiptModal.tsx';
+
+type PaymentsSubTab = 'ledger' | 'alerts' | 'setup';
+
+export const AdminPayments: React.FC = () => {
+  const { addToast, currentUser, triggerRealtimeSync } = useApp();
+  const isSuperOrAdmin = currentUser?.role === 'SUPER_ADMIN' || currentUser?.role === 'ADMIN';
+
+  const [subTab, setSubTab] = useState<PaymentsSubTab>('ledger');
+  const [loading, setLoading] = useState(true);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [alerts, setAlerts] = useState<PaymentAlertRecord[]>([]);
+  const [config, setConfig] = useState<PaymentGatewayConfig | null>(null);
+
+  // Filters
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [sourceFilter, setSourceFilter] = useState<string>('All');
+
+  // Interactive Modals
+  const [receiptModalData, setReceiptModalData] = useState<PrintablePaymentReceiptData | null>(null);
+  const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
+  const [decisionTarget, setDecisionTarget] = useState<{
+    payment: PaymentRecord;
+    decision: 'Verified' | 'Rejected';
+    notes: string;
+    sendReceiptEmail: boolean;
+  } | null>(null);
+  const [savingDecision, setSavingDecision] = useState(false);
+
+  // Manual Payment Modal
+  const [showManualModal, setShowManualModal] = useState(false);
+  const [manualForm, setManualForm] = useState({
+    payerName: '',
+    payerEmail: '',
+    payerPhone: '',
+    payerCity: 'Sialkot',
+    sourceType: 'membership' as 'membership' | 'donation' | 'other',
+    purpose: 'Official Council Membership Fee',
+    amountPkr: 2000,
+    channel: 'Easypaisa Merchant QR',
+    transactionId: '',
+    referenceCode: '',
+    status: 'Verified' as PaymentStatus,
+    adminNotes: ''
+  });
+  const [savingManual, setSavingManual] = useState(false);
+
+  // Match Alert Modal
+  const [matchingAlert, setMatchingAlert] = useState<PaymentAlertRecord | null>(null);
+  const [selectedMatchPaymentId, setSelectedMatchPaymentId] = useState('');
+  const [matchingBusy, setMatchingBusy] = useState(false);
+
+  // Test Email Parser Modal
+  const [showTestEmailModal, setShowTestEmailModal] = useState(false);
+  const [testEmailForm, setTestEmailForm] = useState({
+    sender: 'alerts@easypaisa.com.pk',
+    subject: 'Easypaisa Payment Received Alert',
+    text: 'Dear Merchant, you have received PKR 2,000.00 via QR Till 992191268. Transaction ID (TID): 45892019482. Sender: 03001234567.'
+  });
+  const [testingEmail, setTestingEmail] = useState(false);
+
+  // Setup & Config States
+  const [showSecret, setShowSecret] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<'url' | 'secret' | 'script' | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [pingingWebhook, setPingingWebhook] = useState(false);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const res = await authFetch('/api/admin/payments');
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to load payment records.');
+      setPayments(Array.isArray(data.payments) ? data.payments : []);
+      setAlerts(Array.isArray(data.alerts) ? data.alerts : []);
+      setConfig(data.config || null);
+    } catch (err: any) {
+      addToast(err.message || 'Could not load payments dashboard.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const webhookUrl = useMemo(() => {
+    if (typeof window === 'undefined') return 'https://your-domain.com/api/payments/email-webhook';
+    return `${window.location.origin}/api/payments/email-webhook`;
+  }, []);
+
+  const generatedAppsScript = useMemo(() => {
+    const secret = config?.webhookSecret || 'YOUR_WEBHOOK_SECRET';
+    return `/**
+ * NexGen Council — 24/7 Payment Email Verification Webhook (Google Apps Script)
+ * ---------------------------------------------------------------------------
+ * 1. Go to https://script.google.com  ->  New Project
+ * 2. Paste this entire code into Code.gs and click Save
+ * 3. Run "authorizeAndTestWebhook" once to grant Gmail permissions
+ * 4. Click Triggers (clock icon on left) -> Add Trigger:
+ *    - Function: forwardNewPaymentAlerts
+ *    - Event source: Time-driven -> Minutes timer -> Every minute
+ */
+
+const WEBHOOK_URL = "${webhookUrl}";
+const WEBHOOK_SECRET = "${secret}";
+
+function forwardNewPaymentAlerts() {
+  const props = PropertiesService.getScriptProperties();
+  // Search recent payment notification emails (last 2 days)
+  const query = 'newer_than:2d (easypaisa OR jazzcash OR raast OR "transaction id" OR "tid" OR "payment received" OR "funds received" OR "trx id" OR "money received" OR nayapay OR sadapay OR meezan OR hbl OR ubl OR mcb)';
+  const threads = GmailApp.search(query, 0, 25);
+
+  for (let i = 0; i < threads.length; i++) {
+    const messages = threads[i].getMessages();
+    for (let j = 0; j < messages.length; j++) {
+      const msg = messages[j];
+      const msgId = msg.getId();
+      const processedKey = "nx_pay_" + msgId;
+
+      if (props.getProperty(processedKey)) {
+        continue; // Already synced
+      }
+
+      const payload = {
+        messageId: msgId,
+        from: msg.getFrom(),
+        subject: msg.getSubject(),
+        date: msg.getDate().toISOString(),
+        text: msg.getPlainBody(),
+        html: msg.getBody()
+      };
+
+      try {
+        const res = UrlFetchApp.fetch(WEBHOOK_URL, {
+          method: "post",
+          contentType: "application/json",
+          headers: {
+            "x-webhook-secret": WEBHOOK_SECRET
+          },
+          payload: JSON.stringify(payload),
+          muteHttpExceptions: true
+        });
+
+        const code = res.getResponseCode();
+        if (code >= 200 && code < 300) {
+          props.setProperty(processedKey, new Date().toISOString());
+        } else {
+          Logger.log("Webhook error (" + code + "): " + res.getContentText());
+        }
+      } catch (err) {
+        Logger.log("Network error forwarding email " + msgId + ": " + err);
+      }
+    }
+  }
+}
+
+function authorizeAndTestWebhook() {
+  const res = UrlFetchApp.fetch(WEBHOOK_URL, {
+    method: "post",
+    contentType: "application/json",
+    headers: { "x-webhook-secret": WEBHOOK_SECRET },
+    payload: JSON.stringify({ ping: true }),
+    muteHttpExceptions: true
+  });
+  Logger.log("Ping response (" + res.getResponseCode() + "): " + res.getContentText());
+  forwardNewPaymentAlerts();
+}`;
+  }, [webhookUrl, config?.webhookSecret]);
+
+  const handleCopy = (kind: 'url' | 'secret' | 'script', value: string, label: string) => {
+    navigator.clipboard.writeText(value);
+    setCopiedKey(kind);
+    addToast(`${label} copied to clipboard!`, 'success');
+    setTimeout(() => setCopiedKey(null), 2500);
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!config) return;
+    setSavingConfig(true);
+    try {
+      const res = await authFetch('/api/admin/payments/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(config)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to save settings.');
+      setConfig(data.config);
+      addToast('Payment gateway & fee configuration saved!', 'success');
+    } catch (err: any) {
+      addToast(err.message || 'Could not update payment settings.', 'error');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleRegenerateSecret = async () => {
+    if (!window.confirm('Regenerate webhook secret? You will need to update the secret in your Google Apps Script.')) {
+      return;
+    }
+    setSavingConfig(true);
+    try {
+      const res = await authFetch('/api/admin/payments/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ regenerateSecret: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to regenerate secret.');
+      setConfig(data.config);
+      setShowSecret(true);
+      addToast('New webhook secret generated. Copy the updated script!', 'info');
+    } catch (err: any) {
+      addToast(err.message || 'Could not regenerate secret.', 'error');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleTestPing = async () => {
+    if (!config?.webhookSecret) return;
+    setPingingWebhook(true);
+    try {
+      const res = await fetch('/api/payments/email-webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-webhook-secret': config.webhookSecret
+        },
+        body: JSON.stringify({ ping: true })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Ping failed');
+      addToast(data.message || 'Webhook endpoint verified & online!', 'success');
+      loadData();
+    } catch (err: any) {
+      addToast(err.message || 'Webhook ping failed.', 'error');
+    } finally {
+      setPingingWebhook(false);
+    }
+  };
+
+  const handleSubmitDecision = async () => {
+    if (!decisionTarget) return;
+    setSavingDecision(true);
+    try {
+      const res = await authFetch(`/api/admin/payments/${decisionTarget.payment.id}/decision`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          status: decisionTarget.decision,
+          adminNotes: decisionTarget.notes,
+          sendReceiptEmail: decisionTarget.sendReceiptEmail
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to update payment status.');
+      setPayments(prev => prev.map(p => (p.id === data.payment.id ? data.payment : p)));
+      addToast(
+        decisionTarget.decision === 'Verified'
+          ? `Payment ${data.payment.invoiceNumber} verified!${data.emailSent ? ' Official receipt emailed.' : ''}`
+          : `Payment ${data.payment.invoiceNumber} marked as Rejected.`,
+        'success'
+      );
+      setDecisionTarget(null);
+      triggerRealtimeSync(false);
+    } catch (err: any) {
+      addToast(err.message || 'Error updating decision.', 'error');
+    } finally {
+      setSavingDecision(false);
+    }
+  };
+
+  const handleSendReceiptEmail = async (payment: PaymentRecord) => {
+    try {
+      const res = await authFetch(`/api/admin/payments/${payment.id}/send-receipt`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to send receipt email.');
+      setPayments(prev => prev.map(p => (p.id === data.payment.id ? data.payment : p)));
+      addToast(`Official receipt sent to ${payment.payerEmail}!`, 'success');
+    } catch (err: any) {
+      addToast(err.message || 'Email dispatch failed.', 'error');
+    }
+  };
+
+  const handleCreateManualPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingManual(true);
+    try {
+      const res = await authFetch('/api/admin/payments/manual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(manualForm)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to record manual payment.');
+      setPayments(prev => [data, ...prev]);
+      setShowManualModal(false);
+      setManualForm({
+        payerName: '',
+        payerEmail: '',
+        payerPhone: '',
+        payerCity: 'Sialkot',
+        sourceType: 'membership',
+        purpose: 'Official Council Membership Fee',
+        amountPkr: config?.membershipFeePkr || 2000,
+        channel: 'Easypaisa Merchant QR',
+        transactionId: '',
+        referenceCode: '',
+        status: 'Verified',
+        adminNotes: ''
+      });
+      addToast(`Recorded invoice ${data.invoiceNumber}!`, 'success');
+      triggerRealtimeSync(false);
+    } catch (err: any) {
+      addToast(err.message || 'Could not record payment.', 'error');
+    } finally {
+      setSavingManual(false);
+    }
+  };
+
+  const handleIngestTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTestingEmail(true);
+    try {
+      const res = await authFetch('/api/admin/payments/ingest-test-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(testEmailForm)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Test parse failed.');
+      addToast(
+        data.matched
+          ? `Matched & auto-verified invoice ${data.matchedInvoice}!`
+          : `Parsed ${data.parsed.provider} alert (PKR ${data.parsed.amountPkr || '?'} | TID ${data.parsed.tid || '?'}) — added to alerts feed.`,
+        'success'
+      );
+      setShowTestEmailModal(false);
+      await loadData();
+      triggerRealtimeSync(false);
+    } catch (err: any) {
+      addToast(err.message || 'Failed to parse test email.', 'error');
+    } finally {
+      setTestingEmail(false);
+    }
+  };
+
+  const handleMatchAlert = async () => {
+    if (!matchingAlert || !selectedMatchPaymentId) return;
+    setMatchingBusy(true);
+    try {
+      const res = await authFetch(`/api/admin/payments/alerts/${matchingAlert.id}/match`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paymentId: selectedMatchPaymentId })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Match failed.');
+      addToast(`Verified invoice ${data.payment.invoiceNumber} from alert!`, 'success');
+      setMatchingAlert(null);
+      setSelectedMatchPaymentId('');
+      await loadData();
+      triggerRealtimeSync(false);
+    } catch (err: any) {
+      addToast(err.message || 'Could not match alert.', 'error');
+    } finally {
+      setMatchingBusy(false);
+    }
+  };
+
+  const handleDeletePayment = async (p: PaymentRecord) => {
+    if (!window.confirm(`Delete payment record ${p.invoiceNumber} (${p.payerName})?`)) return;
+    try {
+      const res = await authFetch(`/api/admin/payments/${p.id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('Delete failed');
+      setPayments(prev => prev.filter(item => item.id !== p.id));
+      addToast('Payment record deleted.', 'info');
+      triggerRealtimeSync(false);
+    } catch (err: any) {
+      addToast(err.message || 'Delete failed.', 'error');
+    }
+  };
+
+  const handleDeleteAlert = async (a: PaymentAlertRecord) => {
+    try {
+      const res = await authFetch(`/api/admin/payments/alerts/${a.id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error('Delete failed');
+      setAlerts(prev => prev.filter(item => item.id !== a.id));
+      addToast('Email alert removed.', 'info');
+    } catch (err: any) {
+      addToast(err.message || 'Could not delete alert.', 'error');
+    }
+  };
+
+  const handleExportCsv = async () => {
+    try {
+      const res = await authFetch('/api/admin/payments/export/csv');
+      if (!res.ok) throw new Error('CSV export failed');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `nexgen-payments-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      addToast('Payments ledger CSV downloaded.', 'success');
+    } catch (err: any) {
+      addToast(err.message || 'Failed to export CSV.', 'error');
+    }
+  };
+
+  const filteredPayments = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return payments.filter(p => {
+      if (statusFilter !== 'All' && p.status !== statusFilter) return false;
+      if (sourceFilter !== 'All' && p.sourceType !== sourceFilter) return false;
+      if (!q) return true;
+      return (
+        p.invoiceNumber.toLowerCase().includes(q) ||
+        (p.receiptNumber && p.receiptNumber.toLowerCase().includes(q)) ||
+        (p.referenceCode && p.referenceCode.toLowerCase().includes(q)) ||
+        p.payerName.toLowerCase().includes(q) ||
+        p.payerEmail.toLowerCase().includes(q) ||
+        (p.transactionId && p.transactionId.toLowerCase().includes(q))
+      );
+    });
+  }, [payments, search, statusFilter, sourceFilter]);
+
+  const stats = useMemo(() => {
+    const verifiedList = payments.filter(p => p.status === 'Verified');
+    const pendingList = payments.filter(p => p.status === 'Pending Verification');
+    const unmatchedAlerts = alerts.filter(a => a.matchedStatus === 'Unmatched');
+    return {
+      totalCollected: verifiedList.reduce((acc, p) => acc + (Number(p.amountPkr) || 0), 0),
+      verifiedCount: verifiedList.length,
+      pendingCount: pendingList.length,
+      unmatchedAlertsCount: unmatchedAlerts.length
+    };
+  }, [payments, alerts]);
+
+  const pendingPaymentsList = useMemo(
+    () => payments.filter(p => p.status === 'Pending Verification' || p.status === 'Awaiting Payment'),
+    [payments]
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-serif font-bold text-slate-900">
+            Payments, Invoices &amp; 24/7 Email Verification
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Verify Easypaisa Merchant QR &amp; JazzCash payments via automated Gmail Alerts Webhook or manual secretariat review.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setManualForm(prev => ({ ...prev, amountPkr: config?.membershipFeePkr || 2000 }));
+              setShowManualModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold cursor-pointer shadow-xs"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Record Manual Payment</span>
+          </button>
+          <button
+            type="button"
+            onClick={loadData}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Verified Revenue</span>
+            <Wallet className="w-4 h-4 text-emerald-600" />
+          </div>
+          <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+            PKR {stats.totalCollected.toLocaleString()}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">{stats.verifiedCount} verified receipt(s)</p>
+        </div>
+
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700">Pending Review</span>
+            <Clock className="w-4 h-4 text-amber-600" />
+          </div>
+          <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">{stats.pendingCount}</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">Awaiting alert or manual approval</p>
+        </div>
+
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-800">Captured Email Alerts</span>
+            <Mail className="w-4 h-4 text-indigo-700" />
+          </div>
+          <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">{alerts.length}</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">{stats.unmatchedAlertsCount} unmatched alert(s)</p>
+        </div>
+
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">Membership Fee</span>
+            <Webhook className="w-4 h-4 text-slate-600" />
+          </div>
+          <p className="text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+            {config?.membershipFeeEnabled ? `PKR ${(config.membershipFeePkr || 2000).toLocaleString()}` : 'Disabled'}
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+            {config?.lastWebhookPingAt
+              ? `Last sync: ${new Date(config.lastWebhookPingAt).toLocaleString()}`
+              : 'Webhook ready for Apps Script'}
+          </p>
+        </div>
+      </div>
+
+      {/* Sub-navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-1">
+        <button
+          type="button"
+          onClick={() => setSubTab('ledger')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold transition-colors cursor-pointer ${
+            subTab === 'ledger'
+              ? 'bg-indigo-950 text-white'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <Receipt className="w-3.5 h-3.5" />
+          <span>Payment Records &amp; Approvals</span>
+          {stats.pendingCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold">
+              {stats.pendingCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('alerts')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold transition-colors cursor-pointer ${
+            subTab === 'alerts'
+              ? 'bg-indigo-950 text-white'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <Mail className="w-3.5 h-3.5" />
+          <span>Incoming Email Alerts</span>
+          {stats.unmatchedAlertsCount > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-bold">
+              {stats.unmatchedAlertsCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSubTab('setup')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-t-xl text-xs font-bold transition-colors cursor-pointer ${
+            subTab === 'setup'
+              ? 'bg-indigo-950 text-white'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+          }`}
+        >
+          <Sliders className="w-3.5 h-3.5" />
+          <span>24/7 Apps Script &amp; QR Setup</span>
+        </button>
+      </div>
+
+      {/* TAB 1: PAYMENT RECORDS & MANUAL APPROVAL */}
+      {subTab === 'ledger' && (
+        <div className="space-y-4">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-col lg:flex-row items-center justify-between gap-3">
+            <div className="relative w-full lg:w-80">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                placeholder="Search invoice #, receipt #, TID, name, email..."
+                className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs focus:ring-2 focus:ring-indigo-300"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+              <select
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium bg-white"
+              >
+                <option value="All">All Statuses ({payments.length})</option>
+                <option value="Pending Verification">Pending Verification ({stats.pendingCount})</option>
+                <option value="Verified">Verified ({stats.verifiedCount})</option>
+                <option value="Awaiting Payment">Awaiting Payment</option>
+                <option value="Rejected">Rejected</option>
+              </select>
+
+              <select
+                value={sourceFilter}
+                onChange={e => setSourceFilter(e.target.value)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium bg-white"
+              >
+                <option value="All">All Payment Sources</option>
+                <option value="membership">Membership Fees</option>
+                <option value="donation">Donations</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[11px]">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">Invoice / Receipt</th>
+                    <th className="py-3 px-4 font-semibold">Payer &amp; Purpose</th>
+                    <th className="py-3 px-4 font-semibold">Amount &amp; Channel</th>
+                    <th className="py-3 px-4 font-semibold">TID / Proof</th>
+                    <th className="py-3 px-4 font-semibold">Status</th>
+                    <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-700">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={6} className="py-12 text-center text-slate-400">
+                        Loading payment records...
+                      </td>
+                    </tr>
+                  ) : filteredPayments.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-12 text-center text-slate-400">
+                        No payment invoices found matching your filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredPayments.map(p => (
+                      <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span className="font-mono font-bold text-indigo-950 block">{p.invoiceNumber}</span>
+                          {p.receiptNumber && (
+                            <span className="font-mono text-[10.5px] text-emerald-700 font-semibold block">
+                              {p.receiptNumber}
+                            </span>
+                          )}
+                          {p.referenceCode && (
+                            <span className="font-mono text-[10px] text-slate-500 block">
+                              App: {p.referenceCode}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-4">
+                          <strong className="text-slate-900 block">{p.payerName}</strong>
+                          <span className="text-[11px] text-slate-500 block">{p.payerEmail}</span>
+                          <span className="text-[10.5px] text-indigo-900 font-medium block mt-0.5">{p.purpose}</span>
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <strong className="text-slate-900 text-sm tabular-nums block">
+                            PKR {Number(p.amountPkr || 0).toLocaleString()}
+                          </strong>
+                          <span className="text-[10.5px] text-slate-500 block">{p.channel}</span>
+                        </td>
+
+                        <td className="py-3.5 px-4">
+                          {p.transactionId ? (
+                            <span className="font-mono font-semibold text-slate-900 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 inline-block">
+                              {p.transactionId}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 italic">No TID entered</span>
+                          )}
+                          {p.proofImageUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setProofPreviewUrl(p.proofImageUrl!)}
+                              className="mt-1 inline-flex items-center gap-1 text-[10.5px] font-semibold text-indigo-700 hover:underline cursor-pointer block"
+                            >
+                              <ImageIcon className="w-3 h-3" />
+                              <span>View Screenshot</span>
+                            </button>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              p.status === 'Verified'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : p.status === 'Pending Verification'
+                                ? 'bg-amber-100 text-amber-900'
+                                : p.status === 'Rejected'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {p.status === 'Verified' && <CheckCircle2 className="w-3 h-3 text-emerald-600" />}
+                            {p.status === 'Pending Verification' && <Clock className="w-3 h-3 text-amber-600" />}
+                            {p.status === 'Rejected' && <XCircle className="w-3 h-3 text-rose-600" />}
+                            <span>{p.status}</span>
+                          </span>
+                          {p.verificationMethod && (
+                            <span className="text-[10px] text-slate-500 block mt-0.5">
+                              via {p.verificationMethod}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-3.5 px-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {p.status !== 'Verified' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDecisionTarget({
+                                    payment: p,
+                                    decision: 'Verified',
+                                    notes: p.adminNotes || '',
+                                    sendReceiptEmail: true
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Approve</span>
+                              </button>
+                            )}
+                            {p.status !== 'Rejected' && p.status !== 'Verified' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDecisionTarget({
+                                    payment: p,
+                                    decision: 'Rejected',
+                                    notes: p.adminNotes || '',
+                                    sendReceiptEmail: false
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {p.status === 'Verified' && (
+                              <button
+                                type="button"
+                                onClick={() => handleSendReceiptEmail(p)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                title="Send Official Receipt Email"
+                              >
+                                <Mail className="w-3.5 h-3.5" />
+                                <span>{p.receiptEmailCount ? 'Resend' : 'Email Receipt'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReceiptModalData({
+                                  invoiceNumber: p.invoiceNumber,
+                                  receiptNumber: p.receiptNumber,
+                                  referenceCode: p.referenceCode,
+                                  payerName: p.payerName,
+                                  payerEmail: p.payerEmail,
+                                  payerPhone: p.payerPhone,
+                                  payerCity: p.payerCity,
+                                  purpose: p.purpose,
+                                  amountPkr: p.amountPkr,
+                                  channel: p.channel,
+                                  transactionId: p.transactionId,
+                                  status: p.status,
+                                  verificationMethod: p.verificationMethod,
+                                  verifiedBy: p.verifiedBy,
+                                  verifiedAt: p.verifiedAt,
+                                  createdAt: p.createdAt
+                                })
+                              }
+                              className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-950 cursor-pointer"
+                              title="View / Print Official Invoice or Receipt"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            {isSuperOrAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePayment(p)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                title="Delete Payment Record"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: INCOMING EMAIL ALERTS FEED */}
+      {subTab === 'alerts' && (
+        <div className="space-y-4">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-serif font-bold text-base text-slate-900">
+                Captured Payment Alert Emails (Gmail Webhook Feed)
+              </h2>
+              <p className="text-xs text-slate-500">
+                Every Easypaisa, JazzCash, Raast, or bank alert forwarded by your Google Apps Script appears here automatically.
+              </p>
+            </div>
+            {isSuperOrAdmin && (
+              <button
+                type="button"
+                onClick={() => setShowTestEmailModal(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold cursor-pointer"
+              >
+                <Terminal className="w-3.5 h-3.5 text-amber-300" />
+                <span>Paste / Test Email Parser</span>
+              </button>
+            )}
+          </div>
+
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[11px]">
+                  <tr>
+                    <th className="py-3 px-4 font-semibold">Provider &amp; Time</th>
+                    <th className="py-3 px-4 font-semibold">Parsed Amount &amp; TID</th>
+                    <th className="py-3 px-4 font-semibold">Subject &amp; Alert Snippet</th>
+                    <th className="py-3 px-4 font-semibold">Match Status</th>
+                    <th className="py-3 px-4 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-700">
+                  {alerts.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-12 text-center text-slate-400">
+                        No payment emails captured yet. Configure the 24/7 Apps Script under &quot;24/7 Apps Script &amp; QR Setup&quot; or click &quot;Paste / Test Email Parser&quot;.
+                      </td>
+                    </tr>
+                  ) : (
+                    alerts.map(a => (
+                      <tr key={a.id} className="hover:bg-slate-50/70">
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span className="inline-block px-2 py-0.5 rounded bg-indigo-50 text-indigo-900 font-bold text-[10.5px] border border-indigo-100">
+                            {a.provider}
+                          </span>
+                          <span className="text-[10.5px] text-slate-500 block mt-1">
+                            {new Date(a.receivedAt).toLocaleString()}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <strong className="text-emerald-800 text-sm block tabular-nums">
+                            {a.parsedAmountPkr ? `PKR ${a.parsedAmountPkr.toLocaleString()}` : 'Amount not parsed'}
+                          </strong>
+                          <span className="font-mono text-[11px] text-slate-800 block mt-0.5">
+                            TID: {a.parsedTid || 'Not detected'}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 max-w-md">
+                          <strong className="text-slate-900 block truncate">{a.subject}</strong>
+                          <span className="text-[10.5px] text-slate-500 block truncate">From: {a.sender}</span>
+                          <p className="text-[11px] text-slate-600 line-clamp-2 mt-1">{a.bodySnippet}</p>
+                        </td>
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          {a.matchedStatus === 'Matched' ? (
+                            <div>
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" /> Matched
+                              </span>
+                              {a.matchedInvoiceNumber && (
+                                <span className="font-mono text-[10.5px] text-slate-600 block mt-1">
+                                  {a.matchedInvoiceNumber}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
+                              <Clock className="w-3 h-3" /> Unmatched
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1.5">
+                            {a.matchedStatus === 'Unmatched' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMatchingAlert(a);
+                                  setSelectedMatchPaymentId(pendingPaymentsList[0]?.id || '');
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 text-[11px] font-semibold cursor-pointer"
+                              >
+                                <Link2 className="w-3.5 h-3.5" />
+                                <span>Link to Invoice</span>
+                              </button>
+                            )}
+                            {isSuperOrAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAlert(a)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                title="Delete Alert"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: 24/7 APPS SCRIPT & MERCHANT CONFIGURATION */}
+      {subTab === 'setup' && config && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left: Ready-Made Google Apps Script + Credentials */}
+          <div className="lg:col-span-7 space-y-5">
+            <div className="bg-slate-950 text-white rounded-3xl p-6 space-y-5 shadow-xl border border-slate-800">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-4">
+                <div>
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-amber-300">
+                    <Sparkles className="w-3.5 h-3.5" /> Zero-Fee · Zero-Expiry · Runs 24/7 on Google Cloud
+                  </span>
+                  <h2 className="font-serif font-bold text-xl text-white mt-1">
+                    Gmail-to-NexGen Auto-Verification Script
+                  </h2>
+                  <p className="text-xs text-slate-300 mt-1">
+                    Forward Easypaisa, JazzCash, and bank notification emails automatically every minute — even when your laptop is closed.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleTestPing}
+                  disabled={pingingWebhook}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50 shrink-0"
+                >
+                  {pingingWebhook ? 'Pinging...' : 'Test Webhook Ping'}
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 block mb-1">
+                    Your Live Webhook URL
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={webhookUrl}
+                      className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-emerald-300 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('url', webhookUrl, 'Webhook URL')}
+                      className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer inline-flex items-center gap-1"
+                    >
+                      {copiedKey === 'url' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                </div>
+
+                {isSuperOrAdmin && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                        Webhook Secret Token (Private)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleRegenerateSecret}
+                        className="text-[10.5px] text-amber-300 hover:underline cursor-pointer"
+                      >
+                        Regenerate Secret
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type={showSecret ? 'text' : 'password'}
+                        readOnly
+                        value={config.webhookSecret}
+                        className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-amber-200 font-mono text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSecret(v => !v)}
+                        className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer"
+                      >
+                        {showSecret ? 'Hide' : 'Show'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopy('secret', config.webhookSecret, 'Webhook Secret')}
+                        className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        {copiedKey === 'secret' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <KeyRound className="w-3.5 h-3.5" />}
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Pre-filled Apps Script Code Box */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">
+                    Ready-to-Paste Google Apps Script (Pre-configured with your URL &amp; Secret)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy('script', generatedAppsScript, 'Google Apps Script')}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs cursor-pointer"
+                  >
+                    {copiedKey === 'script' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>Copy Full Script</span>
+                  </button>
+                </div>
+                <pre className="bg-slate-900 border border-slate-800 rounded-2xl p-4 text-[11px] font-mono text-slate-200 overflow-x-auto max-h-72 leading-relaxed">
+                  {generatedAppsScript}
+                </pre>
+              </div>
+
+              {/* Step-by-Step Setup Instructions */}
+              <div className="bg-white/5 border border-white/10 rounded-2xl p-4 space-y-2 text-xs text-slate-200">
+                <h3 className="font-bold text-amber-300 uppercase tracking-wider text-[11px]">
+                  3-Minute One-Time Setup Guide
+                </h3>
+                <ol className="list-decimal list-inside space-y-1.5 text-[11.5px] leading-relaxed">
+                  <li>
+                    Open <strong>script.google.com</strong> logged in with the Gmail account where your Easypaisa / bank payment notification emails arrive.
+                  </li>
+                  <li>
+                    Click <strong>New Project</strong>, delete any starter text in <code className="text-amber-200">Code.gs</code>, and paste the script copied above. Click Save.
+                  </li>
+                  <li>
+                    Select <code className="text-amber-200">authorizeAndTestWebhook</code> from the top dropdown and click <strong>Run</strong> once to grant Gmail &amp; URL Fetch permission.
+                  </li>
+                  <li>
+                    Open <strong>Triggers</strong> (clock icon on the left sidebar) → <strong>+ Add Trigger</strong> → Function: <code className="text-amber-200">forwardNewPaymentAlerts</code> → Event Source: <strong>Time-driven</strong> → <strong>Minutes timer</strong> → <strong>Every minute</strong> → Save!
+                  </li>
+                  <li>
+                    Make sure your Easypaisa Merchant / Bank app email notifications are enabled on this Gmail address. Done! Every new payment email will verify matching TIDs automatically.
+                  </li>
+                </ol>
+              </div>
+            </div>
+          </div>
+
+          {/* Right: Editable Fee & Merchant Settings */}
+          <div className="lg:col-span-5 space-y-5">
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-white rounded-3xl border border-slate-200 p-6 shadow-xs space-y-4 text-xs"
+            >
+              <div className="border-b border-slate-100 pb-3">
+                <h2 className="font-serif font-bold text-lg text-slate-900">
+                  Membership Fee &amp; Merchant QR Settings
+                </h2>
+                <p className="text-slate-500 mt-0.5">
+                  Shown live on the Membership Invoice, QR Payment Box, and Official Receipts.
+                </p>
+              </div>
+
+              <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div>
+                  <strong className="text-slate-900 block">Require Membership Fee Payment</strong>
+                  <span className="text-[11px] text-slate-500">Show QR invoice &amp; TID verification on Step 4</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.membershipFeeEnabled}
+                  onChange={e => setConfig({ ...config, membershipFeeEnabled: e.target.checked })}
+                  className="w-4 h-4 text-indigo-900 rounded cursor-pointer"
+                />
+              </div>
+
+              <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                <div>
+                  <strong className="text-emerald-950 block">Auto-Verify via Email Webhook</strong>
+                  <span className="text-[11px] text-emerald-800">Automatically approve when TID + PKR match email alert</span>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={config.autoVerifyEnabled}
+                  onChange={e => setConfig({ ...config, autoVerifyEnabled: e.target.checked })}
+                  className="w-4 h-4 text-emerald-700 rounded cursor-pointer"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Membership Fee (PKR)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={config.membershipFeePkr}
+                    onChange={e => setConfig({ ...config, membershipFeePkr: Number(e.target.value) || 2000 })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold text-indigo-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Easypaisa Merchant Till ID</label>
+                  <input
+                    type="text"
+                    value={config.merchantTillNumber}
+                    onChange={e => setConfig({ ...config, merchantTillNumber: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Merchant QR Title</label>
+                <input
+                  type="text"
+                  value={config.merchantAccountTitle}
+                  onChange={e => setConfig({ ...config, merchantAccountTitle: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Easypaisa Number</label>
+                  <input
+                    type="text"
+                    value={config.easypaisaNumber}
+                    onChange={e => setConfig({ ...config, easypaisaNumber: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Easypaisa Account Title</label>
+                  <input
+                    type="text"
+                    value={config.easypaisaTitle}
+                    onChange={e => setConfig({ ...config, easypaisaTitle: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">JazzCash / NayaPay Number</label>
+                  <input
+                    type="text"
+                    value={config.jazzcashNumber}
+                    onChange={e => setConfig({ ...config, jazzcashNumber: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">JazzCash Account Title</label>
+                  <input
+                    type="text"
+                    value={config.jazzcashTitle}
+                    onChange={e => setConfig({ ...config, jazzcashTitle: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Applicant Payment Instructions</label>
+                <textarea
+                  rows={3}
+                  value={config.instructionsText || ''}
+                  onChange={e => setConfig({ ...config, instructionsText: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+
+              {isSuperOrAdmin && (
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="w-full py-2.5 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white font-bold text-xs shadow-sm cursor-pointer disabled:opacity-50"
+                >
+                  {savingConfig ? 'Saving Configuration...' : 'Save Payment Gateway Settings'}
+                </button>
+              )}
+            </form>
+
+            {/* Merchant QR Preview Card */}
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 flex items-center gap-4">
+              <img
+                src={config.qrImageUrl || '/assets/donation-qr-easypaisa.png'}
+                alt="Easypaisa Merchant QR"
+                className="w-24 h-24 rounded-xl border border-slate-200 object-contain bg-white shrink-0"
+              />
+              <div className="text-xs space-y-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                  Active Merchant QR Code
+                </span>
+                <p className="font-bold text-slate-900">{config.merchantAccountTitle}</p>
+                <p className="font-mono text-slate-600">Till ID: {config.merchantTillNumber}</p>
+                <p className="text-[11px] text-slate-500">
+                  Users can scan directly or click &quot;Save QR to Gallery&quot; on mobile.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DECISION APPROVAL MODAL */}
+      {decisionTarget && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-serif font-bold text-lg text-slate-900">
+                {decisionTarget.decision === 'Verified' ? 'Approve & Verify Payment' : 'Reject Payment Record'}
+              </h3>
+              <button onClick={() => setDecisionTarget(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1">
+              <p className="font-mono font-bold text-indigo-950">{decisionTarget.payment.invoiceNumber}</p>
+              <p className="font-semibold text-slate-900">{decisionTarget.payment.payerName} — PKR {decisionTarget.payment.amountPkr.toLocaleString()}</p>
+              <p className="text-slate-500">TID: {decisionTarget.payment.transactionId || 'None'} · {decisionTarget.payment.channel}</p>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">Secretariat Note (Optional)</label>
+              <textarea
+                rows={2}
+                value={decisionTarget.notes}
+                onChange={e => setDecisionTarget({ ...decisionTarget, notes: e.target.value })}
+                placeholder="e.g. Verified against Easypaisa merchant statement..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300"
+              />
+            </div>
+
+            {decisionTarget.decision === 'Verified' && (
+              <label className="flex items-center gap-2 cursor-pointer p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 font-medium">
+                <input
+                  type="checkbox"
+                  checked={decisionTarget.sendReceiptEmail}
+                  onChange={e => setDecisionTarget({ ...decisionTarget, sendReceiptEmail: e.target.checked })}
+                />
+                <span>Automatically email Official Paid Receipt to {decisionTarget.payment.payerEmail}</span>
+              </label>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDecisionTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={savingDecision}
+                onClick={handleSubmitDecision}
+                className={`px-5 py-2 rounded-xl text-white font-bold cursor-pointer disabled:opacity-50 ${
+                  decisionTarget.decision === 'Verified'
+                    ? 'bg-emerald-700 hover:bg-emerald-800'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {savingDecision
+                  ? 'Saving...'
+                  : decisionTarget.decision === 'Verified'
+                  ? 'Confirm & Issue Official Receipt'
+                  : 'Confirm Rejection'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MANUAL PAYMENT ENTRY MODAL */}
+      {showManualModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl my-8 text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-serif font-bold text-lg text-slate-900">Record Manual Fee / Payment</h3>
+              <button onClick={() => setShowManualModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+            </div>
+
+            <form onSubmit={handleCreateManualPayment} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Payer Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={manualForm.payerName}
+                    onChange={e => setManualForm({ ...manualForm, payerName: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Email *</label>
+                  <input
+                    type="email"
+                    required
+                    value={manualForm.payerEmail}
+                    onChange={e => setManualForm({ ...manualForm, payerEmail: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Phone</label>
+                  <input
+                    type="text"
+                    value={manualForm.payerPhone}
+                    onChange={e => setManualForm({ ...manualForm, payerPhone: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Amount (PKR) *</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={manualForm.amountPkr}
+                    onChange={e => setManualForm({ ...manualForm, amountPkr: Number(e.target.value) })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Payment Channel</label>
+                  <select
+                    value={manualForm.channel}
+                    onChange={e => setManualForm({ ...manualForm, channel: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                  >
+                    <option value="Easypaisa Merchant QR">Easypaisa Merchant QR</option>
+                    <option value="Easypaisa Direct">Easypaisa Direct</option>
+                    <option value="JazzCash / NayaPay">JazzCash / NayaPay</option>
+                    <option value="Bank Transfer / Raast">Bank Transfer / Raast</option>
+                    <option value="Cash / Secretariat Receipt">Cash / Secretariat Receipt</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Transaction ID (TID)</label>
+                  <input
+                    type="text"
+                    value={manualForm.transactionId}
+                    onChange={e => setManualForm({ ...manualForm, transactionId: e.target.value })}
+                    placeholder="e.g. 45892019482"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Purpose</label>
+                  <input
+                    type="text"
+                    value={manualForm.purpose}
+                    onChange={e => setManualForm({ ...manualForm, purpose: e.target.value })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Status</label>
+                  <select
+                    value={manualForm.status}
+                    onChange={e => setManualForm({ ...manualForm, status: e.target.value as PaymentStatus })}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                  >
+                    <option value="Verified">Verified (Issue Receipt Immediately)</option>
+                    <option value="Pending Verification">Pending Verification</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setShowManualModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingManual}
+                  className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {savingManual ? 'Saving...' : 'Save Payment Record'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TEST EMAIL PARSER MODAL */}
+      {showTestEmailModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-4 shadow-2xl text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-serif font-bold text-lg text-slate-900">Paste / Test Email Parser</h3>
+                <p className="text-slate-500">Test how Easypaisa/JazzCash email text extracts Amount &amp; TID and matches pending invoices.</p>
+              </div>
+              <button onClick={() => setShowTestEmailModal(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+            </div>
+
+            <form onSubmit={handleIngestTestEmail} className="space-y-3">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Sender Email</label>
+                <input
+                  type="text"
+                  value={testEmailForm.sender}
+                  onChange={e => setTestEmailForm({ ...testEmailForm, sender: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Subject</label>
+                <input
+                  type="text"
+                  value={testEmailForm.subject}
+                  onChange={e => setTestEmailForm({ ...testEmailForm, subject: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Raw Email Body</label>
+                <textarea
+                  rows={4}
+                  value={testEmailForm.text}
+                  onChange={e => setTestEmailForm({ ...testEmailForm, text: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-[11px]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowTestEmailModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={testingEmail}
+                  className="px-5 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {testingEmail ? 'Parsing...' : 'Parse & Reconcile'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* LINK ALERT TO INVOICE MODAL */}
+      {matchingAlert && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl text-xs">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="font-serif font-bold text-lg text-slate-900">Link Email Alert to Invoice</h3>
+              <button onClick={() => setMatchingAlert(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+              <span className="font-bold text-indigo-950">{matchingAlert.provider}</span>
+              <p className="font-mono text-slate-900">
+                PKR {matchingAlert.parsedAmountPkr?.toLocaleString() || '?'} · TID: {matchingAlert.parsedTid || 'N/A'}
+              </p>
+            </div>
+            {pendingPaymentsList.length === 0 ? (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>No pending invoices currently waiting in queue.</span>
+              </div>
+            ) : (
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Select Target Invoice</label>
+                <select
+                  value={selectedMatchPaymentId}
+                  onChange={e => setSelectedMatchPaymentId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  {pendingPaymentsList.map(p => (
+                    <option key={p.id} value={p.id}>
+                      {p.invoiceNumber} — {p.payerName} (PKR {p.amountPkr.toLocaleString()})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setMatchingAlert(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 font-semibold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={matchingBusy || !selectedMatchPaymentId}
+                onClick={handleMatchAlert}
+                className="px-5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold cursor-pointer disabled:opacity-50"
+              >
+                {matchingBusy ? 'Linking...' : 'Verify & Link Invoice'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PAYMENT SCREENSHOT LIGHTBOX */}
+      {proofPreviewUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setProofPreviewUrl(null)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-lg w-full p-4 space-y-3 shadow-2xl"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-2">
+              <span className="font-serif font-bold text-sm text-slate-900 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" /> Payment Proof Screenshot
+              </span>
+              <button onClick={() => setProofPreviewUrl(null)} className="text-slate-500 hover:text-slate-900 cursor-pointer">✕</button>
+            </div>
+            <img
+              src={proofPreviewUrl}
+              alt="Payment Screenshot Proof"
+              className="w-full max-h-[75vh] object-contain rounded-2xl border border-slate-200 bg-slate-50"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* OFFICIAL RECEIPT MODAL */}
+      {receiptModalData && (
+        <PaymentReceiptModal receipt={receiptModalData} onClose={() => setReceiptModalData(null)} />
+      )}
+    </div>
+  );
+};

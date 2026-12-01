@@ -176,6 +176,17 @@ export async function initMongo(targetUri?: string): Promise<boolean> {
       await dbInstance.collection('donations').createIndex({ referenceCode: 1 });
       await dbInstance.collection('donations').createIndex({ status: 1 });
       await dbInstance.collection('donations').createIndex({ createdAt: -1 });
+      await dbInstance.collection('payments').createIndex({ id: 1 }, { unique: true });
+      await dbInstance.collection('payments').createIndex({ invoiceNumber: 1 });
+      await dbInstance.collection('payments').createIndex({ receiptNumber: 1 });
+      await dbInstance.collection('payments').createIndex({ transactionIdNormalized: 1 });
+      await dbInstance.collection('payments').createIndex({ status: 1 });
+      await dbInstance.collection('payments').createIndex({ createdAt: -1 });
+      await dbInstance.collection('paymentAlerts').createIndex({ id: 1 }, { unique: true });
+      await dbInstance.collection('paymentAlerts').createIndex({ messageId: 1 });
+      await dbInstance.collection('paymentAlerts').createIndex({ parsedTidNormalized: 1 });
+      await dbInstance.collection('paymentAlerts').createIndex({ matchedStatus: 1 });
+      await dbInstance.collection('paymentAlerts').createIndex({ receivedAt: -1 });
     } catch (idxErr) {
       console.warn('[MongoDB] Index creation notice:', idxErr);
     }
@@ -314,8 +325,11 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const appointmentLetters = await dbInstance.collection('appointmentLetters').find({}).sort({ issuedAt: -1 }).toArray();
     const eventRegistrations = await dbInstance.collection('eventRegistrations').find({}).sort({ createdAt: -1 }).toArray();
     const donations = await dbInstance.collection('donations').find({}).sort({ createdAt: -1 }).toArray();
+    const payments = await dbInstance.collection('payments').find({}).sort({ createdAt: -1 }).toArray();
+    const paymentAlerts = await dbInstance.collection('paymentAlerts').find({}).sort({ receivedAt: -1 }).limit(1000).toArray();
 
     const settingsDoc = await dbInstance.collection('settings').findOne({ _id: 'global_settings' as any });
+    const paymentConfigDoc = await dbInstance.collection('settings').findOne({ _id: 'payment_config' as any });
 
     // Strip MongoDB _id fields to preserve schema purity
     const stripMongoId = (arr: any[]) => arr.map(({ _id, ...rest }) => rest);
@@ -378,7 +392,10 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
       signatories: signatories.length > 0 ? (stripMongoId(signatories) as any) : (fallbackData.signatories || []),
       appointmentLetters: stripMongoId(appointmentLetters) as any,
       eventRegistrations: stripMongoId(eventRegistrations) as any,
-      donations: stripMongoId(donations) as any
+      donations: stripMongoId(donations) as any,
+      payments: stripMongoId(payments) as any,
+      paymentAlerts: stripMongoId(paymentAlerts) as any,
+      paymentConfig: paymentConfigDoc ? (({ _id, ...p }) => p)(paymentConfigDoc as any) : fallbackData.paymentConfig
     };
   } catch (err: any) {
     console.error('[MongoDB] Error loading collections from MongoDB, using fallback state:', err.message);
@@ -595,7 +612,9 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       signatories: schema.signatories || [],
       appointmentLetters: schema.appointmentLetters || [],
       eventRegistrations: schema.eventRegistrations || [],
-      donations: schema.donations || []
+      donations: schema.donations || [],
+      payments: schema.payments || [],
+      paymentAlerts: schema.paymentAlerts || []
     };
 
     for (const [colName, items] of Object.entries(collectionsMap)) {
@@ -636,6 +655,14 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       await dbInstance.collection('settings').updateOne(
         { _id: 'global_settings' as any },
         { $set: { ...cleanSettings, updatedAt: new Date() } },
+        { upsert: true }
+      );
+    }
+    if (schema.paymentConfig) {
+      const { _id, ...cleanPayCfg } = schema.paymentConfig as any;
+      await dbInstance.collection('settings').updateOne(
+        { _id: 'payment_config' as any },
+        { $set: { ...cleanPayCfg, updatedAt: new Date() } },
         { upsert: true }
       );
     }

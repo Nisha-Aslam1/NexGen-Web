@@ -46,6 +46,7 @@ export type AdminTab =
   | 'applications'
   | 'volunteers'
   | 'memberships'
+  | 'payments'
   | 'donations'
   | 'id-cards'
   | 'appointment-letters'
@@ -96,7 +97,7 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return tab !== 'users' && tab !== 'database';
   }
   if (norm === 'VOLUNTEER_MANAGER') {
-    return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'donations', 'id-cards', 'appointment-letters', 'contacts', 'email', 'activity'].includes(tab);
+    return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'payments', 'donations', 'id-cards', 'appointment-letters', 'contacts', 'email', 'activity'].includes(tab);
   }
   if (norm === 'CONTENT_MANAGER') {
     return ['dashboard', 'meetings', 'analytics', 'programs', 'events', 'news', 'team', 'gallery', 'faqs', 'donations', 'contacts', 'email', 'settings', 'activity'].includes(tab);
@@ -111,7 +112,7 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return ['dashboard', 'meetings', 'analytics', 'activity'].includes(tab);
   }
   if (norm === 'VIEWER') {
-    return ['dashboard', 'analytics', 'memberships', 'donations', 'id-cards', 'appointment-letters', 'activity'].includes(tab);
+    return ['dashboard', 'analytics', 'memberships', 'payments', 'donations', 'id-cards', 'appointment-letters', 'activity'].includes(tab);
   }
   return false;
 }
@@ -162,6 +163,7 @@ export function parsePathname(pathname: string, hash?: string): {
   if (clean === '/admin-login' || clean === '/login') return { page: 'admin-login' };
   if (clean === '/admin/meetings') return { page: 'admin', adminTab: 'meetings' };
   if (clean === '/admin/memberships') return { page: 'admin', adminTab: 'memberships' };
+  if (clean === '/admin/payments') return { page: 'admin', adminTab: 'payments' };
   if (clean === '/admin/donations') return { page: 'admin', adminTab: 'donations' };
   if (clean === '/admin/id-cards') return { page: 'admin', adminTab: 'id-cards' };
   if (clean === '/admin/appointment-letters') return { page: 'admin', adminTab: 'appointment-letters' };
@@ -252,6 +254,7 @@ interface AppContextType {
   lastSyncTime: Date;
   pendingApplicationsCount: number;
   pendingMembershipApplicationsCount: number;
+  pendingPaymentsCount: number;
   pendingDonationsCount: number;
   unreadContactsCount: number;
   triggerRealtimeSync: (forceFullRefresh?: boolean) => Promise<void>;
@@ -376,6 +379,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [lastSyncTime, setLastSyncTime] = useState<Date>(new Date());
   const [pendingApplicationsCount, setPendingApplicationsCount] = useState<number>(0);
   const [pendingMembershipApplicationsCount, setPendingMembershipApplicationsCount] = useState<number>(0);
+  const [pendingPaymentsCount, setPendingPaymentsCount] = useState<number>(0);
   const [pendingDonationsCount, setPendingDonationsCount] = useState<number>(0);
   const [unreadContactsCount, setUnreadContactsCount] = useState<number>(0);
 
@@ -415,6 +419,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           }
           if (typeof stats.pendingMembershipApplications === 'number') {
             setPendingMembershipApplicationsCount(stats.pendingMembershipApplications);
+          }
+          if (typeof stats.pendingPayments === 'number') {
+            setPendingPaymentsCount(stats.pendingPayments);
           }
           if (typeof stats.pendingDonations === 'number') {
             setPendingDonationsCount(stats.pendingDonations);
@@ -710,6 +717,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         lastSyncTime,
         pendingApplicationsCount,
         pendingMembershipApplicationsCount,
+        pendingPaymentsCount,
         pendingDonationsCount,
         unreadContactsCount,
         triggerRealtimeSync
