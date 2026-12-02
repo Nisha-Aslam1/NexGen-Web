@@ -12,7 +12,10 @@ import {
   CheckCircle2,
   Sliders,
   Users,
-  FileText
+  FileText,
+  Link2,
+  Copy,
+  Check
 } from 'lucide-react';
 import { Program } from '../../types.ts';
 import { ImageUploader } from '../common/ImageUploader.tsx';
@@ -32,6 +35,16 @@ export const AdminPrograms: React.FC = () => {
   const [designingProgram, setDesigningProgram] = useState<Program | null>(null);
   const [viewingRegistrationsProgram, setViewingRegistrationsProgram] = useState<Program | null>(null);
   const [showAllRegistrationsModal, setShowAllRegistrationsModal] = useState(false);
+  const [copiedProgId, setCopiedProgId] = useState<string | null>(null);
+
+  const handleCopyProgramFormLink = (prg: Program) => {
+    const origin = window.location.origin;
+    const link = `${origin}/programs/${prg.slug || prg.id}/form`;
+    navigator.clipboard.writeText(link);
+    setCopiedProgId(prg.id);
+    addToast(`Copied program form link: ${link}`, 'success');
+    setTimeout(() => setCopiedProgId(null), 2500);
+  };
 
   const openNewProgramModal = () => {
     setEditingProgram({
@@ -203,6 +216,27 @@ export const AdminPrograms: React.FC = () => {
                   title="View Applications Roster"
                 >
                   <Users className="w-3.5 h-3.5" /> Applicants
+                </button>
+                <button
+                  onClick={() => handleCopyProgramFormLink(prg)}
+                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg transition flex items-center gap-1 border ${
+                    copiedProgId === prg.id
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : 'text-indigo-700 bg-indigo-50/70 hover:bg-indigo-100 border-indigo-200'
+                  }`}
+                  title="Copy direct link for users to open this cohort application form directly"
+                >
+                  {copiedProgId === prg.id ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>Form Link</span>
+                    </>
+                  )}
                 </button>
               </div>
 

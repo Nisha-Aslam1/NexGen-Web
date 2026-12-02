@@ -142,6 +142,7 @@ export const EventFormDesignerModal: React.FC<EventFormDesignerModalProps> = ({
   const [mobilePane, setMobilePane] = useState<'builder' | 'preview'>('builder');
   const [saving, setSaving] = useState(false);
   const [applyingAll, setApplyingAll] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const selectedField = config.fields.find(f => f.id === selectedFieldId) || null;
 
@@ -388,6 +389,60 @@ export const EventFormDesignerModal: React.FC<EventFormDesignerModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Direct Link Bar */}
+        {(() => {
+          const origin = typeof window !== 'undefined' ? window.location.origin : '';
+          const directFormUrl = `${origin}/events/${event.slug || event.id}/form`;
+          return (
+            <div className="bg-indigo-50/70 border-b border-indigo-100 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shrink-0">
+              <div className="flex items-center gap-2 truncate min-w-0">
+                <span className="inline-flex items-center gap-1 font-bold text-indigo-950 shrink-0 text-[11px] uppercase tracking-wider">
+                  <Link2 className="w-3.5 h-3.5 text-indigo-700" />
+                  Direct Form Link:
+                </span>
+                <code className="bg-white px-2 py-0.5 rounded border border-indigo-200 text-indigo-900 font-mono text-[11px] truncate select-all">
+                  {directFormUrl}
+                </code>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(directFormUrl);
+                    setCopiedLink(true);
+                    addToast(`Copied direct event form link: ${directFormUrl}`, 'success');
+                    setTimeout(() => setCopiedLink(false), 2200);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white hover:bg-indigo-100 border border-indigo-200 text-indigo-950 font-semibold text-xs cursor-pointer shadow-xs transition"
+                >
+                  {copiedLink ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>Copied!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5 text-indigo-700" />
+                      <span>Copy Direct Link</span>
+                    </>
+                  )}
+                </button>
+                <a
+                  href={directFormUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="p-1.5 rounded-lg text-indigo-700 hover:text-indigo-950 hover:bg-indigo-100 transition flex items-center gap-1"
+                  title="Open live form in new tab"
+                >
+                  <Globe className="w-3.5 h-3.5" />
+                  <span className="text-[11px] font-semibold hidden sm:inline">Preview</span>
+                </a>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Preset Strip */}
         <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3 overflow-x-auto shrink-0">

@@ -146,11 +146,27 @@ export function parsePathname(pathname: string, hash?: string): {
   if (clean === '/about' || clean === '/about-us') return { page: 'about' };
   if (clean === '/programs') return { page: 'programs' };
   if (clean.startsWith('/programs/')) {
-    return { page: 'programs', programSlug: clean.replace('/programs/', '') };
+    const rawSlug = clean.replace('/programs/', '');
+    const isDirectForm = rawSlug.endsWith('/form') || rawSlug.endsWith('/register');
+    const slug = rawSlug.replace(/\/form$/, '').replace(/\/register$/, '');
+    if (isDirectForm) {
+      try {
+        sessionStorage.setItem('nexgen_focus_program_registration', slug);
+      } catch {}
+    }
+    return { page: 'programs', programSlug: slug };
   }
   if (clean === '/events' || clean === '/upcoming-events') return { page: 'events' };
   if (clean.startsWith('/events/')) {
-    return { page: 'events', eventSlug: clean.replace('/events/', '') };
+    const rawSlug = clean.replace('/events/', '');
+    const isDirectForm = rawSlug.endsWith('/form') || rawSlug.endsWith('/register');
+    const slug = rawSlug.replace(/\/form$/, '').replace(/\/register$/, '');
+    if (isDirectForm) {
+      try {
+        sessionStorage.setItem('nexgen_focus_event_registration', slug);
+      } catch {}
+    }
+    return { page: 'events', eventSlug: slug };
   }
   if (clean === '/news' || clean === '/news-and-updates') return { page: 'news' };
   if (clean.startsWith('/news/')) {

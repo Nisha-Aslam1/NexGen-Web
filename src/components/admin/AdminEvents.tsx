@@ -20,7 +20,11 @@ import {
   Mail,
   Sparkles,
   ShieldAlert,
-  ShieldCheck
+  ShieldCheck,
+  Link2,
+  Copy,
+  Check,
+  ExternalLink
 } from 'lucide-react';
 import {
   EventItem,
@@ -55,6 +59,16 @@ export const AdminEvents: React.FC = () => {
 
   const [designingEvent, setDesigningEvent] = useState<EventItem | null>(null);
   const [registrationsEvent, setRegistrationsEvent] = useState<EventItem | null>(null);
+  const [copiedFormEventId, setCopiedFormEventId] = useState<string | null>(null);
+
+  const handleCopyEventFormLink = (evt: EventItem) => {
+    const origin = window.location.origin;
+    const link = `${origin}/events/${evt.slug || evt.id}/form`;
+    navigator.clipboard.writeText(link);
+    setCopiedFormEventId(evt.id);
+    addToast(`Copied direct event form link: ${link}`, 'success');
+    setTimeout(() => setCopiedFormEventId(null), 2500);
+  };
 
   // Cross-event registrations ledger state
   const [allRegistrations, setAllRegistrations] = useState<EventRegistration[]>([]);
@@ -702,6 +716,28 @@ export const AdminEvents: React.FC = () => {
                       >
                         <Sliders className="w-3.5 h-3.5" />
                         <span>Design Form</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyEventFormLink(evt)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                          copiedFormEventId === evt.id
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                            : 'bg-indigo-50/70 hover:bg-indigo-100 text-indigo-900 border-indigo-200'
+                        }`}
+                        title="Copy direct link for users to open this event's registration form directly"
+                      >
+                        {copiedFormEventId === evt.id ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Link Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Link2 className="w-3.5 h-3.5 text-indigo-600" />
+                            <span>Form Link</span>
+                          </>
+                        )}
                       </button>
                       <button
                         type="button"

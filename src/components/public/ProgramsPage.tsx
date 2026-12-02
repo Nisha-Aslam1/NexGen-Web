@@ -46,6 +46,23 @@ export const ProgramsPage: React.FC = () => {
     if (selectedProgramSlug) {
       if (matchedProgram) {
         setActiveModalProgram(matchedProgram);
+        try {
+          const pending = sessionStorage.getItem('nexgen_focus_program_registration');
+          const isDirectFormUrl =
+            typeof window !== 'undefined' &&
+            (window.location.pathname.endsWith('/form') ||
+              window.location.pathname.endsWith('/register') ||
+              window.location.search.includes('form') ||
+              window.location.search.includes('register'));
+
+          if (
+            (pending && (pending === matchedProgram.id || pending === matchedProgram.slug)) ||
+            isDirectFormUrl
+          ) {
+            sessionStorage.removeItem('nexgen_focus_program_registration');
+            setApplyingProgram(matchedProgram);
+          }
+        } catch {}
       }
     } else {
       setActiveModalProgram(null);

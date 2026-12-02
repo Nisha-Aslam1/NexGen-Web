@@ -19,8 +19,10 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { ShortLink, ShortLinkCategory } from '../../types';
+import { useApp } from '../../context/AppContext';
 
 export const AdminShortLinks: React.FC = () => {
+  const { events, programs } = useApp();
   const [links, setLinks] = useState<ShortLink[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -408,6 +410,67 @@ export const AdminShortLinks: React.FC = () => {
             )}
 
             <form onSubmit={handleSubmit} className="space-y-4">
+              {!editingLink && (
+                <div className="p-3 bg-indigo-50/70 rounded-xl border border-indigo-100 space-y-2">
+                  <span className="text-[11px] font-bold text-indigo-950 uppercase tracking-wide block">
+                    ⚡ Quick Prefill from Form:
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    <div>
+                      <label className="text-[10px] font-semibold text-slate-500 block mb-0.5">Event Form:</label>
+                      <select
+                        defaultValue=""
+                        onChange={e => {
+                          const evtId = e.target.value;
+                          if (!evtId) return;
+                          const evt = events.find(x => x.id === evtId);
+                          if (!evt) return;
+                          const origin = window.location.origin;
+                          setTargetUrl(`${origin}/events/${evt.slug || evt.id}/form`);
+                          setTitle(`${evt.title} - Registration Form`);
+                          setCategory('Event Form');
+                          setCustomCode(evt.slug ? `${evt.slug}-form` : `event-${evt.id.slice(-4)}-form`);
+                        }}
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                      >
+                        <option value="">-- Choose Event --</option>
+                        {events.map(ev => (
+                          <option key={ev.id} value={ev.id}>
+                            {ev.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-semibold text-slate-500 block mb-0.5">Program Form:</label>
+                      <select
+                        defaultValue=""
+                        onChange={e => {
+                          const prgId = e.target.value;
+                          if (!prgId) return;
+                          const prg = programs.find(x => x.id === prgId);
+                          if (!prg) return;
+                          const origin = window.location.origin;
+                          setTargetUrl(`${origin}/programs/${prg.slug || prg.id}/form`);
+                          setTitle(`${prg.title} - Application Form`);
+                          setCategory('Program Form');
+                          setCustomCode(prg.slug ? `${prg.slug}-form` : `program-${prg.id.slice(-4)}-form`);
+                        }}
+                        className="w-full px-2 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                      >
+                        <option value="">-- Choose Program --</option>
+                        {programs.map(pr => (
+                          <option key={pr.id} value={pr.id}>
+                            {pr.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">Target URL *</label>
                 <input

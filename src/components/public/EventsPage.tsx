@@ -72,7 +72,19 @@ export const EventsPage: React.FC = () => {
       if (matchedEvent) {
         try {
           const pendingJumpId = sessionStorage.getItem('nexgen_focus_event_registration');
-          if (pendingJumpId && (pendingJumpId === matchedEvent.id || pendingJumpId === matchedEvent.slug)) {
+          const isDirectFormUrl =
+            typeof window !== 'undefined' &&
+            (window.location.pathname.endsWith('/form') ||
+              window.location.pathname.endsWith('/register') ||
+              window.location.search.includes('form') ||
+              window.location.search.includes('register') ||
+              window.location.hash.includes('form') ||
+              window.location.hash.includes('register'));
+
+          if (
+            (pendingJumpId && (pendingJumpId === matchedEvent.id || pendingJumpId === matchedEvent.slug)) ||
+            isDirectFormUrl
+          ) {
             sessionStorage.removeItem('nexgen_focus_event_registration');
             shouldJumpToRegistrationRef.current = true;
           }
