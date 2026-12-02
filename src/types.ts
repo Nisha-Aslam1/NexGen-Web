@@ -296,8 +296,65 @@ export interface EventRegistration {
   status: EventRegistrationStatus;
   checkedInAt?: string;
   notes?: string;
+  certificateId?: string;
+  certificateCode?: string;
+  certificateStatus?: EventCertificateStatus;
+  certificateIssuedAt?: string;
   createdAt: string;
   updatedAt?: string;
+}
+
+export type EventCertificateCategory =
+  | 'Participation'
+  | 'Achievement'
+  | 'Appreciation'
+  | 'Leadership'
+  | 'Speaker'
+  | 'Organizer';
+
+export type EventCertificateStatus = 'Active' | 'Revoked';
+
+export interface EventCertificate {
+  id: string;
+  certificateCode: string;
+  verificationToken: string;
+  eventId: string;
+  eventTitle: string;
+  eventCategory?: string;
+  eventDate: string;
+  eventLocation: string;
+  registrationId?: string;
+  registrationCode?: string;
+  recipientName: string;
+  recipientEmail?: string;
+  organization?: string;
+  city?: string;
+  certificateType: EventCertificateCategory;
+  roleLabel: string;
+  citationText?: string;
+  signatoryName: string;
+  signatoryTitle: string;
+  coSignatoryName?: string;
+  coSignatoryTitle?: string;
+  issuedBy?: string;
+  issuedByName?: string;
+  issuedAt: string;
+  status: EventCertificateStatus;
+  revokedAt?: string;
+  revokedBy?: string;
+  revokedByName?: string;
+  revokedReason?: string;
+  downloadCount: number;
+  lastEmailSentAt?: string;
+  updatedAt: string;
+}
+
+export interface PublicEventCertificateVerification {
+  found: boolean;
+  effectiveStatus: 'ACTIVE' | 'REVOKED' | 'NOT FOUND';
+  organizationName: string;
+  documentType: string;
+  certificate?: EventCertificate;
 }
 
 export type DonationStatus = 'Pending Verification' | 'Verified' | 'Receipt Sent' | 'Flagged';
@@ -449,6 +506,9 @@ export interface EventItem {
   registeredCount?: number;
   showCapacity?: boolean;
   waitlistEnabled?: boolean;
+  autoIssueCertificate?: boolean;
+  certificateDefaultType?: EventCertificateCategory;
+  certificateDefaultRole?: string;
   registrationForm?: EventRegistrationFormConfig;
   createdAt?: string;
   updatedAt?: string;
@@ -788,6 +848,12 @@ export interface Meeting {
   isLocked: boolean;
   activeParticipantCount?: number;
   totalParticipantCount?: number;
+  linkWithEvent?: boolean;
+  linkedEventId?: string;
+  linkedEventTitle?: string;
+  requireEventRegistration?: boolean;
+  minAttendanceMinutes?: number;
+  autoIssueCertificateOnAttendance?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -797,12 +863,20 @@ export interface MeetingParticipant {
   meetingId: string;
   userId?: string;
   displayName: string;
+  email?: string;
   role: ParticipantRole;
   joinedAt?: string;
   leftAt?: string;
   admissionStatus: AdmissionStatus;
   connectionStatus: ConnectionStatus;
   identity?: string;
+  eventRegistrationId?: string;
+  eventRegistrationCode?: string;
+  accumulatedSeconds?: number;
+  attendanceQualified?: boolean;
+  attendanceQualifiedAt?: string;
+  certificateId?: string;
+  certificateCode?: string;
 }
 
 export interface MeetingMessage {

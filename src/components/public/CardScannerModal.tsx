@@ -14,6 +14,7 @@ import {
   FileText
 } from 'lucide-react';
 import { VolunteerIdCardModal } from '../admin/VolunteerIdCardModal.tsx';
+import { EventCertificateModal } from '../shared/EventCertificateModal.tsx';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -72,7 +73,9 @@ function extractVerificationCode(rawInput: string): string {
   }
 
   // 3. Recognized NexGen credential code formats
-  const patternMatch = trimmed.match(/(?:NXG-[A-Z0-9]{4}-[A-Z0-9]{4,8}|NG-VOL-[A-Z0-9]+)/i);
+  const patternMatch = trimmed.match(
+    /(?:NXG-(?:CERT|EVT|MEM)-[A-Z0-9-]{4,}|NXG-[A-Z0-9]{4}-[A-Z0-9]{4,8}|NG-VOL-[A-Z0-9]+)/i
+  );
   if (patternMatch && patternMatch[0]) {
     return patternMatch[0].trim().toUpperCase();
   }
@@ -253,6 +256,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({ onClose, onV
   const [loadingVerify, setLoadingVerify] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string>('Verifying Scanned Credential...');
   const [showIdCardModal, setShowIdCardModal] = useState<boolean>(false);
+  const [showEventCertModal, setShowEventCertModal] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -469,7 +473,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({ onClose, onV
               .map(item => ('str' in item ? item.str : ''))
               .join(' ');
             const codeMatch = combinedText.match(
-              /(?:NXG-[A-Z0-9]{4}-[A-Z0-9]{4,8}|NG-VOL-[A-Z0-9]+)/i
+              /(?:NXG-(?:CERT|EVT|MEM)-[A-Z0-9-]{4,}|NXG-[A-Z0-9]{4}-[A-Z0-9]{4,8}|NG-VOL-[A-Z0-9]+)/i
             );
             if (codeMatch?.[0]) {
               foundRaw = codeMatch[0];
@@ -486,7 +490,7 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({ onClose, onV
             const meta = await pdfDoc.getMetadata();
             const metaStr = JSON.stringify(meta?.info || {});
             const metaMatch = metaStr.match(
-              /(?:NXG-[A-Z0-9]{4}-[A-Z0-9]{4,8}|NG-VOL-[A-Z0-9]+)/i
+              /(?:NXG-(?:CERT|EVT|MEM)-[A-Z0-9-]{4,}|NXG-[A-Z0-9]{4}-[A-Z0-9]{4,8}|NG-VOL-[A-Z0-9]+)/i
             );
             if (metaMatch?.[0]) {
               foundRaw = metaMatch[0];
@@ -560,6 +564,8 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({ onClose, onV
   const handleResetScan = () => {
     setSuccessCode(null);
     setVerifiedData(null);
+    setShowIdCardModal(false);
+    setShowEventCertModal(false);
     setError(null);
     scanningRef.current = true;
     setMode('camera');
@@ -623,12 +629,24 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({ onClose, onV
             <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800 space-y-3 text-xs text-slate-300">
               <div className="flex justify-between border-b border-slate-800/80 pb-2">
                 <span className="text-slate-400">Status</span>
-                <span className="font-semibold text-emerald-400">{verifiedData.status}</span>
+                <span className="font-semibold text-emerald-400">
+                  {verifiedData.eventCertificate
+                    ? `E-Certificate (${verifiedData.eventCertificate.status})`
+                    : verifiedData.status}
+                </span>
               </div>
-              <div className="flex justify-between border-b border-slate-800/80 pb-2">
-                <span className="text-slate-400">Assigned Role</span>
-                <span className="font-semibold text-white">
-                  {verifiedData.assignedRole || 'Member NexGen Council'}
+              <div className="flex justify-between border-b border-slate-800/80 pb-2 gap-3">
+                <span className="text-slate-400 shrink-0">
+                  {verifiedData.eventCertificate || verifiedData.applicationType === 'event_registration'
+                    ? 'Event / Program'
+                    : 'Assigned Role'}
+                </span>
+                <span className="font-semibold text-white text-right">
+                  {verifiedData.eventCertificate
+                    ? `${verifiedData.eventCertificate.eventTitle} · ${verifiedData.eventCertificate.roleLabel}`
+                    : verifiedData.applicationType === 'event_registration'
+                    ? `${verifiedData.assignedProgram || 'Council Event'} (${verifiedData.assignedRole || 'Delegate'})`
+                    : (verifiedData.assignedRole || 'Member NexGen Council')}
                 </span>
               </div>
               <div className="flex justify-between border-b border-slate-800/80 pb-2">
@@ -637,21 +655,38 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({ onClose, onV
                   {verifiedData.city || 'National Chapter'}
                 </span>
               </div>
-              <div className="flex justify-between">
-                <span className="text-slate-400">Phone Verified</span>
-                <span className="font-semibold text-white">{verifiedData.phone || 'Yes'}</span>
-              </div>
+              {verifiedData.applicationType !== 'event_certificate' && (
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Phone Verified</span>
+                  <span className="font-semibold text-white">{verifiedData.phone || 'Yes'}</span>
+                </div>
+              )}
             </div>
 
             <div className="flex flex-col sm:flex-row items-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowIdCardModal(true)}
-                className="w-full sm:flex-1 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-colors"
-              >
-                <Award className="w-4 h-4" />
-                <span>View Official ID Card Record</span>
-              </button>
+              {verifiedData.eventCertificate ? (
+                <button
+                  type="button"
+                  onClick={() => setShowEventCertModal(true)}
+                  className="w-full sm:flex-1 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-colors"
+                >
+                  <Award className="w-4 h-4" />
+                  <span>View &amp; Download Official E-Certificate</span>
+                </button>
+              ) : verifiedData.applicationType === 'event_registration' ? (
+                <div className="w-full sm:flex-1 py-3 px-4 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 font-semibold text-xs text-center">
+                  Event Delegate Pass Verified · {verifiedData.eventRegistration?.status || 'Confirmed'}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setShowIdCardModal(true)}
+                  className="w-full sm:flex-1 py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg transition-colors"
+                >
+                  <Award className="w-4 h-4" />
+                  <span>View Official ID Card Record</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleResetScan}
@@ -783,6 +818,13 @@ export const CardScannerModal: React.FC<CardScannerModalProps> = ({ onClose, onV
           isPhotoLocked={Boolean(verifiedData.idCardPhotoLocked)}
           issuedAt={verifiedData.idCardIssuedAt}
           onClose={() => setShowIdCardModal(false)}
+        />
+      )}
+      {showEventCertModal && verifiedData?.eventCertificate && (
+        <EventCertificateModal
+          certificate={verifiedData.eventCertificate}
+          isAdmin={false}
+          onClose={() => setShowEventCertModal(false)}
         />
       )}
     </div>

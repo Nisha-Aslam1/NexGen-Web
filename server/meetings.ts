@@ -2,7 +2,7 @@ import express, { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { db } from './db.ts';
-import { Meeting } from '../src/types.ts';
+import { EventCertificate, Meeting } from '../src/types.ts';
 
 export const meetingsRouter = express.Router();
 
@@ -401,11 +401,31 @@ meetingsRouter.post('/meetings', (req: Request, res: Response) => {
     screenShareEnabled,
     startWithAudioMuted,
     startWithVideoMuted,
-    maxParticipants
+    maxParticipants,
+    linkWithEvent,
+    linkedEventId,
+    requireEventRegistration,
+    minAttendanceMinutes,
+    autoIssueCertificateOnAttendance
   } = req.body;
 
   if (!title || !title.trim()) {
     return res.status(400).json({ error: 'Meeting title is required' });
+  }
+
+  let resolvedEventTitle: string | undefined;
+  let resolvedEventId: string | undefined;
+  const shouldLinkEvent = Boolean(linkWithEvent);
+  if (shouldLinkEvent) {
+    if (!linkedEventId || !String(linkedEventId).trim()) {
+      return res.status(400).json({ error: 'Please select an Event to link with this meeting.' });
+    }
+    const matchedEvt = db.getEventBySlug(String(linkedEventId).trim());
+    if (!matchedEvt) {
+      return res.status(404).json({ error: 'Selected event not found.' });
+    }
+    resolvedEventId = matchedEvt.id;
+    resolvedEventTitle = matchedEvt.title;
   }
 
   const meeting = db.createMeeting({
@@ -422,7 +442,15 @@ meetingsRouter.post('/meetings', (req: Request, res: Response) => {
     startWithAudioMuted: Boolean(startWithAudioMuted),
     startWithVideoMuted: Boolean(startWithVideoMuted),
     maxParticipants: clampMaxParticipants(maxParticipants, 50),
-    status: 'Scheduled'
+    status: 'Scheduled',
+    linkWithEvent: shouldLinkEvent,
+    linkedEventId: resolvedEventId,
+    linkedEventTitle: resolvedEventTitle,
+    requireEventRegistration: shouldLinkEvent ? requireEventRegistration !== false : undefined,
+    minAttendanceMinutes: shouldLinkEvent ? minAttendanceMinutes : undefined,
+    autoIssueCertificateOnAttendance: shouldLinkEvent
+      ? autoIssueCertificateOnAttendance !== false
+      : undefined
   });
 
   res.status(201).json({
@@ -471,6 +499,37 @@ meetingsRouter.patch('/meetings/:id', (req: Request, res: Response) => {
       patchUpdates.maxParticipants,
       meeting.maxParticipants || 50
     );
+  }
+  if (patchUpdates.linkWithEvent !== undefined) {
+    if (patchUpdates.linkWithEvent) {
+      const targetEventId = String(patchUpdates.linkedEventId || meeting.linkedEventId || '').trim();
+      if (!targetEventId) {
+        return res.status(400).json({ error: 'Please select an Event to link with this meeting.' });
+      }
+      const matchedEvt = db.getEventBySlug(targetEventId);
+      if (!matchedEvt) {
+        return res.status(404).json({ error: 'Selected event not found.' });
+      }
+      patchUpdates.linkWithEvent = true;
+      patchUpdates.linkedEventId = matchedEvt.id;
+      patchUpdates.linkedEventTitle = matchedEvt.title;
+      const parsedMin = Number(patchUpdates.minAttendanceMinutes ?? meeting.minAttendanceMinutes ?? 5);
+      patchUpdates.minAttendanceMinutes = Number.isFinite(parsedMin)
+        ? Math.max(0, Math.min(240, Math.round(parsedMin)))
+        : 5;
+      patchUpdates.requireEventRegistration =
+        patchUpdates.requireEventRegistration !== undefined
+          ? Boolean(patchUpdates.requireEventRegistration)
+          : meeting.requireEventRegistration !== false;
+      patchUpdates.autoIssueCertificateOnAttendance =
+        patchUpdates.autoIssueCertificateOnAttendance !== undefined
+          ? Boolean(patchUpdates.autoIssueCertificateOnAttendance)
+          : meeting.autoIssueCertificateOnAttendance !== false;
+    } else {
+      patchUpdates.linkWithEvent = false;
+      patchUpdates.linkedEventId = undefined;
+      patchUpdates.linkedEventTitle = undefined;
+    }
   }
 
   const updated = db.updateMeeting(meeting.id, patchUpdates);
@@ -563,7 +622,7 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
     }
   }
 
-  const { password, displayName, email, participantId } = req.body || {};
+  const { password, displayName, email, participantId, eventPassCode } = req.body || {};
 
   // Verify Password / PIN for guests if required (authenticated hosts/admins bypass)
   if (meeting.hasPassword && !isHost) {
@@ -577,13 +636,62 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
     return res.status(403).json({ error: 'Meeting is locked by host. No new participants can join.' });
   }
 
-  const finalDisplayName = (dbUser?.name || user?.name || displayName || 'Guest Participant').trim();
-  const finalEmail = (dbUser?.email || email || '').trim();
-  const identity = user?.userId || participantId || `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const cleanInputEmail = (dbUser?.email || email || '').trim().toLowerCase();
+  const cleanPassCode = typeof eventPassCode === 'string' ? eventPassCode.trim().toUpperCase() : '';
+
+  let matchedRegistration: ReturnType<typeof db.getEventRegistrationByCode> | null = null;
+  if (meeting.linkWithEvent && meeting.linkedEventId) {
+    const eventRegs = db.getEventRegistrations(meeting.linkedEventId);
+    matchedRegistration =
+      (cleanPassCode
+        ? eventRegs.find(r => r.registrationCode.toUpperCase() === cleanPassCode) || null
+        : null) ||
+      (cleanInputEmail
+        ? eventRegs.find(r => r.email.toLowerCase() === cleanInputEmail) || null
+        : null);
+
+    if (!isHost && meeting.requireEventRegistration !== false) {
+      if (!matchedRegistration) {
+        return res.status(403).json({
+          error:
+            'This online session is linked to an official NexGen Council event. Please enter your Delegate Pass Code (NXG-EVT-...) or registered email address to join.',
+          requiresEventPass: true
+        });
+      }
+      if (matchedRegistration.status === 'Cancelled') {
+        return res.status(403).json({
+          error: 'Your delegate registration for this event was cancelled and cannot join this session.',
+          requiresEventPass: true
+        });
+      }
+      if (matchedRegistration.status === 'Waitlisted') {
+        return res.status(403).json({
+          error: 'Your registration is currently on the priority waitlist for this event.',
+          requiresEventPass: true
+        });
+      }
+    }
+  }
+
+  const finalDisplayName = (
+    dbUser?.name ||
+    user?.name ||
+    displayName ||
+    matchedRegistration?.fullName ||
+    'Guest Participant'
+  ).trim();
+  const finalEmail = (matchedRegistration?.email || dbUser?.email || email || '').trim();
+  const identity =
+    user?.userId ||
+    participantId ||
+    (matchedRegistration ? `reg_${matchedRegistration.id}` : `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
 
   const allParticipants = db.getMeetingParticipants(meeting.id);
   const existingParticipant = allParticipants.find(
-    p => p.identity === identity || (user?.userId && p.userId === user.userId)
+    p =>
+      p.identity === identity ||
+      (user?.userId && p.userId === user.userId) ||
+      (matchedRegistration && p.eventRegistrationId === matchedRegistration.id)
   );
   const runtimeState = getRuntimeState(meeting.id);
   if (
@@ -617,10 +725,13 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
       const pRecord = db.upsertMeetingParticipant(meeting.id, {
         userId: user?.userId,
         displayName: finalDisplayName,
+        email: finalEmail,
         role: 'participant',
         admissionStatus: 'waiting',
         connectionStatus: 'waiting',
-        identity
+        identity,
+        eventRegistrationId: matchedRegistration?.id,
+        eventRegistrationCode: matchedRegistration?.registrationCode
       });
 
       broadcastRoomEvent(meeting.id, { type: 'waiting_updated' });
@@ -631,6 +742,7 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
         identity,
         displayName: finalDisplayName,
         email: finalEmail,
+        eventRegistrationCode: matchedRegistration?.registrationCode,
         meeting: toPublicMeeting(meeting)
       });
     }
@@ -647,11 +759,18 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
   const pRecord = db.upsertMeetingParticipant(meeting.id, {
     userId: user?.userId,
     displayName: finalDisplayName,
+    email: finalEmail,
     role: resolvedRole,
     admissionStatus: 'admitted',
     connectionStatus: 'connected',
-    identity
+    identity,
+    eventRegistrationId: matchedRegistration?.id,
+    eventRegistrationCode: matchedRegistration?.registrationCode
   });
+
+  if (meeting.linkWithEvent && Number(meeting.minAttendanceMinutes ?? 5) === 0 && matchedRegistration) {
+    db.evaluateAndProcessMeetingAttendance(meeting.id, pRecord.id);
+  }
 
   broadcastRoomEvent(meeting.id, { type: 'participants_updated' });
 
@@ -664,6 +783,7 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
     identity,
     displayName: finalDisplayName,
     email: finalEmail,
+    eventRegistrationCode: matchedRegistration?.registrationCode,
     ...jitsiConfig
   });
 });
@@ -716,6 +836,9 @@ meetingsRouter.post('/meetings/:id/admit', (req: Request, res: Response) => {
     const toAdmit = waiting.slice(0, remainingSlots);
     toAdmit.forEach(p => {
       db.updateParticipantAdmission(meeting.id, p.id, 'admitted');
+      if (meeting.linkWithEvent && Number(meeting.minAttendanceMinutes ?? 5) === 0) {
+        db.evaluateAndProcessMeetingAttendance(meeting.id, p.id);
+      }
     });
     broadcastRoomEvent(meeting.id, {
       type: 'admission_updated',
@@ -747,6 +870,10 @@ meetingsRouter.post('/meetings/:id/admit', (req: Request, res: Response) => {
   const updatedP = db.updateParticipantAdmission(meeting.id, participantId, 'admitted');
   if (!updatedP) {
     return res.status(404).json({ error: 'Participant not found in waiting room' });
+  }
+
+  if (meeting.linkWithEvent && Number(meeting.minAttendanceMinutes ?? 5) === 0) {
+    db.evaluateAndProcessMeetingAttendance(meeting.id, updatedP.id);
   }
 
   broadcastRoomEvent(meeting.id, {
@@ -1317,6 +1444,19 @@ meetingsRouter.post('/meetings/:id/end', (req: Request, res: Response) => {
 
   db.markAllMeetingParticipantsDisconnected(meeting.id);
   db.updateMeeting(meeting.id, { status: 'Ended', actualEnd: new Date().toISOString() });
+
+  let evalSummary: { qualified: number; issued: number } | undefined;
+  if (meeting.linkWithEvent && meeting.linkedEventId) {
+    const evalRes = db.evaluateAndProcessMeetingAttendance(meeting.id, undefined, {
+      actorId: user.userId,
+      actorName: user.name || user.username
+    });
+    evalSummary = {
+      qualified: evalRes.qualified.length,
+      issued: evalRes.newlyIssued.length
+    };
+  }
+
   const state = getRuntimeState(meeting.id);
   state.raisedHands.clear();
   state.participantMediaState.clear();
@@ -1328,7 +1468,10 @@ meetingsRouter.post('/meetings/:id/end', (req: Request, res: Response) => {
     endedBy: user.name || user.username
   });
 
-  res.json({ message: 'Meeting ended for everyone' });
+  res.json({
+    message: 'Meeting ended for everyone',
+    ...(evalSummary ? { attendanceSummary: evalSummary } : {})
+  });
 });
 
 // 14. POST /api/meetings/:id/kick - Host / Co-Host remove participant
@@ -1399,6 +1542,14 @@ meetingsRouter.post('/meetings/:id/leave', (req: Request, res: Response) => {
     )
   );
 
+  let leaveAttendance:
+    | {
+        totalDurationSeconds: number;
+        qualified: boolean;
+        certificate?: EventCertificate;
+      }
+    | undefined;
+
   if (keys.length > 0) {
     const state = getRuntimeState(meeting.id);
     clearDisconnectGraceTimer(state, ...keys);
@@ -1409,6 +1560,26 @@ meetingsRouter.post('/meetings/:id/leave', (req: Request, res: Response) => {
       }
       state.raisedHands.delete(key);
     }
+    if (meeting.linkWithEvent && meeting.linkedEventId) {
+      for (const key of keys) {
+        db.evaluateAndProcessMeetingAttendance(meeting.id, key);
+      }
+      const pMatch = db
+        .getMeetingParticipants(meeting.id)
+        .find(p => keys.includes(p.identity || '') || keys.includes(p.id) || keys.includes(p.userId || ''));
+      if (pMatch) {
+        const cert = pMatch.certificateId
+          ? db.getEventCertificateById(pMatch.certificateId)
+          : pMatch.eventRegistrationId
+          ? db.getEventCertificateByRegistrationId(pMatch.eventRegistrationId)
+          : null;
+        leaveAttendance = {
+          totalDurationSeconds: db.getParticipantTotalSeconds(pMatch),
+          qualified: Boolean(pMatch.attendanceQualified),
+          certificate: cert || undefined
+        };
+      }
+    }
     if (anyMarked) {
       broadcastRoomEvent(meeting.id, {
         type: 'hand_updated',
@@ -1417,7 +1588,7 @@ meetingsRouter.post('/meetings/:id/leave', (req: Request, res: Response) => {
       broadcastRoomEvent(meeting.id, { type: 'participants_updated' });
     }
   }
-  res.json({ ok: true });
+  res.json({ ok: true, ...(leaveAttendance ? { attendance: leaveAttendance } : {}) });
 });
 
 // 14c. GET /api/meetings/:id/events - Real-time SSE stream for instant meeting controls & sync
@@ -1516,6 +1687,9 @@ meetingsRouter.get('/meetings/:id/events', (req: Request, res: Response) => {
           if (!reconnected) {
             const marked = db.markParticipantLeft(meeting.id, identity);
             if (marked) {
+              if (meeting.linkWithEvent && meeting.linkedEventId) {
+                db.evaluateAndProcessMeetingAttendance(meeting.id, identity);
+              }
               runtime.raisedHands.delete(identity);
               runtime.participantMediaState.delete(identity);
               broadcastRoomEvent(meeting.id, {
@@ -1540,8 +1714,13 @@ meetingsRouter.get('/meetings/:id/live-state', (req: Request, res: Response) => 
 
   const identity = typeof req.query.identity === 'string' ? req.query.identity : '';
   const { authorized } = isRoomHostOrCoHost(req, meeting);
-  const participants = db.getMeetingParticipants(meeting.id);
   const isEnded = meeting.status === 'Ended' || meeting.status === 'Cancelled';
+
+  if (meeting.linkWithEvent && meeting.linkedEventId && identity && !isEnded) {
+    db.evaluateAndProcessMeetingAttendance(meeting.id, identity);
+  }
+
+  const participants = db.getMeetingParticipants(meeting.id);
   const activeParticipants = isEnded
     ? []
     : participants.filter(p => p.admissionStatus === 'admitted' && p.connectionStatus !== 'disconnected');
@@ -1561,6 +1740,34 @@ meetingsRouter.get('/meetings/:id/live-state', (req: Request, res: Response) => 
       selfRecord?.admissionStatus === 'waiting'
   );
 
+  let selfAttendance:
+    | {
+        linkedEventTitle?: string;
+        eventRegistrationCode?: string;
+        totalSeconds: number;
+        requiredSeconds: number;
+        qualified: boolean;
+        certificate?: EventCertificate;
+      }
+    | undefined;
+  if (meeting.linkWithEvent && selfRecord) {
+    const totalSeconds = db.getParticipantTotalSeconds(selfRecord);
+    const requiredSeconds = Math.max(0, Math.round(Number(meeting.minAttendanceMinutes ?? 5) * 60));
+    const cert = selfRecord.certificateId
+      ? db.getEventCertificateById(selfRecord.certificateId)
+      : selfRecord.eventRegistrationId
+      ? db.getEventCertificateByRegistrationId(selfRecord.eventRegistrationId)
+      : null;
+    selfAttendance = {
+      linkedEventTitle: meeting.linkedEventTitle,
+      eventRegistrationCode: selfRecord.eventRegistrationCode,
+      totalSeconds,
+      requiredSeconds,
+      qualified: Boolean(selfRecord.attendanceQualified || (selfRecord.eventRegistrationId && totalSeconds >= requiredSeconds)),
+      certificate: cert || undefined
+    };
+  }
+
   res.json({
     meeting: toPublicMeeting(meeting),
     participants: activeParticipants,
@@ -1578,7 +1785,8 @@ meetingsRouter.get('/meetings/:id/live-state', (req: Request, res: Response) => 
     whiteboardElementCount: runtime.whiteboard.elements.length,
     selfRole: selfRecord?.role || (isMeetingModerator((req as any).user, meeting) ? 'host' : 'participant'),
     isKicked,
-    isMovedToWaiting
+    isMovedToWaiting,
+    ...(selfAttendance ? { selfAttendance } : {})
   });
 });
 
@@ -1591,12 +1799,55 @@ meetingsRouter.get('/meetings/:id/participants', (req: Request, res: Response) =
   const includeAll = req.query.all === 'true';
   const all = db.getMeetingParticipants(meeting.id);
   const isEnded = meeting.status === 'Ended' || meeting.status === 'Cancelled';
-  const participants = includeAll
+  const baseList = includeAll
     ? all
     : isEnded
     ? []
     : all.filter(p => p.admissionStatus === 'admitted' && p.connectionStatus !== 'disconnected');
+  const participants = baseList.map(p => ({
+    ...p,
+    totalDurationSeconds: db.getParticipantTotalSeconds(p)
+  }));
   res.json({ participants });
+});
+
+// 15b. POST /api/meetings/:id/issue-qualified-certificates - Host sync attendance & issue E-Certificates
+meetingsRouter.post('/meetings/:id/issue-qualified-certificates', (req: Request, res: Response) => {
+  const meeting = db.getMeetingById(req.params.id);
+  if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
+
+  const user = (req as any).user;
+  if (!user || !isMeetingModerator(user, meeting)) {
+    return res.status(403).json({ error: 'Only the meeting host or administrator can issue session certificates.' });
+  }
+
+  if (!meeting.linkWithEvent || !meeting.linkedEventId) {
+    return res.status(400).json({ error: 'This meeting is not linked to an Event.' });
+  }
+
+  const rawOverrideMins = req.body?.minAttendanceMinutes;
+  const minSecondsOverride =
+    rawOverrideMins !== undefined && Number.isFinite(Number(rawOverrideMins))
+      ? Math.max(0, Math.round(Number(rawOverrideMins) * 60))
+      : undefined;
+
+  const result = db.evaluateAndProcessMeetingAttendance(meeting.id, undefined, {
+    actorId: user.userId,
+    actorName: user.name || user.username,
+    forceIssue: true,
+    minSecondsOverride
+  });
+
+  res.json({
+    ok: true,
+    qualifiedCount: result.qualified.length,
+    newlyIssuedCount: result.newlyIssued.length,
+    certificates: result.newlyIssued,
+    message:
+      result.newlyIssued.length > 0
+        ? `Issued ${result.newlyIssued.length} new Official E-Certificate(s) for verified session attendees.`
+        : `All ${result.qualified.length} qualified session attendee(s) already have their E-Certificates.`
+  });
 });
 
 // 16. GET /api/meetings/:id/messages - Get meeting chat messages

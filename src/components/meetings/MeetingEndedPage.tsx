@@ -1,12 +1,17 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext.tsx';
-import { CheckCircle2, Home, RotateCcw, LayoutDashboard } from 'lucide-react';
+import { CheckCircle2, Home, RotateCcw, LayoutDashboard, Award, ExternalLink } from 'lucide-react';
+import { EventCertificateModal } from '../shared/EventCertificateModal.tsx';
+import { EventCertificate } from '../../types.ts';
+import type { SelfAttendanceInfo } from './LiveMeetingRoom.tsx';
 
 interface MeetingEndedProps {
+  meeting?: any;
   meetingTitle?: string;
   roomSlug?: string;
   durationSeconds?: number;
   reason?: string;
+  attendanceSummary?: SelfAttendanceInfo | null;
   onRejoin?: () => void;
 }
 
@@ -21,18 +26,31 @@ function formatDuration(secs?: number): string {
 }
 
 export const MeetingEndedPage: React.FC<MeetingEndedProps> = ({
+  meeting,
   meetingTitle,
   roomSlug,
   durationSeconds,
   reason,
+  attendanceSummary,
   onRejoin
 }) => {
   const { currentUser, setActivePage, setAdminTab } = useApp();
+  const [activeCertificate, setActiveCertificate] = useState<EventCertificate | null>(null);
 
   const handleBackToDashboard = () => {
     setAdminTab('meetings');
     setActivePage('admin');
   };
+
+  const showAttendanceCard = Boolean(
+    meeting?.linkWithEvent &&
+      attendanceSummary &&
+      (attendanceSummary.eventRegistrationCode || attendanceSummary.certificate || attendanceSummary.qualified)
+  );
+  const minMinutesRequired = Math.max(
+    1,
+    Math.round((attendanceSummary?.requiredSeconds ?? (meeting?.minAttendanceMinutes ?? 5) * 60) / 60)
+  );
 
   return (
     <div className="min-h-dvh bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6 pb-[calc(1rem+env(safe-area-inset-bottom))] text-center">
@@ -61,6 +79,100 @@ export const MeetingEndedPage: React.FC<MeetingEndedProps> = ({
               <div className="flex items-center justify-between text-slate-400">
                 <span>Session Time</span>
                 <span className="font-mono text-amber-300 tabular-nums">{formatDuration(durationSeconds)}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {showAttendanceCard && attendanceSummary && (
+          <div
+            className={`p-4 rounded-2xl border text-left text-xs space-y-3 ${
+              attendanceSummary.certificate || attendanceSummary.qualified
+                ? 'bg-emerald-950/35 border-emerald-500/35'
+                : 'bg-amber-950/25 border-amber-500/30'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-white">
+                <Award
+                  className={`w-4 h-4 shrink-0 ${
+                    attendanceSummary.certificate || attendanceSummary.qualified
+                      ? 'text-emerald-400'
+                      : 'text-amber-400'
+                  }`}
+                />
+                <span>
+                  {attendanceSummary.certificate
+                    ? 'Official E-Certificate Issued'
+                    : attendanceSummary.qualified
+                    ? 'Session Attendance Verified'
+                    : 'Session Attendance Recorded'}
+                </span>
+              </div>
+              {attendanceSummary.eventRegistrationCode && (
+                <code className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 text-slate-200 border border-slate-700">
+                  {attendanceSummary.eventRegistrationCode}
+                </code>
+              )}
+            </div>
+
+            {attendanceSummary.certificate ? (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-emerald-200 leading-relaxed">
+                  Your attendance for <strong>{attendanceSummary.linkedEventTitle || meeting?.linkedEventTitle}</strong> has been verified. Certificate ID:{' '}
+                  <code className="font-mono font-bold text-amber-300">{attendanceSummary.certificate.certificateCode}</code>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveCertificate(attendanceSummary.certificate!)}
+                  className="w-full min-h-[42px] py-2.5 px-4 bg-[#D4AF37] hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                >
+                  <Award className="w-4 h-4" />
+                  <span>View &amp; Download Official E-Certificate</span>
+                </button>
+              </div>
+            ) : attendanceSummary.qualified ? (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-emerald-200 leading-relaxed">
+                  You met the attendance requirement. Your Official E-Certificate will appear on the verification portal once finalized by the organizer.
+                </p>
+                {attendanceSummary.eventRegistrationCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        sessionStorage.setItem('nexgen_track_prefill_code', attendanceSummary.eventRegistrationCode!);
+                      } catch {}
+                      setActivePage('track');
+                    }}
+                    className="w-full min-h-[40px] py-2 px-3 bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Track Pass &amp; E-Certificate Status</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                  Tracked session time: <strong>{formatDuration(attendanceSummary.totalSeconds)}</strong>. Minimum{' '}
+                  <strong>{minMinutesRequired} min</strong> verified attendance is required for automatic E-Certificate issuance.
+                </p>
+                {attendanceSummary.eventRegistrationCode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        sessionStorage.setItem('nexgen_track_prefill_code', attendanceSummary.eventRegistrationCode!);
+                      } catch {}
+                      setActivePage('track');
+                    }}
+                    className="w-full min-h-[40px] py-2 px-3 bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Check Pass Status on Portal</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -100,6 +212,14 @@ export const MeetingEndedPage: React.FC<MeetingEndedProps> = ({
           </div>
         </div>
       </div>
+
+      {activeCertificate && (
+        <EventCertificateModal
+          certificate={activeCertificate}
+          isAdmin={false}
+          onClose={() => setActiveCertificate(null)}
+        />
+      )}
     </div>
   );
 };

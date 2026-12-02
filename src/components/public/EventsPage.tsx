@@ -10,11 +10,15 @@ import {
   CheckCircle2,
   Copy,
   Check,
-  FileText
+  FileText,
+  Award,
+  ExternalLink,
+  Video
 } from 'lucide-react';
-import { EventItem, EventFormField } from '../../types.ts';
+import { EventItem, EventFormField, EventCertificate } from '../../types.ts';
 import { resolveEventRegistrationForm } from '../../lib/eventFormDefaults.ts';
 import { NotFoundPage } from './NotFoundPage.tsx';
+import { EventCertificateModal } from '../shared/EventCertificateModal.tsx';
 import {
   buildAutoImageAlt,
   buildAutoImageCaption,
@@ -35,7 +39,16 @@ export const EventsPage: React.FC = () => {
     status: 'ok' | 'waitlisted';
     code?: string;
     message?: string;
+    certificate?: EventCertificate;
+    linkedMeeting?: {
+      meetingCode: string;
+      title: string;
+      scheduledStart?: string;
+      status?: string;
+      minAttendanceMinutes?: number;
+    };
   } | null>(null);
+  const [activeCertificate, setActiveCertificate] = useState<EventCertificate | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const registrationSectionRef = useRef<HTMLDivElement>(null);
   const shouldJumpToRegistrationRef = useRef<boolean>(false);
@@ -250,6 +263,7 @@ export const EventsPage: React.FC = () => {
     setFormAnswers(initial);
     setTermsAccepted(false);
     setRsvpResult(null);
+    setActiveCertificate(null);
     setCopiedCode(false);
   };
 
@@ -269,6 +283,7 @@ export const EventsPage: React.FC = () => {
     setSelectedEvent(null);
     setActivePage('events', null);
     setRsvpResult(null);
+    setActiveCertificate(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -338,7 +353,9 @@ export const EventsPage: React.FC = () => {
       setRsvpResult({
         status: data.status === 'waitlisted' ? 'waitlisted' : 'ok',
         code: data.registrationCode || data.registration?.registrationCode,
-        message: data.message
+        message: data.message,
+        certificate: data.certificate || undefined,
+        linkedMeeting: data.linkedMeeting || undefined
       });
       addToast(data.message || 'Your delegate registration has been recorded!', 'success');
       await refreshData();
@@ -660,6 +677,116 @@ export const EventsPage: React.FC = () => {
                           </button>
                         </div>
                       )}
+
+                      {rsvpResult.status === 'ok' && rsvpResult.linkedMeeting && (
+                        <div className="mt-3 p-4 rounded-2xl bg-slate-900 text-white text-left space-y-2.5 border border-slate-800 shadow-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <Video className="w-4 h-4 text-amber-400 shrink-0" />
+                              <span className="font-serif font-bold text-sm">{rsvpResult.linkedMeeting.title}</span>
+                            </div>
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 text-amber-300 text-[10px] font-bold uppercase tracking-wider">
+                              {rsvpResult.linkedMeeting.status || 'Online Room'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300 leading-relaxed">
+                            Your Delegate Pass <code className="font-mono text-amber-300">{rsvpResult.code}</code> is verified for this online session.{' '}
+                            {(rsvpResult.linkedMeeting.minAttendanceMinutes ?? 5) > 0
+                              ? `Attend at least ${rsvpResult.linkedMeeting.minAttendanceMinutes ?? 5} minutes in the live meeting to earn your Official E-Certificate automatically.`
+                              : 'Your Official E-Certificate is generated automatically once you join the live session.'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                if (rsvpResult.code) {
+                                  sessionStorage.setItem('nexgen_event_pass_prefill', rsvpResult.code);
+                                }
+                              } catch {}
+                              setActivePage('room', rsvpResult.linkedMeeting!.meetingCode);
+                            }}
+                            className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer transition-colors"
+                          >
+                            <Video className="w-4 h-4" />
+                            <span>Join Linked Online Session</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {rsvpResult.certificate ? (
+                        <div className="mt-3 p-4 rounded-2xl bg-[#FBF9F5] border border-[#B88A28]/45 text-left space-y-3 shadow-xs">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <div className="w-9 h-9 rounded-xl bg-[#162A4D] text-[#D4AF37] flex items-center justify-center shrink-0">
+                                <Award className="w-4 h-4" />
+                              </div>
+                              <div>
+                                <p className="text-[10px] font-bold uppercase tracking-widest text-[#B88A28]">
+                                  Official Event E-Certificate Ready
+                                </p>
+                                <p className="font-serif font-bold text-sm text-[#162A4D]">
+                                  Certificate of {rsvpResult.certificate.certificateType} · {rsvpResult.certificate.roleLabel}
+                                </p>
+                              </div>
+                            </div>
+                            <code className="text-[11px] font-mono font-bold text-[#162A4D] bg-white px-2.5 py-1 rounded-lg border border-slate-200">
+                              {rsvpResult.certificate.certificateCode}
+                            </code>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setActiveCertificate(rsvpResult.certificate!)}
+                              className="px-4 py-2.5 rounded-xl bg-[#162A4D] hover:bg-[#1E3A8A] text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer shadow-xs transition-colors"
+                            >
+                              <Award className="w-4 h-4 text-[#D4AF37]" />
+                              <span>View &amp; Download Official E-Certificate</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                try {
+                                  sessionStorage.setItem(
+                                    'nexgen_track_prefill_code',
+                                    rsvpResult.certificate!.certificateCode
+                                  );
+                                } catch {
+                                  // ignore storage errors
+                                }
+                                setActivePage('track');
+                              }}
+                              className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-[#162A4D] border border-slate-200 font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Verify on Portal</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : rsvpResult.code && rsvpResult.status === 'ok' ? (
+                        <div className="pt-2 space-y-2">
+                          <p className="text-[11px] text-emerald-900/80 max-w-md mx-auto">
+                            {rsvpResult.linkedMeeting
+                              ? 'Your Official E-Certificate will unlock automatically after you attend the linked online session and can be downloaded anytime via the Verification Portal.'
+                              : 'Your Official E-Certificate will be issued by the Event Coordinator upon check-in or completion and can be downloaded anytime via the Verification Portal.'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              try {
+                                sessionStorage.setItem('nexgen_track_prefill_code', rsvpResult.code!);
+                              } catch {
+                                // ignore storage errors
+                              }
+                              setActivePage('track');
+                            }}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-100/60 text-emerald-950 border border-emerald-300 text-[11px] font-semibold cursor-pointer transition-colors"
+                          >
+                            <Award className="w-3.5 h-3.5 text-emerald-700" />
+                            <span>Track Pass &amp; E-Certificate Status</span>
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
                   ) : selectedIsFull && !effectiveEvent.waitlistEnabled ? (
                     <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs text-center space-y-1">
@@ -722,6 +849,14 @@ export const EventsPage: React.FC = () => {
             })()}
           </div>
         </article>
+
+        {activeCertificate && (
+          <EventCertificateModal
+            certificate={activeCertificate}
+            isAdmin={false}
+            onClose={() => setActiveCertificate(null)}
+          />
+        )}
       </div>
     );
   }

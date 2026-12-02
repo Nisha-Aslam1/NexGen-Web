@@ -15,15 +15,27 @@ import {
   Search,
   Download,
   UserCheck,
-  X
+  X,
+  Award,
+  Mail,
+  Sparkles,
+  ShieldAlert,
+  ShieldCheck
 } from 'lucide-react';
-import { EventItem, EventRegistration, EventRegistrationStatus } from '../../types.ts';
+import {
+  EventItem,
+  EventRegistration,
+  EventRegistrationStatus,
+  EventCertificate,
+  EventCertificateCategory
+} from '../../types.ts';
 import { ImageUploader } from '../common/ImageUploader.tsx';
 import { buildAutoImageAlt } from '../../lib/imageSeo.ts';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
 import { resolveEventRegistrationForm } from '../../lib/eventFormDefaults.ts';
 import { EventFormDesignerModal } from './EventFormDesignerModal.tsx';
 import { EventRegistrationsModal } from './EventRegistrationsModal.tsx';
+import { EventCertificateModal } from '../shared/EventCertificateModal.tsx';
 
 const REG_STATUS_BADGE: Record<EventRegistrationStatus, string> = {
   Confirmed: 'bg-indigo-50 text-indigo-800 border-indigo-200',
@@ -34,7 +46,7 @@ const REG_STATUS_BADGE: Record<EventRegistrationStatus, string> = {
 
 export const AdminEvents: React.FC = () => {
   const { events, refreshData, addToast } = useApp();
-  const [activeSubTab, setActiveSubTab] = useState<'events' | 'registrations'>('events');
+  const [activeSubTab, setActiveSubTab] = useState<'events' | 'registrations' | 'certificates'>('events');
   const [editingEvent, setEditingEvent] = useState<Partial<EventItem> | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -49,6 +61,28 @@ export const AdminEvents: React.FC = () => {
   const [regEventFilter, setRegEventFilter] = useState('All');
   const [regStatusFilter, setRegStatusFilter] = useState('All');
   const [inspectingReg, setInspectingReg] = useState<EventRegistration | null>(null);
+
+  // E-Certificates ledger state
+  const [allCertificates, setAllCertificates] = useState<EventCertificate[]>([]);
+  const [loadingCerts, setLoadingCerts] = useState(false);
+  const [certSearch, setCertSearch] = useState('');
+  const [certEventFilter, setCertEventFilter] = useState('All');
+  const [certStatusFilter, setCertStatusFilter] = useState('All');
+  const [activeCertificate, setActiveCertificate] = useState<EventCertificate | null>(null);
+  const [issuingForRegId, setIssuingForRegId] = useState<string | null>(null);
+  const [isManualCertOpen, setIsManualCertOpen] = useState(false);
+  const [manualCertSaving, setManualCertSaving] = useState(false);
+  const [bulkIssuingEvent, setBulkIssuingEvent] = useState(false);
+  const [manualCertDraft, setManualCertDraft] = useState({
+    eventId: '',
+    recipientName: '',
+    recipientEmail: '',
+    organization: '',
+    city: '',
+    certificateType: 'Participation' as EventCertificateCategory,
+    roleLabel: 'Official Delegate',
+    citationText: ''
+  });
 
   const fetchAllRegistrations = async () => {
     setLoadingRegs(true);
@@ -65,8 +99,24 @@ export const AdminEvents: React.FC = () => {
     }
   };
 
+  const fetchAllCertificates = async () => {
+    setLoadingCerts(true);
+    try {
+      const res = await authFetch('/api/admin/event-certificates');
+      const data = await res.json();
+      if (res.ok && Array.isArray(data)) {
+        setAllCertificates(data);
+      }
+    } catch {
+      addToast('Could not load event E-Certificates.', 'error');
+    } finally {
+      setLoadingCerts(false);
+    }
+  };
+
   useEffect(() => {
     fetchAllRegistrations();
+    fetchAllCertificates();
   }, []);
 
   const openNewEventModal = () => {
@@ -83,6 +133,9 @@ export const AdminEvents: React.FC = () => {
       registeredCount: 0,
       showCapacity: true,
       waitlistEnabled: false,
+      autoIssueCertificate: false,
+      certificateDefaultType: 'Participation',
+      certificateDefaultRole: 'Official Delegate',
       status: 'Upcoming'
     });
     setIsModalOpen(true);
@@ -94,7 +147,10 @@ export const AdminEvents: React.FC = () => {
       capacity: evt.capacity ?? 0,
       registeredCount: evt.registeredCount ?? 0,
       showCapacity: evt.showCapacity !== false,
-      waitlistEnabled: Boolean(evt.waitlistEnabled)
+      waitlistEnabled: Boolean(evt.waitlistEnabled),
+      autoIssueCertificate: Boolean(evt.autoIssueCertificate),
+      certificateDefaultType: evt.certificateDefaultType || 'Participation',
+      certificateDefaultRole: evt.certificateDefaultRole || 'Official Delegate'
     });
     setIsModalOpen(true);
   };
@@ -121,7 +177,10 @@ export const AdminEvents: React.FC = () => {
         capacity: cap,
         registeredCount: reg,
         showCapacity: editingEvent.showCapacity !== false,
-        waitlistEnabled: Boolean(editingEvent.waitlistEnabled)
+        waitlistEnabled: Boolean(editingEvent.waitlistEnabled),
+        autoIssueCertificate: Boolean(editingEvent.autoIssueCertificate),
+        certificateDefaultType: editingEvent.certificateDefaultType || 'Participation',
+        certificateDefaultRole: editingEvent.certificateDefaultRole || 'Official Delegate'
       };
 
       const isNew = !editingEvent.id;
@@ -230,6 +289,176 @@ export const AdminEvents: React.FC = () => {
     }
   };
 
+  const handleIssueOrOpenCertForReg = async (reg: EventRegistration) => {
+    const existing = allCertificates.find(
+      c =>
+        (c.registrationId && c.registrationId === reg.id) ||
+        (reg.certificateId && c.id === reg.certificateId)
+    );
+    if (existing) {
+      setActiveCertificate(existing);
+      return;
+    }
+
+    setIssuingForRegId(reg.id);
+    try {
+      const res = await authFetch(`/api/admin/events/${encodeURIComponent(reg.eventId)}/certificates`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ registrationId: reg.id })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.certificate) throw new Error(data.error || 'Could not issue E-Certificate.');
+      const cert: EventCertificate = data.certificate;
+      setAllCertificates(prev => [cert, ...prev.filter(c => c.id !== cert.id)]);
+      setAllRegistrations(prev =>
+        prev.map(r =>
+          r.id === reg.id
+            ? {
+                ...r,
+                certificateId: cert.id,
+                certificateCode: cert.certificateCode,
+                certificateStatus: cert.status,
+                certificateIssuedAt: cert.issuedAt
+              }
+            : r
+        )
+      );
+      setActiveCertificate(cert);
+      addToast(`Issued E-Certificate ${cert.certificateCode} for ${reg.fullName}.`, 'success');
+    } catch (err: any) {
+      addToast(err.message || 'Could not issue E-Certificate.', 'error');
+    } finally {
+      setIssuingForRegId(null);
+    }
+  };
+
+  const handleBulkIssueForSelectedEvent = async () => {
+    if (certEventFilter === 'All') {
+      addToast('Please select a specific event in the filter dropdown first to bulk-issue.', 'info');
+      return;
+    }
+    const targetEvt = events.find(e => e.id === certEventFilter);
+    if (
+      !confirm(
+        `Issue official E-Certificates to all Confirmed & Checked-In delegates of "${targetEvt?.title || 'this event'}"?`
+      )
+    ) {
+      return;
+    }
+    setBulkIssuingEvent(true);
+    try {
+      const res = await authFetch(`/api/admin/events/${encodeURIComponent(certEventFilter)}/certificates/bulk`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eligibleStatuses: ['Confirmed', 'Checked In'],
+          certificateType: targetEvt?.certificateDefaultType || 'Participation',
+          roleLabel: targetEvt?.certificateDefaultRole || 'Official Delegate'
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Bulk issuance failed.');
+      addToast(
+        `Issued ${data.issued?.length || 0} new E-Certificate(s) (${data.alreadyIssuedCount || 0} already issued).`,
+        'success'
+      );
+      await Promise.all([fetchAllCertificates(), fetchAllRegistrations()]);
+    } catch (err: any) {
+      addToast(err.message || 'Bulk issuance failed.', 'error');
+    } finally {
+      setBulkIssuingEvent(false);
+    }
+  };
+
+  const handleCreateManualCertificate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEventId = manualCertDraft.eventId || events[0]?.id;
+    if (!targetEventId || !manualCertDraft.recipientName.trim()) {
+      addToast('Select an event and enter recipient full name.', 'error');
+      return;
+    }
+    setManualCertSaving(true);
+    try {
+      const res = await authFetch(`/api/admin/events/${encodeURIComponent(targetEventId)}/certificates`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(manualCertDraft)
+      });
+      const data = await res.json();
+      if (!res.ok || !data.certificate) throw new Error(data.error || 'Failed to create E-Certificate.');
+      setAllCertificates(prev => [data.certificate, ...prev]);
+      setIsManualCertOpen(false);
+      setActiveCertificate(data.certificate);
+      addToast(`E-Certificate ${data.certificate.certificateCode} created!`, 'success');
+    } catch (err: any) {
+      addToast(err.message || 'Could not create certificate.', 'error');
+    } finally {
+      setManualCertSaving(false);
+    }
+  };
+
+  const handleToggleCertStatus = async (cert: EventCertificate) => {
+    const nextStatus = cert.status === 'Active' ? 'Revoked' : 'Active';
+    const reason =
+      nextStatus === 'Revoked'
+        ? prompt(`Enter optional reason for revoking ${cert.certificateCode}:`, 'Revoked by administrator') ??
+          undefined
+        : undefined;
+    if (nextStatus === 'Revoked' && reason === undefined) return;
+    try {
+      const res = await authFetch(`/api/admin/event-certificates/${encodeURIComponent(cert.id)}/status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus, reason })
+      });
+      const updated = await res.json();
+      if (!res.ok) throw new Error(updated.error || 'Status change failed.');
+      setAllCertificates(prev => prev.map(c => (c.id === cert.id ? updated : c)));
+      addToast(`Certificate ${cert.certificateCode} marked ${nextStatus}.`, 'info');
+    } catch (err: any) {
+      addToast(err.message || 'Could not update status.', 'error');
+    }
+  };
+
+  const handleDeleteCert = async (cert: EventCertificate) => {
+    if (!confirm(`Delete E-Certificate ${cert.certificateCode} for ${cert.recipientName}?`)) return;
+    try {
+      const res = await authFetch(`/api/admin/event-certificates/${encodeURIComponent(cert.id)}`, {
+        method: 'DELETE'
+      });
+      if (!res.ok) throw new Error('Delete failed');
+      setAllCertificates(prev => prev.filter(c => c.id !== cert.id));
+      await fetchAllRegistrations();
+      addToast('E-Certificate deleted.', 'info');
+    } catch (err: any) {
+      addToast(err.message || 'Could not delete E-Certificate.', 'error');
+    }
+  };
+
+  const handleSendCertEmail = async (cert: EventCertificate) => {
+    if (!cert.recipientEmail) {
+      addToast('No email on file — open Preview & Customize to add recipient email.', 'error');
+      setActiveCertificate(cert);
+      return;
+    }
+    try {
+      const res = await authFetch(`/api/admin/event-certificates/${encodeURIComponent(cert.id)}/notify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cert.recipientEmail })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Email delivery failed.');
+      if (data.certificate) {
+        setAllCertificates(prev => prev.map(c => (c.id === cert.id ? data.certificate : c)));
+      }
+      addToast(`E-Certificate emailed to ${cert.recipientEmail}.`, 'success');
+    } catch (err: any) {
+      addToast(err.message || 'Failed to email E-Certificate.', 'error');
+    }
+  };
+
   const filteredRegistrations = allRegistrations.filter(r => {
     const matchesEvent = regEventFilter === 'All' || r.eventId === regEventFilter;
     const matchesStatus = regStatusFilter === 'All' || r.status === regStatusFilter;
@@ -245,20 +474,35 @@ export const AdminEvents: React.FC = () => {
     return matchesEvent && matchesStatus && matchesSearch;
   });
 
+  const filteredCertificates = allCertificates.filter(c => {
+    const matchesEvent = certEventFilter === 'All' || c.eventId === certEventFilter;
+    const matchesStatus = certStatusFilter === 'All' || c.status === certStatusFilter;
+    const q = certSearch.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      c.recipientName.toLowerCase().includes(q) ||
+      c.certificateCode.toLowerCase().includes(q) ||
+      (c.registrationCode || '').toLowerCase().includes(q) ||
+      (c.recipientEmail || '').toLowerCase().includes(q) ||
+      c.eventTitle.toLowerCase().includes(q) ||
+      c.roleLabel.toLowerCase().includes(q);
+    return matchesEvent && matchesStatus && matchesSearch;
+  });
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-serif font-bold text-slate-900">
-            Events, Registration Forms &amp; Delegates
+            Events, Registration Forms &amp; E-Certificates
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Design custom delegate registration forms per event, manage seat capacities, and inspect attendee rosters.
+            Design custom delegate forms, manage seat capacities, inspect rosters, and issue official Event E-Certificates.
           </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-          <div className="inline-flex items-center p-1 rounded-xl bg-slate-200/70 border border-slate-200">
+          <div className="inline-flex items-center p-1 rounded-xl bg-slate-200/70 border border-slate-200 flex-wrap">
             <button
               type="button"
               onClick={() => setActiveSubTab('events')}
@@ -279,6 +523,19 @@ export const AdminEvents: React.FC = () => {
               }`}
             >
               All Registrations ({allRegistrations.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveSubTab('certificates');
+                fetchAllCertificates();
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 ${
+                activeSubTab === 'certificates' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Award className="w-3.5 h-3.5 text-amber-600" />
+              <span>E-Certificates ({allCertificates.length})</span>
             </button>
           </div>
 
@@ -452,6 +709,18 @@ export const AdminEvents: React.FC = () => {
                         <ClipboardList className="w-3.5 h-3.5" />
                         <span>Roster ({submissionCount})</span>
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCertEventFilter(evt.id);
+                          setActiveSubTab('certificates');
+                          fetchAllCertificates();
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap tabular-nums"
+                      >
+                        <Award className="w-3.5 h-3.5 text-amber-600" />
+                        <span>Certs ({allCertificates.filter(c => c.eventId === evt.id).length})</span>
+                      </button>
                     </div>
 
                     <div className="flex items-center gap-1">
@@ -478,7 +747,7 @@ export const AdminEvents: React.FC = () => {
             );
           }}
         />
-      ) : (
+      ) : activeSubTab === 'registrations' ? (
         /* All Delegate Registrations Cross-Event Ledger */
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
           <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
@@ -593,6 +862,28 @@ export const AdminEvents: React.FC = () => {
                         onClick={e => e.stopPropagation()}
                       >
                         <div className="inline-flex items-center gap-1">
+                          {reg.status !== 'Cancelled' && (
+                            <button
+                              type="button"
+                              disabled={issuingForRegId === reg.id}
+                              onClick={() => handleIssueOrOpenCertForReg(reg)}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                                reg.certificateCode
+                                  ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300'
+                                  : 'bg-indigo-950 hover:bg-indigo-900 text-white'
+                              }`}
+                              title={reg.certificateCode ? 'View / Export E-Certificate' : 'Issue Official E-Certificate'}
+                            >
+                              <Award className="w-3 h-3 text-amber-400" />
+                              <span>
+                                {reg.certificateCode
+                                  ? reg.certificateCode
+                                  : issuingForRegId === reg.id
+                                  ? 'Issuing...'
+                                  : 'E-Cert'}
+                              </span>
+                            </button>
+                          )}
                           {reg.status !== 'Checked In' && reg.status !== 'Cancelled' && (
                             <button
                               type="button"
@@ -615,6 +906,191 @@ export const AdminEvents: React.FC = () => {
                             onClick={() => handleDeleteReg(reg)}
                             className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                             title="Delete Registration"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      ) : (
+        /* Event E-Certificates Registry Sub-Tab */
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+          <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={certSearch}
+                  onChange={e => setCertSearch(e.target.value)}
+                  placeholder="Search recipient, serial ID, role..."
+                  className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs w-60"
+                />
+              </div>
+
+              <select
+                value={certEventFilter}
+                onChange={e => setCertEventFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs max-w-[240px]"
+              >
+                <option value="All">All Events</option>
+                {events.map(ev => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.title}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={certStatusFilter}
+                onChange={e => setCertStatusFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+              >
+                <option value="All">All Statuses</option>
+                <option value="Active">Active</option>
+                <option value="Revoked">Revoked</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                disabled={bulkIssuingEvent || certEventFilter === 'All'}
+                onClick={handleBulkIssueForSelectedEvent}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                title="Select an event in filter first to bulk-issue certificates for its Confirmed & Checked-In delegates"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{bulkIssuingEvent ? 'Bulk Issuing...' : 'Bulk Issue Selected Event'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setManualCertDraft(prev => ({
+                    ...prev,
+                    eventId: certEventFilter !== 'All' ? certEventFilter : events[0]?.id || '',
+                    recipientName: '',
+                    recipientEmail: '',
+                    organization: '',
+                    city: '',
+                    certificateType: 'Participation',
+                    roleLabel: 'Official Delegate',
+                    citationText: ''
+                  }));
+                  setIsManualCertOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5 text-amber-300" />
+                <span>Issue Custom E-Certificate</span>
+              </button>
+            </div>
+          </div>
+
+          {loadingCerts ? (
+            <div className="p-10 text-center text-xs text-slate-500">Loading Event E-Certificates...</div>
+          ) : filteredCertificates.length === 0 ? (
+            <div className="p-12 text-center space-y-2">
+              <Award className="w-10 h-10 text-slate-300 mx-auto" />
+              <p className="text-sm font-semibold text-slate-700">No Event E-Certificates Issued Yet</p>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Open any event&apos;s Roster to issue E-Certificates for joined delegates, select an event above to bulk-issue, or issue a custom certificate for any participant.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="py-2.5 px-4 font-semibold">Serial Code</th>
+                    <th className="py-2.5 px-4 font-semibold">Recipient</th>
+                    <th className="py-2.5 px-4 font-semibold">Event</th>
+                    <th className="py-2.5 px-4 font-semibold hidden md:table-cell">Type &amp; Role</th>
+                    <th className="py-2.5 px-4 font-semibold">Status</th>
+                    <th className="py-2.5 px-4 font-semibold text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredCertificates.map(cert => (
+                    <tr
+                      key={cert.id}
+                      onClick={() => setActiveCertificate(cert)}
+                      className="hover:bg-slate-50 cursor-pointer"
+                    >
+                      <td className="py-3 px-4 font-mono font-bold text-indigo-950 whitespace-nowrap">
+                        {cert.certificateCode}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900">{cert.recipientName}</div>
+                        <div className="text-[11px] text-slate-500">{cert.recipientEmail || 'No email'}</div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-medium text-slate-800 max-w-[220px] truncate">{cert.eventTitle}</div>
+                        <div className="text-[11px] text-slate-500 tabular-nums">
+                          {new Date(cert.issuedAt).toLocaleDateString()}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 hidden md:table-cell text-slate-700">
+                        <div className="font-semibold">Certificate of {cert.certificateType}</div>
+                        <div className="text-[11px] text-slate-500">{cert.roleLabel}</div>
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
+                            cert.status === 'Active'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
+                        >
+                          {cert.status === 'Active' ? (
+                            <ShieldCheck className="w-3 h-3" />
+                          ) : (
+                            <ShieldAlert className="w-3 h-3" />
+                          )}
+                          {cert.status}
+                        </span>
+                      </td>
+                      <td
+                        className="py-3 px-4 text-right whitespace-nowrap"
+                        onClick={e => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setActiveCertificate(cert)}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold cursor-pointer"
+                            title="Preview, Customize & Download PNG/PDF"
+                          >
+                            <Award className="w-3 h-3" />
+                            <span>View / Export</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleSendCertEmail(cert)}
+                            className="p-1.5 rounded-md text-slate-500 hover:text-indigo-900 hover:bg-slate-100 cursor-pointer"
+                            title="Email E-Certificate to Participant"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleCertStatus(cert)}
+                            className="px-2 py-1 rounded-md border border-slate-200 text-slate-700 hover:bg-slate-100 text-[11px] font-semibold cursor-pointer"
+                          >
+                            {cert.status === 'Active' ? 'Revoke' : 'Reinstate'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCert(cert)}
+                            className="p-1.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                            title="Delete E-Certificate"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -884,6 +1360,68 @@ export const AdminEvents: React.FC = () => {
                 </div>
               </div>
 
+              {/* E-Certificate Issuance & Automation Settings */}
+              <div className="p-4 rounded-2xl border border-amber-200 bg-amber-50/50 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-amber-950 flex items-center gap-1.5">
+                    <Award className="w-4 h-4 text-amber-600" />
+                    <span>Official E-Certificate Settings</span>
+                  </span>
+                </div>
+
+                <label className="flex items-start gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(editingEvent.autoIssueCertificate)}
+                    onChange={e =>
+                      setEditingEvent({ ...editingEvent, autoIssueCertificate: e.target.checked })
+                    }
+                    className="w-4 h-4 mt-0.5 rounded text-indigo-950"
+                  />
+                  <span className="text-xs text-slate-700 leading-snug">
+                    <strong className="text-slate-900">Auto-issue E-Certificate upon registration</strong>
+                    <span className="block text-[11px] text-slate-500">
+                      When enabled, confirmed participants immediately receive their downloadable E-Certificate right after registering.
+                    </span>
+                  </span>
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Default Certificate Type</label>
+                    <select
+                      value={editingEvent.certificateDefaultType || 'Participation'}
+                      onChange={e =>
+                        setEditingEvent({
+                          ...editingEvent,
+                          certificateDefaultType: e.target.value as EventCertificateCategory
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                    >
+                      <option value="Participation">Certificate of Participation</option>
+                      <option value="Leadership">Certificate of Leadership</option>
+                      <option value="Achievement">Certificate of Achievement</option>
+                      <option value="Appreciation">Certificate of Appreciation</option>
+                      <option value="Speaker">Certificate of Speaking</option>
+                      <option value="Organizer">Certificate of Organization</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Default Role Label</label>
+                    <input
+                      type="text"
+                      value={editingEvent.certificateDefaultRole || ''}
+                      onChange={e =>
+                        setEditingEvent({ ...editingEvent, certificateDefaultRole: e.target.value })
+                      }
+                      placeholder="e.g. Official Delegate"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <ImageUploader
                   value={editingEvent.image || editingEvent.coverImage || ''}
@@ -966,6 +1504,176 @@ export const AdminEvents: React.FC = () => {
           onChanged={async () => {
             await refreshData();
             await fetchAllRegistrations();
+            await fetchAllCertificates();
+          }}
+        />
+      )}
+
+      {/* Manual / Custom Event E-Certificate Modal */}
+      {isManualCertOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setIsManualCertOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-6 space-y-4 shadow-2xl"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div className="flex items-center gap-2">
+                <Award className="w-5 h-5 text-amber-600" />
+                <h3 className="font-serif font-bold text-lg text-slate-900">Issue Custom Event E-Certificate</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsManualCertOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateManualCertificate} className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Select Event *</label>
+                <select
+                  required
+                  value={manualCertDraft.eventId}
+                  onChange={e => setManualCertDraft(d => ({ ...d, eventId: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                >
+                  {events.map(ev => (
+                    <option key={ev.id} value={ev.id}>
+                      {ev.title} ({ev.date})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Recipient Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={manualCertDraft.recipientName}
+                    onChange={e => setManualCertDraft(d => ({ ...d, recipientName: e.target.value }))}
+                    placeholder="e.g. Ayesha Siddiqui"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Recipient Email (Optional)</label>
+                  <input
+                    type="email"
+                    value={manualCertDraft.recipientEmail}
+                    onChange={e => setManualCertDraft(d => ({ ...d, recipientEmail: e.target.value }))}
+                    placeholder="participant@example.com"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Certificate Type</label>
+                  <select
+                    value={manualCertDraft.certificateType}
+                    onChange={e =>
+                      setManualCertDraft(d => ({
+                        ...d,
+                        certificateType: e.target.value as EventCertificateCategory
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                  >
+                    <option value="Participation">Certificate of Participation</option>
+                    <option value="Leadership">Certificate of Leadership</option>
+                    <option value="Achievement">Certificate of Achievement</option>
+                    <option value="Appreciation">Certificate of Appreciation</option>
+                    <option value="Speaker">Certificate of Speaking</option>
+                    <option value="Organizer">Certificate of Organization</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Role / Distinction *</label>
+                  <input
+                    type="text"
+                    required
+                    value={manualCertDraft.roleLabel}
+                    onChange={e => setManualCertDraft(d => ({ ...d, roleLabel: e.target.value }))}
+                    placeholder="Official Delegate / Guest Speaker"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Organization / University</label>
+                  <input
+                    type="text"
+                    value={manualCertDraft.organization}
+                    onChange={e => setManualCertDraft(d => ({ ...d, organization: e.target.value }))}
+                    placeholder="Optional"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">City / Chapter</label>
+                  <input
+                    type="text"
+                    value={manualCertDraft.city}
+                    onChange={e => setManualCertDraft(d => ({ ...d, city: e.target.value }))}
+                    placeholder="e.g. Sialkot"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">
+                  Custom Citation Text (Optional — auto-generated if left blank)
+                </label>
+                <textarea
+                  rows={2}
+                  value={manualCertDraft.citationText}
+                  onChange={e => setManualCertDraft(d => ({ ...d, citationText: e.target.value }))}
+                  placeholder="Leave blank to use NexGen Council's formal citation template..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setIsManualCertOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={manualCertSaving}
+                  className="px-5 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {manualCertSaving ? 'Issuing...' : 'Issue E-Certificate'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Official Event E-Certificate Preview & Export Modal */}
+      {activeCertificate && (
+        <EventCertificateModal
+          certificate={activeCertificate}
+          isAdmin={true}
+          onClose={() => setActiveCertificate(null)}
+          onUpdated={updated => {
+            setAllCertificates(prev => prev.map(c => (c.id === updated.id ? updated : c)));
+            setActiveCertificate(updated);
           }}
         />
       )}

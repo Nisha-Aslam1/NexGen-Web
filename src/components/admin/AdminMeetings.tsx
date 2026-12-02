@@ -29,7 +29,8 @@ import {
   Plus as PlusIcon,
   Download,
   Camera,
-  CircleDot
+  CircleDot,
+  Award
 } from 'lucide-react';
 
 function slugifyRoomSlug(input: string): string {
@@ -194,7 +195,7 @@ const MaxParticipantsField: React.FC<MaxParticipantsFieldProps> = ({ value, onCh
 };
 
 export const AdminMeetings: React.FC = () => {
-  const { addToast, authToken, setActivePage } = useApp();
+  const { addToast, authToken, setActivePage, events } = useApp();
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState<'All' | 'Active' | 'Scheduled' | 'Ended'>('All');
@@ -219,11 +220,17 @@ export const AdminMeetings: React.FC = () => {
     startWithVideoMuted: false,
     waitingRoomEnabled: false,
     screenShareEnabled: true,
-    maxParticipants: 50
+    maxParticipants: 50,
+    linkWithEvent: false,
+    linkedEventId: '',
+    requireEventRegistration: true,
+    minAttendanceMinutes: 5,
+    autoIssueCertificateOnAttendance: true
   });
   const [viewingHistoryMeeting, setViewingHistoryMeeting] = useState<Meeting | null>(null);
   const [historyParticipants, setHistoryParticipants] = useState<any[]>([]);
   const [historyMessages, setHistoryMessages] = useState<any[]>([]);
+  const [syncingSessionCerts, setSyncingSessionCerts] = useState(false);
 
   // Form State
   const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
@@ -239,7 +246,12 @@ export const AdminMeetings: React.FC = () => {
     startWithVideoMuted: false,
     waitingRoomEnabled: false,
     screenShareEnabled: true,
-    maxParticipants: 50
+    maxParticipants: 50,
+    linkWithEvent: false,
+    linkedEventId: '',
+    requireEventRegistration: true,
+    minAttendanceMinutes: 5,
+    autoIssueCertificateOnAttendance: true
   });
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -347,6 +359,11 @@ export const AdminMeetings: React.FC = () => {
       return;
     }
 
+    if (formData.linkWithEvent && !formData.linkedEventId) {
+      addToast('Please select an Event to link with this meeting', 'error');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -354,7 +371,7 @@ export const AdminMeetings: React.FC = () => {
 
       const cleanSlug = slugifyRoomSlug(formData.roomSlug);
 
-      const body = {
+      const body: Record<string, any> = {
         title: formData.title.trim(),
         roomSlug: cleanSlug || undefined,
         description: formData.description.trim(),
@@ -365,8 +382,16 @@ export const AdminMeetings: React.FC = () => {
         startWithVideoMuted: formData.startWithVideoMuted,
         waitingRoomEnabled: formData.waitingRoomEnabled,
         screenShareEnabled: formData.screenShareEnabled,
-        maxParticipants: clampCapacity(formData.maxParticipants)
+        maxParticipants: clampCapacity(formData.maxParticipants),
+        linkWithEvent: formData.linkWithEvent
       };
+
+      if (formData.linkWithEvent) {
+        body.linkedEventId = formData.linkedEventId;
+        body.requireEventRegistration = formData.requireEventRegistration;
+        body.minAttendanceMinutes = Math.max(0, Math.min(240, Number(formData.minAttendanceMinutes) || 0));
+        body.autoIssueCertificateOnAttendance = formData.autoIssueCertificateOnAttendance;
+      }
 
       const res = await fetch('/api/meetings', {
         method: 'POST',
@@ -487,7 +512,12 @@ export const AdminMeetings: React.FC = () => {
       startWithVideoMuted: Boolean(m.startWithVideoMuted),
       waitingRoomEnabled: Boolean(m.waitingRoomEnabled),
       screenShareEnabled: m.screenShareEnabled !== false,
-      maxParticipants: m.maxParticipants || 50
+      maxParticipants: m.maxParticipants || 50,
+      linkWithEvent: Boolean(m.linkWithEvent),
+      linkedEventId: m.linkedEventId || '',
+      requireEventRegistration: m.requireEventRegistration !== false,
+      minAttendanceMinutes: m.minAttendanceMinutes ?? 5,
+      autoIssueCertificateOnAttendance: m.autoIssueCertificateOnAttendance !== false
     });
   };
 
@@ -496,6 +526,10 @@ export const AdminMeetings: React.FC = () => {
     if (!editingMeeting) return;
     if (!editForm.title.trim()) {
       addToast('Meeting title is required.', 'error');
+      return;
+    }
+    if (editForm.linkWithEvent && !editForm.linkedEventId) {
+      addToast('Please select an Event to link with this meeting.', 'error');
       return;
     }
 
@@ -513,8 +547,16 @@ export const AdminMeetings: React.FC = () => {
         startWithVideoMuted: editForm.startWithVideoMuted,
         waitingRoomEnabled: editForm.waitingRoomEnabled,
         screenShareEnabled: editForm.screenShareEnabled,
-        maxParticipants: clampCapacity(editForm.maxParticipants)
+        maxParticipants: clampCapacity(editForm.maxParticipants),
+        linkWithEvent: editForm.linkWithEvent
       };
+
+      if (editForm.linkWithEvent) {
+        payload.linkedEventId = editForm.linkedEventId;
+        payload.requireEventRegistration = editForm.requireEventRegistration;
+        payload.minAttendanceMinutes = Math.max(0, Math.min(240, Number(editForm.minAttendanceMinutes) || 0));
+        payload.autoIssueCertificateOnAttendance = editForm.autoIssueCertificateOnAttendance;
+      }
 
       if (!editForm.enablePassword) {
         payload.password = '';
@@ -592,6 +634,27 @@ export const AdminMeetings: React.FC = () => {
     }
   };
 
+  const handleIssueQualifiedCertificates = async (meeting: Meeting) => {
+    setSyncingSessionCerts(true);
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+      const res = await fetch(`/api/meetings/${meeting.id}/issue-qualified-certificates`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not verify attendance certificates.');
+      addToast(data.message || 'Verified session attendance & E-Certificates!', 'success');
+      await fetchMeetingHistory(meeting);
+    } catch (err: any) {
+      addToast(err.message || 'Failed to sync attendance certificates.', 'error');
+    } finally {
+      setSyncingSessionCerts(false);
+    }
+  };
+
   const resetForm = () => {
     setSlugManuallyEdited(false);
     setFormData({
@@ -606,7 +669,12 @@ export const AdminMeetings: React.FC = () => {
       startWithVideoMuted: false,
       waitingRoomEnabled: false,
       screenShareEnabled: true,
-      maxParticipants: 50
+      maxParticipants: 50,
+      linkWithEvent: false,
+      linkedEventId: '',
+      requireEventRegistration: true,
+      minAttendanceMinutes: 5,
+      autoIssueCertificateOnAttendance: true
     });
   };
 
@@ -878,6 +946,17 @@ export const AdminMeetings: React.FC = () => {
                         <span className="text-amber-700 font-semibold">Locked</span>
                       </>
                     )}
+                    {m.linkWithEvent && m.linkedEventTitle && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="inline-flex items-center gap-1 text-indigo-900 font-semibold">
+                          <Award className="w-3 h-3 text-amber-600" />
+                          <span className="truncate max-w-[200px]">
+                            Event: {m.linkedEventTitle} ({m.minAttendanceMinutes ?? 5}m min)
+                          </span>
+                        </span>
+                      </>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1027,6 +1106,14 @@ export const AdminMeetings: React.FC = () => {
                               : `${m.activeParticipantCount ?? 0} / ${m.maxParticipants || 50} live`}
                           </span>
                         </div>
+                        {m.linkWithEvent && m.linkedEventTitle && (
+                          <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200/80 text-[11px] font-semibold text-indigo-950 max-w-xs">
+                            <Award className="w-3 h-3 text-amber-600 shrink-0" />
+                            <span className="truncate">
+                              {m.linkedEventTitle} · {m.minAttendanceMinutes ?? 5}m E-Cert
+                            </span>
+                          </div>
+                        )}
                       </td>
 
                       <td className="px-6 py-4">
@@ -1542,6 +1629,90 @@ export const AdminMeetings: React.FC = () => {
                 )}
               </div>
 
+              {/* Optional Event Linking & Verified E-Certificate Issuance */}
+              <div className="pt-2 border-t border-slate-100 space-y-3">
+                <ToggleSwitchRow
+                  checked={formData.linkWithEvent}
+                  onChange={(val) =>
+                    setFormData(prev => ({
+                      ...prev,
+                      linkWithEvent: val,
+                      linkedEventId: val && !prev.linkedEventId ? events[0]?.id || '' : prev.linkedEventId
+                    }))
+                  }
+                  label="Link with Event (Verified Attendance & E-Certificates)"
+                  description="Leave OFF for normal meetings. Turn ON to verify event registration & auto-issue E-Certificates to participants who attend."
+                  icon={<Award className="w-4 h-4 text-amber-600" />}
+                />
+
+                {formData.linkWithEvent && (
+                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Select Event *
+                      </label>
+                      <select
+                        required
+                        value={formData.linkedEventId}
+                        onChange={(e) => setFormData({ ...formData, linkedEventId: e.target.value })}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium text-slate-800"
+                      >
+                        <option value="">Choose an event...</option>
+                        {events.map(ev => (
+                          <option key={ev.id} value={ev.id}>
+                            {ev.title} ({ev.date} · {ev.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Minimum Attendance Time (Minutes)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          max={240}
+                          value={formData.minAttendanceMinutes}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              minAttendanceMinutes: Math.max(0, Math.min(240, Number(e.target.value) || 0))
+                            })
+                          }
+                          className="w-28 px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl font-mono font-bold text-slate-900"
+                        />
+                        <span className="text-[11px] text-slate-500">
+                          {formData.minAttendanceMinutes === 0
+                            ? 'Immediate upon joining live session'
+                            : `Participant must stay at least ${formData.minAttendanceMinutes} min(s) to qualify`}
+                        </span>
+                      </div>
+                    </div>
+
+                    <ToggleSwitchRow
+                      checked={formData.requireEventRegistration}
+                      onChange={(val) => setFormData({ ...formData, requireEventRegistration: val })}
+                      label="Require Event Pass Code / Registered Email"
+                      description="Only registered delegates of the selected event can join this room (hosts bypass)"
+                      icon={<ShieldCheck className="w-4 h-4 text-indigo-700" />}
+                    />
+
+                    <ToggleSwitchRow
+                      checked={formData.autoIssueCertificateOnAttendance}
+                      onChange={(val) =>
+                        setFormData({ ...formData, autoIssueCertificateOnAttendance: val })
+                      }
+                      label="Auto-Issue E-Certificate on Qualification"
+                      description="Automatically mark Checked In & issue Official E-Certificate once time requirement is met"
+                      icon={<Award className="w-4 h-4 text-emerald-700" />}
+                    />
+                  </div>
+                )}
+              </div>
+
               {/* Default Room Behavior Toggles */}
               <div className="pt-2 border-t border-slate-100 space-y-2.5">
                 <h4 className="text-xs font-semibold text-slate-800">Default Room Behavior</h4>
@@ -1649,6 +1820,30 @@ export const AdminMeetings: React.FC = () => {
               </div>
 
               <div className="space-y-6">
+                {viewingHistoryMeeting.linkWithEvent && (
+                  <div className="p-4 rounded-2xl bg-[#FBF9F5] border border-[#B88A28]/40 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-[#B88A28]">
+                        Event-Linked Session Attendance
+                      </p>
+                      <p className="text-xs font-bold text-[#162A4D]">
+                        {viewingHistoryMeeting.linkedEventTitle} · Min {viewingHistoryMeeting.minAttendanceMinutes ?? 5} min
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={syncingSessionCerts}
+                      onClick={() => handleIssueQualifiedCertificates(viewingHistoryMeeting)}
+                      className="px-3.5 py-2 rounded-xl bg-[#162A4D] hover:bg-[#1E3A8A] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Award className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>
+                        {syncingSessionCerts ? 'Verifying...' : 'Verify & Issue Qualified E-Certificates'}
+                      </span>
+                    </button>
+                  </div>
+                )}
+
                 {!isMeetingClosed && (
                   <div>
                     <h4 className="text-xs font-semibold text-slate-800 mb-3 flex items-center justify-between gap-2">
@@ -1669,14 +1864,29 @@ export const AdminMeetings: React.FC = () => {
                             key={p.id || idx}
                             className="flex items-center justify-between gap-2 p-2.5 bg-emerald-50/60 rounded-xl text-xs border border-emerald-200/70"
                           >
-                            <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center gap-2 min-w-0 flex-wrap">
                               <span className="font-semibold text-slate-900 truncate">{p.displayName}</span>
                               <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700 text-[10px] font-bold shrink-0">
                                 Live
                               </span>
+                              {p.eventRegistrationCode && (
+                                <code className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-mono">
+                                  {p.eventRegistrationCode}
+                                </code>
+                              )}
+                              {p.certificateCode && (
+                                <code className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-mono font-bold">
+                                  Cert: {p.certificateCode}
+                                </code>
+                              )}
                             </div>
                             <div className="flex items-center gap-2.5 text-slate-600 text-[11px] tabular-nums shrink-0">
                               <span className="capitalize font-medium text-slate-700">{p.role}</span>
+                              {typeof p.totalDurationSeconds === 'number' && (
+                                <span className="font-mono text-indigo-900 font-semibold">
+                                  {Math.floor(p.totalDurationSeconds / 60)}m {p.totalDurationSeconds % 60}s
+                                </span>
+                              )}
                               {p.joinedAt && (
                                 <span>
                                   Joined:{' '}
@@ -1726,14 +1936,29 @@ export const AdminMeetings: React.FC = () => {
                           key={p.id || idx}
                           className="flex items-center justify-between gap-2 p-2.5 bg-slate-50 rounded-xl text-xs border border-slate-100"
                         >
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex items-center gap-2 min-w-0 flex-wrap">
                             <span className="font-semibold text-slate-700 truncate">{p.displayName}</span>
                             <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[10px] font-semibold shrink-0">
                               Left
                             </span>
+                            {p.eventRegistrationCode && (
+                              <code className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-mono">
+                                {p.eventRegistrationCode}
+                              </code>
+                            )}
+                            {p.certificateCode && (
+                              <code className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-mono font-bold">
+                                Cert: {p.certificateCode}
+                              </code>
+                            )}
                           </div>
                           <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-0.5 text-slate-500 text-[11px] tabular-nums shrink-0">
                             <span className="capitalize font-medium text-slate-700">{p.role}</span>
+                            {typeof p.totalDurationSeconds === 'number' && (
+                              <span className="font-mono text-slate-800 font-semibold">
+                                {Math.floor(p.totalDurationSeconds / 60)}m {p.totalDurationSeconds % 60}s
+                              </span>
+                            )}
                             {p.joinedAt && (
                               <span>
                                 Joined:{' '}
@@ -1885,6 +2110,89 @@ export const AdminMeetings: React.FC = () => {
                     onChange={e => setEditForm({ ...editForm, password: e.target.value })}
                     className="w-full px-4 py-2.5 text-sm bg-white border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
                   />
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 space-y-3">
+                <ToggleSwitchRow
+                  checked={editForm.linkWithEvent}
+                  onChange={val =>
+                    setEditForm(prev => ({
+                      ...prev,
+                      linkWithEvent: val,
+                      linkedEventId: val && !prev.linkedEventId ? events[0]?.id || '' : prev.linkedEventId
+                    }))
+                  }
+                  label="Link with Event (Verified Attendance & E-Certificates)"
+                  description="Leave OFF for normal meetings. Turn ON to link this meeting with an Event for verified attendance certificates."
+                  icon={<Award className="w-4 h-4 text-amber-600" />}
+                />
+
+                {editForm.linkWithEvent && (
+                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Select Event *
+                      </label>
+                      <select
+                        required
+                        value={editForm.linkedEventId}
+                        onChange={e => setEditForm({ ...editForm, linkedEventId: e.target.value })}
+                        className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium text-slate-800"
+                      >
+                        <option value="">Choose an event...</option>
+                        {events.map(ev => (
+                          <option key={ev.id} value={ev.id}>
+                            {ev.title} ({ev.date} · {ev.status})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Minimum Attendance Time (Minutes)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          max={240}
+                          value={editForm.minAttendanceMinutes}
+                          onChange={e =>
+                            setEditForm({
+                              ...editForm,
+                              minAttendanceMinutes: Math.max(0, Math.min(240, Number(e.target.value) || 0))
+                            })
+                          }
+                          className="w-28 px-3 py-2 text-xs bg-white border border-slate-300 rounded-xl font-mono font-bold text-slate-900"
+                        />
+                        <span className="text-[11px] text-slate-500">
+                          {editForm.minAttendanceMinutes === 0
+                            ? 'Immediate upon admission'
+                            : `At least ${editForm.minAttendanceMinutes} min(s) required`}
+                        </span>
+                      </div>
+                    </div>
+
+                    <ToggleSwitchRow
+                      checked={editForm.requireEventRegistration}
+                      onChange={val => setEditForm({ ...editForm, requireEventRegistration: val })}
+                      label="Require Event Pass Code / Registered Email"
+                      description="Only registered event delegates can join this meeting"
+                      icon={<ShieldCheck className="w-4 h-4 text-indigo-700" />}
+                    />
+
+                    <ToggleSwitchRow
+                      checked={editForm.autoIssueCertificateOnAttendance}
+                      onChange={val =>
+                        setEditForm({ ...editForm, autoIssueCertificateOnAttendance: val })
+                      }
+                      label="Auto-Issue E-Certificate on Qualification"
+                      description="Automatically issue Official E-Certificate when time threshold is reached"
+                      icon={<Award className="w-4 h-4 text-emerald-700" />}
+                    />
+                  </div>
                 )}
               </div>
 

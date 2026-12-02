@@ -3,7 +3,7 @@ import { useApp } from '../../context/AppContext.tsx';
 import { getInMemoryAuthToken } from '../../lib/api.ts';
 import { MeetingJoinPage } from './MeetingJoinPage.tsx';
 import { MeetingWaitingRoomPage } from './MeetingWaitingRoomPage.tsx';
-import { LiveMeetingRoom } from './LiveMeetingRoom.tsx';
+import { LiveMeetingRoom, SelfAttendanceInfo } from './LiveMeetingRoom.tsx';
 import { MeetingEndedPage } from './MeetingEndedPage.tsx';
 
 import { Lock, ArrowLeft, Shield } from 'lucide-react';
@@ -46,6 +46,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
   const [initialVideoMuted, setInitialVideoMuted] = useState<boolean | undefined>(undefined);
   const [sessionDurationSeconds, setSessionDurationSeconds] = useState<number>(0);
   const [endReason, setEndReason] = useState<string | undefined>(undefined);
+  const [endedAttendance, setEndedAttendance] = useState<SelfAttendanceInfo | null>(null);
   const [isWhiteboardOpen, setIsWhiteboardOpen] = useState<boolean>(false);
   const [whiteboardSplitMode, setWhiteboardSplitMode] = useState<'split' | 'full'>('split');
 
@@ -168,12 +169,13 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     setStep('room');
   };
 
-  const handleLeave = (durationSeconds?: number, reason?: string) => {
+  const handleLeave = (durationSeconds?: number, reason?: string, attendanceData?: SelfAttendanceInfo | null) => {
     if (typeof durationSeconds === 'number') {
       setSessionDurationSeconds(durationSeconds);
     }
     setIsWhiteboardOpen(false);
     setEndReason(reason);
+    setEndedAttendance(attendanceData || null);
     setStep('ended');
   };
 
@@ -186,6 +188,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     autoJoinAttemptedRef.current = null;
     setIsWhiteboardOpen(false);
     setEndReason(undefined);
+    setEndedAttendance(null);
     setStep('join');
   };
 
@@ -281,10 +284,12 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
   if (step === 'ended') {
     return (
       <MeetingEndedPage
+        meeting={meeting}
         meetingTitle={meeting?.title}
         roomSlug={meeting?.meetingCode || code}
         durationSeconds={sessionDurationSeconds}
         reason={endReason}
+        attendanceSummary={endedAttendance}
         onRejoin={handleRejoin}
       />
     );

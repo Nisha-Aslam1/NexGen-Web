@@ -37,6 +37,16 @@ import {
   CircleDot
 } from 'lucide-react';
 import { MeetingWhiteboard, WhiteboardSnapshot } from './MeetingWhiteboard.tsx';
+import { EventCertificate } from '../../types.ts';
+
+export interface SelfAttendanceInfo {
+  linkedEventTitle?: string;
+  eventRegistrationCode?: string;
+  totalSeconds: number;
+  requiredSeconds: number;
+  qualified: boolean;
+  certificate?: EventCertificate;
+}
 
 declare global {
   interface Window {
@@ -71,7 +81,7 @@ interface LiveMeetingRoomProps {
   onWhiteboardOpenChange?: (open: boolean) => void;
   whiteboardSplitMode?: 'split' | 'full';
   onWhiteboardSplitModeChange?: (mode: 'split' | 'full') => void;
-  onLeave: (durationSeconds?: number, reason?: string) => void;
+  onLeave: (durationSeconds?: number, reason?: string, attendanceData?: SelfAttendanceInfo | null) => void;
   onMovedToWaiting?: () => void;
 }
 
@@ -161,6 +171,8 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
   const [chatInput, setChatInput] = useState('');
 
   const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
+  const [selfAttendance, setSelfAttendance] = useState<SelfAttendanceInfo | null>(null);
+  const latestSelfAttendanceRef = useRef<SelfAttendanceInfo | null>(null);
 
   // Interactive Whiteboard State (controlled by MeetingRoomWrapper when provided)
   const [internalWhiteboardOpen, setInternalWhiteboardOpen] = useState<boolean>(false);
@@ -354,7 +366,58 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
       }
     }
 
-    if (notifyLeave) notifyServerLeave();
+    let finalAttendance: SelfAttendanceInfo | null = latestSelfAttendanceRef.current;
+
+    if (notifyLeave && meeting?.linkWithEvent && meeting?.id && !hasNotifiedLeaveRef.current) {
+      hasNotifiedLeaveRef.current = true;
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 2000);
+        const res = await fetch(`/api/meetings/${meeting.id}/leave`, {
+          method: 'POST',
+          headers: buildControlHeaders(true),
+          body: JSON.stringify({ identity }),
+          signal: controller.signal
+        });
+        clearTimeout(timeout);
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data.attendance) {
+            finalAttendance = {
+              ...(finalAttendance || {}),
+              linkedEventTitle: meeting.linkedEventTitle,
+              totalSeconds: data.attendance.totalDurationSeconds ?? finalAttendance?.totalSeconds ?? meetingSecondsRef.current,
+              requiredSeconds:
+                finalAttendance?.requiredSeconds ??
+                Math.max(0, Math.round(Number(meeting.minAttendanceMinutes ?? 5) * 60)),
+              qualified: Boolean(data.attendance.qualified),
+              certificate: data.attendance.certificate || finalAttendance?.certificate
+            };
+            latestSelfAttendanceRef.current = finalAttendance;
+          }
+        }
+      } catch {}
+    } else if (notifyLeave) {
+      notifyServerLeave();
+    } else if (meeting?.linkWithEvent && meeting?.id && !isHost && !finalAttendance?.certificate) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 1500);
+        const res = await fetch(
+          `/api/meetings/${meeting.id}/live-state?identity=${encodeURIComponent(identity)}`,
+          { headers: buildControlHeaders(false), signal: controller.signal }
+        );
+        clearTimeout(timeout);
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data.selfAttendance) {
+            finalAttendance = data.selfAttendance;
+            latestSelfAttendanceRef.current = data.selfAttendance;
+          }
+        }
+      } catch {}
+    }
+
     if (jitsiApiRef.current) {
       try {
         jitsiApiRef.current.executeCommand('hangup');
@@ -364,7 +427,7 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
       } catch {}
       jitsiApiRef.current = null;
     }
-    onLeave(meetingSecondsRef.current, reason);
+    onLeave(meetingSecondsRef.current, reason, finalAttendance);
   };
 
   const triggerMoveToWaiting = (reason?: string) => {
@@ -501,6 +564,11 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
         );
         if (!res.ok || disposed) return;
         const data = await res.json();
+
+        if (data.selfAttendance) {
+          setSelfAttendance(data.selfAttendance);
+          latestSelfAttendanceRef.current = data.selfAttendance;
+        }
 
         if (data.meeting) {
           setIsRoomLocked(Boolean(data.meeting.isLocked));
@@ -2086,6 +2154,33 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {Boolean(meeting?.linkWithEvent) && selfAttendance && !isHost && selfAttendance.eventRegistrationCode && (
+            <div
+              className={`hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-semibold whitespace-nowrap ${
+                selfAttendance.certificate || selfAttendance.qualified
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                  : 'bg-amber-500/15 border-amber-500/35 text-amber-200'
+              }`}
+              title={
+                selfAttendance.certificate
+                  ? `Official E-Certificate Issued: ${selfAttendance.certificate.certificateCode}`
+                  : `Delegate Pass ${selfAttendance.eventRegistrationCode} attendance tracking`
+              }
+            >
+              <Award className="w-3.5 h-3.5 shrink-0" />
+              {selfAttendance.certificate ? (
+                <span>E-Cert Issued</span>
+              ) : selfAttendance.qualified ? (
+                <span>Attendance Verified</span>
+              ) : (
+                <span className="tabular-nums">
+                  {Math.floor((selfAttendance.totalSeconds || 0) / 60)}m /{' '}
+                  {Math.max(1, Math.round((selfAttendance.requiredSeconds || 300) / 60))}m E-Cert
+                </span>
+              )}
+            </div>
+          )}
+
           {/* Quick Mobile Grid Toggle */}
           <button
             type="button"

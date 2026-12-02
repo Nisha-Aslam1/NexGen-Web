@@ -1570,3 +1570,115 @@ export function buildAppointmentLetterEmail(opts: AppointmentLetterEmailOptions)
 
   return { subject, html, message, buttons };
 }
+
+export interface EventCertificateEmailOptions {
+  recipientName: string;
+  certificateId: string;
+  certificateCode: string;
+  verificationToken: string;
+  eventTitle: string;
+  eventDate: string;
+  eventLocation: string;
+  certificateType: string;
+  roleLabel: string;
+  siteUrl?: string;
+}
+
+export function buildEventCertificateEmail(opts: EventCertificateEmailOptions): {
+  subject: string;
+  html: string;
+  message: string;
+  buttons: EmailButton[];
+} {
+  const rawName = String(opts.recipientName || 'Delegate').trim();
+  const safeName = escapeHtml(rawName);
+  const safeCode = escapeHtml(String(opts.certificateCode || '').trim());
+  const safeEvent = escapeHtml(String(opts.eventTitle || '').trim());
+  const safeDate = escapeHtml(String(opts.eventDate || '').trim());
+  const safeLocation = escapeHtml(String(opts.eventLocation || '').trim());
+  const safeRole = escapeHtml(String(opts.roleLabel || 'Official Delegate').trim());
+  const safeType = escapeHtml(String(opts.certificateType || 'Participation').trim());
+
+  let base = String(opts.siteUrl || 'https://nexgencouncil.bond').trim().replace(/\/+$/, '');
+  if (!base || /localhost|127\.0\.0\.1/i.test(base)) {
+    base = 'https://nexgencouncil.bond';
+  }
+
+  const verifyUrl = `${base}/track?code=${encodeURIComponent(opts.certificateCode)}`;
+  const pdfUrl = `${base}/api/event-certificates/${encodeURIComponent(
+    opts.certificateId
+  )}/pdf?token=${encodeURIComponent(opts.verificationToken)}`;
+
+  const subject = `Official E-Certificate (${opts.certificateCode}) — ${opts.eventTitle}`;
+
+  const buttons: EmailButton[] = [
+    {
+      id: 'download_ecert_pdf',
+      label: 'Download Official E-Certificate PDF',
+      url: pdfUrl,
+      style: 'amber',
+      align: 'center'
+    },
+    {
+      id: 'verify_ecert_portal',
+      label: 'Verify & View E-Certificate Online',
+      url: verifyUrl,
+      style: 'primary',
+      align: 'center'
+    }
+  ];
+
+  const html = `
+    <p style="margin: 0 0 16px 0; font-size: 16px; color: #ffffff; font-weight: 700;">
+      Dear ${safeName},
+    </p>
+    <p style="margin: 0 0 16px 0; color: #e2e8f0; font-size: 15px; line-height: 1.65;">
+      Congratulations! <strong style="color: #fbbf24;">NexGen Women Empowerment &amp; Youth Leadership Council</strong>
+      is delighted to award your official <strong style="color: #34d399;">E-Certificate of ${safeType}</strong>.
+    </p>
+
+    <div style="margin: 18px 0; padding: 16px 18px; background-color: #020617; border: 1px solid #334155; border-left: 4px solid #f59e0b; border-radius: 10px;">
+      <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #fbbf24; margin-bottom: 10px;">
+        Official Credential Summary
+      </div>
+      <div style="font-size: 14px; color: #f8fafc; line-height: 1.75;">
+        <div><strong>Certificate Serial ID:</strong> ${safeCode}</div>
+        <div><strong>Event / Program:</strong> ${safeEvent}</div>
+        <div><strong>Recognized Role:</strong> ${safeRole}</div>
+        <div><strong>Event Date:</strong> ${safeDate}</div>
+        <div><strong>Location:</strong> ${safeLocation}</div>
+      </div>
+    </div>
+
+    <p style="margin: 16px 0 14px 0; color: #e2e8f0; font-size: 14px; line-height: 1.65;">
+      You can download your print-ready landscape PDF directly below, or open the verification portal anytime to inspect, print, or download a high-resolution PNG copy.
+    </p>
+
+    <p style="margin: 18px 0 0 0; color: #cbd5e1; font-size: 14px; line-height: 1.6;">
+      Warm regards,<br />
+      <strong style="color: #ffffff;">Council Secretariat &amp; Event Directorate</strong><br />
+      <span style="color: #94a3b8;">NexGen Women Empowerment &amp; Youth Leadership Council — Sialkot, Pakistan</span>
+    </p>
+  `.trim();
+
+  const message = [
+    `Dear ${rawName},`,
+    '',
+    `Congratulations! NexGen Women Empowerment & Youth Leadership Council has issued your Official E-Certificate of ${opts.certificateType}.`,
+    '',
+    'Certificate Details:',
+    `- Certificate ID: ${opts.certificateCode}`,
+    `- Event: ${opts.eventTitle}`,
+    `- Role: ${opts.roleLabel}`,
+    `- Date: ${opts.eventDate}`,
+    `- Location: ${opts.eventLocation}`,
+    '',
+    `Download PDF: ${pdfUrl}`,
+    `Verify Online: ${verifyUrl}`,
+    '',
+    'NexGen Women Empowerment & Youth Leadership Council'
+  ].join('\n');
+
+  return { subject, html, message, buttons };
+}
+

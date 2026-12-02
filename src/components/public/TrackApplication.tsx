@@ -19,12 +19,15 @@ import {
   ShieldCheck,
   ShieldAlert,
   FileText,
-  X
+  X,
+  Calendar,
+  Video
 } from 'lucide-react';
 import { VolunteerIdCardModal, IssueOfficialCardPayload, IssueOfficialCardResult } from '../admin/VolunteerIdCardModal.tsx';
 import { CardScannerModal } from './CardScannerModal.tsx';
 import { PublicAppointmentVerification } from '../../types.ts';
 import { PaymentReceiptModal, PrintablePaymentReceiptData } from '../shared/PaymentReceiptModal.tsx';
+import { EventCertificateModal } from '../shared/EventCertificateModal.tsx';
 
 export const TrackApplication: React.FC = () => {
   const { setActivePage } = useApp();
@@ -44,6 +47,7 @@ export const TrackApplication: React.FC = () => {
   const [letterPdfError, setLetterPdfError] = useState<string | null>(null);
   const [downloadingLetterPdf, setDownloadingLetterPdf] = useState<boolean>(false);
   const [trackReceiptModalData, setTrackReceiptModalData] = useState<PrintablePaymentReceiptData | null>(null);
+  const [showEventCertificateModal, setShowEventCertificateModal] = useState<boolean>(false);
 
   useDocumentSEO({
     title: 'Track Application Status | NexGen Council',
@@ -362,7 +366,10 @@ export const TrackApplication: React.FC = () => {
           Track Your Application &amp; Member Status
         </h1>
         <p className="text-slate-600 max-w-lg mx-auto text-sm sm:text-base">
-          Enter your volunteer or membership reference code (e.g., <code className="bg-slate-100 px-2 py-0.5 rounded text-indigo-900 font-mono text-xs">NXG-2026-8812</code> or <code className="bg-slate-100 px-2 py-0.5 rounded text-indigo-900 font-mono text-xs">NXG-MEM-2026-1024</code>).
+          Enter your volunteer, membership, payment, event pass, or E-Certificate reference code (e.g.,{' '}
+          <code className="bg-slate-100 px-2 py-0.5 rounded text-indigo-900 font-mono text-xs">NXG-2026-8812</code>,{' '}
+          <code className="bg-slate-100 px-2 py-0.5 rounded text-indigo-900 font-mono text-xs">NXG-MEM-2026-1024</code>, or{' '}
+          <code className="bg-slate-100 px-2 py-0.5 rounded text-indigo-900 font-mono text-xs">NXG-CERT-...</code>).
         </p>
       </div>
 
@@ -554,7 +561,7 @@ export const TrackApplication: React.FC = () => {
                 type="text"
                 value={refCode}
                 onChange={e => setRefCode(e.target.value.toUpperCase())}
-                placeholder="Enter Reference Code (NXG-XXXX-XXXX)"
+                placeholder="Enter Reference Code (NXG-XXXX-XXXX / NXG-CERT-...)"
                 className="w-full pl-12 pr-4 py-3.5 rounded-xl border border-slate-300 text-sm font-mono tracking-wider uppercase focus:outline-none focus:ring-2 focus:ring-indigo-300 focus:border-indigo-600"
               />
             </div>
@@ -619,12 +626,18 @@ export const TrackApplication: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div className="bg-white p-3.5 rounded-xl border border-slate-200">
                 <span className="text-slate-600 block mb-1">
-                  {applicationData.applicationType === 'membership'
+                  {applicationData.applicationType === 'event_certificate' ||
+                  applicationData.applicationType === 'event_registration'
+                    ? 'Event / Program & Role'
+                    : applicationData.applicationType === 'membership'
                     ? 'Membership Tier & Wing'
                     : 'Target Volunteer Track'}
                 </span>
                 <span className="font-semibold text-slate-800 text-sm block">
-                  {applicationData.applicationType === 'membership'
+                  {applicationData.applicationType === 'event_certificate' ||
+                  applicationData.applicationType === 'event_registration'
+                    ? `${applicationData.assignedProgram || 'Council Event'} · ${applicationData.assignedRole || 'Delegate'}`
+                    : applicationData.applicationType === 'membership'
                     ? `${applicationData.membershipTier || 'General Member'} · ${applicationData.preferredRole || 'Council Wing'}`
                     : (applicationData.preferredRole || 'General Council Volunteer')}
                 </span>
@@ -635,7 +648,13 @@ export const TrackApplication: React.FC = () => {
                 )}
               </div>
               <div className="bg-white p-3.5 rounded-xl border border-slate-200">
-                <span className="text-slate-600 block mb-1">Submission Date</span>
+                <span className="text-slate-600 block mb-1">
+                  {applicationData.applicationType === 'event_certificate'
+                    ? 'Certificate Issued On'
+                    : applicationData.applicationType === 'event_registration'
+                    ? 'Registered On'
+                    : 'Submission Date'}
+                </span>
                 <span className="font-semibold text-slate-800 text-sm">
                   {new Date(applicationData.submittedAt).toLocaleDateString(undefined, {
                     year: 'numeric',
@@ -645,6 +664,161 @@ export const TrackApplication: React.FC = () => {
                 </span>
               </div>
             </div>
+
+            {/* Official Event E-Certificate Verification Card */}
+            {applicationData.eventCertificate && (
+              <div className="p-5 rounded-2xl bg-[#FBF9F5] border border-[#B88A28]/45 space-y-4 shadow-xs">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-11 h-11 rounded-xl bg-[#162A4D] text-[#D4AF37] flex items-center justify-center shrink-0 shadow-xs">
+                      <Award className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-widest text-[#B88A28] block">
+                        Official Event E-Certificate
+                      </span>
+                      <h4 className="font-serif font-bold text-base text-[#162A4D] mt-0.5">
+                        {applicationData.eventCertificate.eventTitle}
+                      </h4>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        Certificate of {applicationData.eventCertificate.certificateType} ·{' '}
+                        <strong className="text-slate-900">{applicationData.eventCertificate.roleLabel}</strong>
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                      applicationData.eventCertificate.status === 'Active'
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                        : 'bg-rose-100 text-rose-800 border border-rose-200'
+                    }`}
+                  >
+                    {applicationData.eventCertificate.status === 'Active' ? 'Verified & Active' : 'Revoked'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-3.5 rounded-xl border border-slate-200 text-xs">
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider text-slate-400 block">Certificate ID</span>
+                    <strong className="font-mono text-[#162A4D]">
+                      {applicationData.eventCertificate.certificateCode}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider text-slate-400 block">Event Date</span>
+                    <strong className="text-slate-900">
+                      {applicationData.eventCertificate.eventDate || 'Official Session'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-[10px] uppercase tracking-wider text-slate-400 block">Venue / Format</span>
+                    <strong className="text-slate-900">
+                      {applicationData.eventCertificate.eventLocation || 'NexGen Council'}
+                    </strong>
+                  </div>
+                </div>
+
+                {applicationData.eventCertificate.status === 'Revoked' ? (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs space-y-1">
+                    <p className="font-bold">
+                      REVOKED — This E-Certificate has been revoked by an authorized Council Coordinator.
+                    </p>
+                    {applicationData.eventCertificate.revokedReason && (
+                      <p>Reason: {applicationData.eventCertificate.revokedReason}</p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <span className="text-[11px] text-slate-600">
+                      Signed by {applicationData.eventCertificate.signatoryName} ({applicationData.eventCertificate.signatoryTitle})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowEventCertificateModal(true)}
+                      className="px-4 py-2.5 rounded-xl bg-[#162A4D] hover:bg-[#1E3A8A] text-white font-bold text-xs inline-flex items-center gap-2 cursor-pointer shadow-sm transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 text-[#D4AF37]" />
+                      <span>View &amp; Download E-Certificate (PNG / PDF)</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Event Delegate Pass Card */}
+            {applicationData.eventRegistration && (
+              <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-bold text-indigo-950 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                    <Calendar className="w-4 h-4 text-indigo-700" />
+                    <span>Official Event Delegate Pass</span>
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-900 border border-indigo-200">
+                    {applicationData.eventRegistration.status}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-100">
+                  <div>
+                    <span className="text-slate-400 block">Delegate Pass Code</span>
+                    <strong className="font-mono text-slate-900">
+                      {applicationData.eventRegistration.registrationCode}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Event Session</span>
+                    <strong className="text-slate-900">
+                      {applicationData.eventRegistration.eventTitle}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Venue</span>
+                    <strong className="text-slate-900">
+                      {applicationData.eventRegistration.eventLocation || 'NexGen Council'}
+                    </strong>
+                  </div>
+                </div>
+                {applicationData.linkedMeeting &&
+                  applicationData.eventRegistration.status !== 'Cancelled' &&
+                  applicationData.eventRegistration.status !== 'Waitlisted' && (
+                    <div className="p-3.5 rounded-xl bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-1.5 font-bold text-amber-300 text-xs">
+                          <Video className="w-3.5 h-3.5 shrink-0" />
+                          <span>Linked Online Session: {applicationData.linkedMeeting.title}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-300">
+                          {(applicationData.linkedMeeting.minAttendanceMinutes ?? 5) > 0
+                            ? `Attend at least ${applicationData.linkedMeeting.minAttendanceMinutes ?? 5} minutes in the live meeting to earn your Official E-Certificate automatically.`
+                            : 'Official E-Certificate issues automatically upon joining the live session.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          try {
+                            sessionStorage.setItem(
+                              'nexgen_event_pass_prefill',
+                              applicationData.eventRegistration.registrationCode
+                            );
+                          } catch {}
+                          setActivePage('room', applicationData.linkedMeeting.meetingCode);
+                        }}
+                        className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition-colors"
+                      >
+                        <Video className="w-3.5 h-3.5" />
+                        <span>Join Online Session</span>
+                      </button>
+                    </div>
+                  )}
+                {!applicationData.eventCertificate && (
+                  <p className="text-[11px] text-slate-500">
+                    {applicationData.linkedMeeting
+                      ? 'Your Official E-Certificate will appear right here for PNG and PDF download once your online session attendance is verified.'
+                      : 'Your E-Certificate is not issued yet. Once approved/checked-in by the Event Coordinator, it will appear right here for PNG and PDF download.'}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Membership Fee & Payment Status Card */}
             {(applicationData.applicationType === 'membership' ||
@@ -754,6 +928,20 @@ export const TrackApplication: React.FC = () => {
                   {applicationData.status === 'Approved'
                     ? 'This NexGen Council Official Payment Receipt is authentic, verified in our ledger, and fully settled.'
                     : 'This invoice record exists in the NexGen Council ledger and is currently awaiting payment verification.'}
+                </p>
+              ) : applicationData.applicationType === 'event_certificate' ? (
+                <p className={applicationData.eventCertificate?.status === 'Active' ? 'text-emerald-800 font-medium' : 'text-rose-800 font-medium'}>
+                  {applicationData.eventCertificate?.status === 'Active'
+                    ? 'This Official Event E-Certificate is authentic, recorded in the NexGen Council Registry, and cryptographically verifiable via QR.'
+                    : 'This Official Event E-Certificate has been revoked by an authorized Council Coordinator and is no longer valid.'}
+                </p>
+              ) : applicationData.applicationType === 'event_registration' ? (
+                <p className={applicationData.status === 'Rejected' ? 'text-rose-800 font-medium' : 'text-emerald-800 font-medium'}>
+                  {applicationData.status === 'Rejected'
+                    ? 'This event delegate registration was cancelled.'
+                    : applicationData.status === 'Under Review'
+                    ? 'This delegate registration is currently on the priority waitlist.'
+                    : 'This NexGen Council Event Delegate Pass is confirmed and registered in our official event roster.'}
                 </p>
               ) : applicationData.status === 'Approved' && (
                 <div className="space-y-3 pt-1">
@@ -1006,6 +1194,14 @@ export const TrackApplication: React.FC = () => {
           onUploadSinglePhoto={handleUploadSinglePhoto}
           onIssueOfficialCard={handleIssueOfficialCard}
           onClose={() => setShowIdCard(false)}
+        />
+      )}
+
+      {showEventCertificateModal && applicationData?.eventCertificate && (
+        <EventCertificateModal
+          certificate={applicationData.eventCertificate}
+          isAdmin={false}
+          onClose={() => setShowEventCertificateModal(false)}
         />
       )}
 

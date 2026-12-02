@@ -266,6 +266,7 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const signatories = await dbInstance.collection('signatories').find({}).toArray();
     const appointmentLetters = await dbInstance.collection('appointmentLetters').find({}).sort({ issuedAt: -1 }).toArray();
     const eventRegistrations = await dbInstance.collection('eventRegistrations').find({}).sort({ createdAt: -1 }).toArray();
+    const eventCertificates = await dbInstance.collection('eventCertificates').find({}).sort({ issuedAt: -1 }).toArray();
     const donations = await dbInstance.collection('donations').find({}).sort({ createdAt: -1 }).toArray();
     const payments = await dbInstance.collection('payments').find({}).sort({ createdAt: -1 }).toArray();
     const paymentAlerts = await dbInstance.collection('paymentAlerts').find({}).sort({ receivedAt: -1 }).limit(1000).toArray();
@@ -337,6 +338,7 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
       signatories: signatories.length > 0 ? (stripMongoId(signatories) as any) : (fallbackData.signatories || []),
       appointmentLetters: stripMongoId(appointmentLetters) as any,
       eventRegistrations: stripMongoId(eventRegistrations) as any,
+      eventCertificates: stripMongoId(eventCertificates) as any,
       donations: stripMongoId(donations) as any,
       payments: stripMongoId(payments) as any,
       paymentAlerts: stripMongoId(paymentAlerts) as any,
@@ -560,6 +562,7 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       signatories: schema.signatories || [],
       appointmentLetters: schema.appointmentLetters || [],
       eventRegistrations: schema.eventRegistrations || [],
+      eventCertificates: schema.eventCertificates || [],
       donations: schema.donations || [],
       payments: schema.payments || [],
       paymentAlerts: schema.paymentAlerts || [],
@@ -1730,6 +1733,12 @@ export async function ensureMongoIndexes(): Promise<{
   await ensure('eventRegistrations', { eventId: 1 });
   await ensure('eventRegistrations', { registrationCode: 1 });
   await ensure('eventRegistrations', { createdAt: -1 });
+  await ensure('eventCertificates', { id: 1 }, { unique: true });
+  await ensure('eventCertificates', { certificateCode: 1 }, { unique: true });
+  await ensure('eventCertificates', { verificationToken: 1 }, { unique: true });
+  await ensure('eventCertificates', { eventId: 1 });
+  await ensure('eventCertificates', { registrationId: 1 });
+  await ensure('eventCertificates', { issuedAt: -1 });
   await ensure('donations', { id: 1 }, { unique: true });
   await ensure('donations', { referenceCode: 1 });
   await ensure('donations', { status: 1 });

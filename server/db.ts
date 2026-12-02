@@ -39,6 +39,9 @@ import {
   EventRegistrationFormConfig,
   EventRegistration,
   EventRegistrationStatus,
+  EventCertificate,
+  EventCertificateCategory,
+  EventCertificateStatus,
   DonationRecord,
   DonationStatus,
   PaymentRecord,
@@ -199,6 +202,7 @@ export interface DatabaseSchema {
   signatories?: SignatoryProfile[];
   appointmentLetters?: AppointmentLetter[];
   eventRegistrations?: EventRegistration[];
+  eventCertificates?: EventCertificate[];
   donations?: DonationRecord[];
   payments?: PaymentRecord[];
   paymentAlerts?: PaymentAlertRecord[];
@@ -814,6 +818,7 @@ function getSeedData(): DatabaseSchema {
     signatories: [],
     appointmentLetters: [],
     eventRegistrations: [],
+    eventCertificates: [],
     donations: [],
     payments: [],
     paymentAlerts: [],
@@ -880,6 +885,9 @@ class Database {
     }
     if (!Array.isArray(this.data.eventRegistrations)) {
       this.data.eventRegistrations = [];
+    }
+    if (!Array.isArray(this.data.eventCertificates)) {
+      this.data.eventCertificates = [];
     }
     if (!Array.isArray(this.data.donations)) {
       this.data.donations = [];
@@ -3631,6 +3639,25 @@ class Database {
     if (out.waitlistEnabled !== undefined) {
       out.waitlistEnabled = Boolean(out.waitlistEnabled);
     }
+    if (out.autoIssueCertificate !== undefined) {
+      out.autoIssueCertificate = Boolean(out.autoIssueCertificate);
+    }
+    if (out.certificateDefaultType !== undefined) {
+      const allowedTypes = new Set<EventCertificateCategory>([
+        'Participation',
+        'Achievement',
+        'Appreciation',
+        'Leadership',
+        'Speaker',
+        'Organizer'
+      ]);
+      out.certificateDefaultType = allowedTypes.has(out.certificateDefaultType as EventCertificateCategory)
+        ? (out.certificateDefaultType as EventCertificateCategory)
+        : 'Participation';
+    }
+    if (typeof out.certificateDefaultRole === 'string') {
+      out.certificateDefaultRole = out.certificateDefaultRole.trim().slice(0, 80);
+    }
     if (out.registrationForm !== undefined) {
       out.registrationForm = this.sanitizeRegistrationFormConfig(out.registrationForm);
     }
@@ -3798,18 +3825,49 @@ class Database {
   }
 
   // --- Event Registrations (Dynamic Delegate Forms) ---
+  private enrichRegistrationWithCertificate(reg: EventRegistration): EventRegistration {
+    const cert = (this.data.eventCertificates || []).find(
+      c =>
+        (c.registrationId && c.registrationId === reg.id) ||
+        (c.registrationCode &&
+          c.registrationCode.toUpperCase() === reg.registrationCode.toUpperCase())
+    );
+    if (!cert) return reg;
+    return {
+      ...reg,
+      certificateId: cert.id,
+      certificateCode: cert.certificateCode,
+      certificateStatus: cert.status,
+      certificateIssuedAt: cert.issuedAt
+    };
+  }
+
   getEventRegistrations(eventId?: string): EventRegistration[] {
     this.ensureMeetingArrays();
     let list = [...(this.data.eventRegistrations || [])];
     if (eventId && eventId.trim() && eventId !== 'all') {
       list = list.filter(r => r.eventId === eventId);
     }
-    return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    return list
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map(r => this.enrichRegistrationWithCertificate(r));
   }
 
   getEventRegistrationById(id: string): EventRegistration | null {
     this.ensureMeetingArrays();
-    return (this.data.eventRegistrations || []).find(r => r.id === id) || null;
+    const found = (this.data.eventRegistrations || []).find(r => r.id === id) || null;
+    return found ? this.enrichRegistrationWithCertificate(found) : null;
+  }
+
+  getEventRegistrationByCode(code: string): EventRegistration | null {
+    this.ensureMeetingArrays();
+    const clean = (code || '').trim().toUpperCase();
+    if (!clean) return null;
+    const found =
+      (this.data.eventRegistrations || []).find(
+        r => (r.registrationCode || '').trim().toUpperCase() === clean
+      ) || null;
+    return found ? this.enrichRegistrationWithCertificate(found) : null;
   }
 
   registerEventWithForm(
@@ -3971,6 +4029,387 @@ class Database {
     this.data.eventRegistrations = list.filter(r => r.id !== id);
     this.save();
     mongoDelete('eventRegistrations', id).catch(() => {});
+    return true;
+  }
+
+  // --- Event E-Certificates System ---
+  private generateUniqueEventCertificateCode(year?: number): string {
+    const yr = year || new Date().getFullYear();
+    const existing = new Set(
+      (this.data.eventCertificates || []).map(c => c.certificateCode.toUpperCase())
+    );
+    for (let i = 0; i < 30; i++) {
+      const token = crypto.randomBytes(2).toString('hex').toUpperCase();
+      const candidate = `NXG-CERT-${yr}-${token}`;
+      if (!existing.has(candidate)) return candidate;
+    }
+    return `NXG-CERT-${yr}-${Date.now().toString(36).slice(-5).toUpperCase()}`;
+  }
+
+  private buildDefaultCertificateCitation(opts: {
+    certificateType: EventCertificateCategory;
+    roleLabel: string;
+    eventTitle: string;
+    eventDate: string;
+    eventLocation: string;
+  }): string {
+    const formattedDate = (() => {
+      const d = new Date(opts.eventDate);
+      if (Number.isNaN(d.getTime())) return opts.eventDate;
+      return d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+    })();
+    const loc = opts.eventLocation || 'National Secretariat';
+    switch (opts.certificateType) {
+      case 'Speaker':
+        return `In grateful recognition of distinguished contributions as ${opts.roleLabel} at "${opts.eventTitle}", held on ${formattedDate} at ${loc}, inspiring emerging leaders through NexGen Council.`;
+      case 'Leadership':
+        return `For exemplary leadership, civic vision, and dedicated service as ${opts.roleLabel} during "${opts.eventTitle}", held on ${formattedDate} at ${loc}.`;
+      case 'Appreciation':
+        return `With sincere appreciation for valuable support and dedicated involvement as ${opts.roleLabel} in "${opts.eventTitle}", held on ${formattedDate} at ${loc}.`;
+      case 'Organizer':
+        return `In recognition of outstanding organizational commitment and operational excellence as ${opts.roleLabel} for "${opts.eventTitle}", held on ${formattedDate} at ${loc}.`;
+      case 'Achievement':
+        return `Awarded for outstanding merit, active commitment, and successful completion as ${opts.roleLabel} in "${opts.eventTitle}", held on ${formattedDate} at ${loc}.`;
+      case 'Participation':
+      default:
+        return `In recognition of active participation and meaningful engagement as ${opts.roleLabel} during "${opts.eventTitle}", held on ${formattedDate} at ${loc}.`;
+    }
+  }
+
+  getEventCertificates(filters?: {
+    eventId?: string;
+    status?: string;
+    search?: string;
+  }): EventCertificate[] {
+    this.ensureMeetingArrays();
+    let list = [...(this.data.eventCertificates || [])];
+    if (filters?.eventId && filters.eventId !== 'All' && filters.eventId !== 'all') {
+      list = list.filter(c => c.eventId === filters.eventId);
+    }
+    if (filters?.status && filters.status !== 'All') {
+      list = list.filter(c => c.status === filters.status);
+    }
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter(
+        c =>
+          c.recipientName.toLowerCase().includes(q) ||
+          c.certificateCode.toLowerCase().includes(q) ||
+          (c.registrationCode || '').toLowerCase().includes(q) ||
+          (c.recipientEmail || '').toLowerCase().includes(q) ||
+          c.eventTitle.toLowerCase().includes(q) ||
+          c.roleLabel.toLowerCase().includes(q)
+      );
+    }
+    return list.sort((a, b) => new Date(b.issuedAt).getTime() - new Date(a.issuedAt).getTime());
+  }
+
+  getEventCertificateById(id: string): EventCertificate | null {
+    this.ensureMeetingArrays();
+    return (this.data.eventCertificates || []).find(c => c.id === id) || null;
+  }
+
+  getEventCertificateByCode(code: string): EventCertificate | null {
+    this.ensureMeetingArrays();
+    const clean = (code || '').trim().toUpperCase();
+    if (!clean) return null;
+    return (
+      (this.data.eventCertificates || []).find(
+        c =>
+          c.certificateCode.trim().toUpperCase() === clean ||
+          (c.registrationCode && c.registrationCode.trim().toUpperCase() === clean)
+      ) || null
+    );
+  }
+
+  getEventCertificateByToken(token: string): EventCertificate | null {
+    this.ensureMeetingArrays();
+    const clean = (token || '').trim();
+    if (!clean) return null;
+    return (
+      (this.data.eventCertificates || []).find(
+        c => c.verificationToken === clean || c.certificateCode.toUpperCase() === clean.toUpperCase()
+      ) || null
+    );
+  }
+
+  getEventCertificateByRegistrationId(registrationId: string): EventCertificate | null {
+    this.ensureMeetingArrays();
+    return (
+      (this.data.eventCertificates || []).find(c => c.registrationId === registrationId) || null
+    );
+  }
+
+  issueEventCertificate(input: {
+    eventId: string;
+    registrationId?: string;
+    recipientName?: string;
+    recipientEmail?: string;
+    organization?: string;
+    city?: string;
+    certificateType?: EventCertificateCategory;
+    roleLabel?: string;
+    citationText?: string;
+    signatoryName?: string;
+    signatoryTitle?: string;
+    coSignatoryName?: string;
+    coSignatoryTitle?: string;
+    issuedBy?: string;
+    issuedByName?: string;
+  }): { ok: boolean; certificate?: EventCertificate; alreadyExisted?: boolean; error?: string } {
+    this.ensureMeetingArrays();
+    const evt = this.getEventBySlug(input.eventId);
+    if (!evt) {
+      return { ok: false, error: 'Event not found.' };
+    }
+
+    let reg: EventRegistration | null = null;
+    if (input.registrationId) {
+      reg = (this.data.eventRegistrations || []).find(r => r.id === input.registrationId) || null;
+      if (!reg) {
+        return { ok: false, error: 'Delegate registration record not found.' };
+      }
+      const existing = (this.data.eventCertificates || []).find(
+        c => c.registrationId === reg!.id
+      );
+      if (existing) {
+        return { ok: true, certificate: existing, alreadyExisted: true };
+      }
+    }
+
+    const recipientName = (input.recipientName || reg?.fullName || '').trim();
+    if (recipientName.length < 2) {
+      return { ok: false, error: 'Recipient full name is required (at least 2 characters).' };
+    }
+
+    const certificateType: EventCertificateCategory =
+      input.certificateType || evt.certificateDefaultType || 'Participation';
+    const roleLabel = (
+      input.roleLabel ||
+      evt.certificateDefaultRole ||
+      'Official Delegate'
+    ).trim();
+
+    const now = new Date().toISOString();
+    const cert: EventCertificate = {
+      id: `ecert_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+      certificateCode: this.generateUniqueEventCertificateCode(),
+      verificationToken: crypto.randomBytes(16).toString('hex'),
+      eventId: evt.id,
+      eventTitle: evt.title,
+      eventCategory: evt.category,
+      eventDate: evt.date,
+      eventLocation: evt.location,
+      registrationId: reg?.id,
+      registrationCode: reg?.registrationCode,
+      recipientName,
+      recipientEmail: (input.recipientEmail || reg?.email || '').trim().toLowerCase() || undefined,
+      organization: (input.organization || reg?.organization || '').trim() || undefined,
+      city: (input.city || reg?.city || '').trim() || undefined,
+      certificateType,
+      roleLabel,
+      citationText:
+        (input.citationText && input.citationText.trim()) ||
+        this.buildDefaultCertificateCitation({
+          certificateType,
+          roleLabel,
+          eventTitle: evt.title,
+          eventDate: evt.date,
+          eventLocation: evt.location
+        }),
+      signatoryName: (input.signatoryName || 'Minahil Imran Awan').trim(),
+      signatoryTitle: (
+        input.signatoryTitle || 'Founder & Director, NexGen Women Empowerment & Youth Leadership Council'
+      ).trim(),
+      coSignatoryName: input.coSignatoryName?.trim() || undefined,
+      coSignatoryTitle: input.coSignatoryTitle?.trim() || undefined,
+      issuedBy: input.issuedBy || 'system',
+      issuedByName: input.issuedByName || 'Council Secretariat',
+      issuedAt: now,
+      status: 'Active',
+      downloadCount: 0,
+      updatedAt: now
+    };
+
+    this.data.eventCertificates!.unshift(cert);
+    this.save();
+    mongoUpsert('eventCertificates', cert.id, cert).catch(() => {});
+
+    return { ok: true, certificate: cert, alreadyExisted: false };
+  }
+
+  bulkIssueEventCertificates(
+    eventId: string,
+    opts: {
+      eligibleStatuses?: EventRegistrationStatus[];
+      certificateType?: EventCertificateCategory;
+      roleLabel?: string;
+      citationText?: string;
+      signatoryName?: string;
+      signatoryTitle?: string;
+      coSignatoryName?: string;
+      coSignatoryTitle?: string;
+      issuedBy?: string;
+      issuedByName?: string;
+    } = {}
+  ): {
+    ok: boolean;
+    issued: EventCertificate[];
+    alreadyIssuedCount: number;
+    skippedCount: number;
+    error?: string;
+  } {
+    this.ensureMeetingArrays();
+    const evt = this.getEventBySlug(eventId);
+    if (!evt) {
+      return { ok: false, issued: [], alreadyIssuedCount: 0, skippedCount: 0, error: 'Event not found.' };
+    }
+
+    const allowed = new Set<EventRegistrationStatus>(
+      opts.eligibleStatuses && opts.eligibleStatuses.length > 0
+        ? opts.eligibleStatuses
+        : ['Confirmed', 'Checked In']
+    );
+
+    const regs = (this.data.eventRegistrations || []).filter(r => r.eventId === evt.id);
+    const issued: EventCertificate[] = [];
+    let alreadyIssuedCount = 0;
+    let skippedCount = 0;
+
+    for (const reg of regs) {
+      if (!allowed.has(reg.status)) {
+        skippedCount++;
+        continue;
+      }
+      const res = this.issueEventCertificate({
+        eventId: evt.id,
+        registrationId: reg.id,
+        certificateType: opts.certificateType,
+        roleLabel: opts.roleLabel,
+        citationText: opts.citationText,
+        signatoryName: opts.signatoryName,
+        signatoryTitle: opts.signatoryTitle,
+        coSignatoryName: opts.coSignatoryName,
+        coSignatoryTitle: opts.coSignatoryTitle,
+        issuedBy: opts.issuedBy,
+        issuedByName: opts.issuedByName
+      });
+      if (res.ok && res.certificate) {
+        if (res.alreadyExisted) alreadyIssuedCount++;
+        else issued.push(res.certificate);
+      }
+    }
+
+    return { ok: true, issued, alreadyIssuedCount, skippedCount };
+  }
+
+  updateEventCertificate(
+    id: string,
+    updates: Partial<
+      Pick<
+        EventCertificate,
+        | 'recipientName'
+        | 'recipientEmail'
+        | 'organization'
+        | 'city'
+        | 'certificateType'
+        | 'roleLabel'
+        | 'citationText'
+        | 'signatoryName'
+        | 'signatoryTitle'
+        | 'coSignatoryName'
+        | 'coSignatoryTitle'
+      >
+    >
+  ): EventCertificate | null {
+    this.ensureMeetingArrays();
+    const list = this.data.eventCertificates || [];
+    const idx = list.findIndex(c => c.id === id);
+    if (idx === -1) return null;
+
+    const current = list[idx];
+    const updated: EventCertificate = {
+      ...current,
+      ...updates,
+      recipientName:
+        typeof updates.recipientName === 'string' && updates.recipientName.trim()
+          ? updates.recipientName.trim()
+          : current.recipientName,
+      updatedAt: new Date().toISOString()
+    };
+
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('eventCertificates', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  updateEventCertificateStatus(
+    id: string,
+    status: EventCertificateStatus,
+    actor?: { userId?: string; name?: string },
+    reason?: string
+  ): EventCertificate | null {
+    this.ensureMeetingArrays();
+    const list = this.data.eventCertificates || [];
+    const idx = list.findIndex(c => c.id === id);
+    if (idx === -1) return null;
+
+    const now = new Date().toISOString();
+    const current = list[idx];
+    const updated: EventCertificate = {
+      ...current,
+      status,
+      revokedAt: status === 'Revoked' ? now : undefined,
+      revokedBy: status === 'Revoked' ? actor?.userId : undefined,
+      revokedByName: status === 'Revoked' ? actor?.name : undefined,
+      revokedReason: status === 'Revoked' ? (reason || 'Revoked by administrator').trim() : undefined,
+      updatedAt: now
+    };
+
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('eventCertificates', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  incrementEventCertificateDownload(id: string): void {
+    this.ensureMeetingArrays();
+    const list = this.data.eventCertificates || [];
+    const idx = list.findIndex(c => c.id === id);
+    if (idx === -1) return;
+    list[idx] = {
+      ...list[idx],
+      downloadCount: (list[idx].downloadCount || 0) + 1
+    };
+    this.save();
+    mongoUpsert('eventCertificates', list[idx].id, list[idx]).catch(() => {});
+  }
+
+  markEventCertificateEmailSent(id: string): EventCertificate | null {
+    this.ensureMeetingArrays();
+    const list = this.data.eventCertificates || [];
+    const idx = list.findIndex(c => c.id === id);
+    if (idx === -1) return null;
+    const now = new Date().toISOString();
+    list[idx] = {
+      ...list[idx],
+      lastEmailSentAt: now,
+      updatedAt: now
+    };
+    this.save();
+    mongoUpsert('eventCertificates', list[idx].id, list[idx]).catch(() => {});
+    return list[idx];
+  }
+
+  deleteEventCertificate(id: string): boolean {
+    this.ensureMeetingArrays();
+    const list = this.data.eventCertificates || [];
+    const exists = list.some(c => c.id === id);
+    if (!exists) return false;
+    this.data.eventCertificates = list.filter(c => c.id !== id);
+    this.save();
+    mongoDelete('eventCertificates', id).catch(() => {});
     return true;
   }
 
@@ -6237,6 +6676,12 @@ class Database {
     startWithVideoMuted?: boolean;
     maxParticipants?: number;
     status?: Meeting['status'];
+    linkWithEvent?: boolean;
+    linkedEventId?: string;
+    linkedEventTitle?: string;
+    requireEventRegistration?: boolean;
+    minAttendanceMinutes?: number;
+    autoIssueCertificateOnAttendance?: boolean;
   }): Meeting {
     this.ensureMeetingArrays();
     const now = new Date().toISOString();
@@ -6276,6 +6721,13 @@ class Database {
     const rawMax = Number(meetingData.maxParticipants);
     const maxParticipants = Number.isFinite(rawMax) && rawMax >= 2 ? Math.min(1000, Math.round(rawMax)) : 50;
 
+    const isEventLinked = Boolean(meetingData.linkWithEvent && meetingData.linkedEventId);
+    const linkedEvt = isEventLinked ? this.getEventBySlug(meetingData.linkedEventId!) : null;
+    const rawMinMins = Number(meetingData.minAttendanceMinutes);
+    const minAttendanceMinutes = Number.isFinite(rawMinMins)
+      ? Math.max(0, Math.min(240, Math.round(rawMinMins)))
+      : 5;
+
     const newMeeting: Meeting = {
       id: `mtg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       meetingCode,
@@ -6295,6 +6747,18 @@ class Database {
       startWithVideoMuted: meetingData.startWithVideoMuted !== undefined ? meetingData.startWithVideoMuted : false,
       maxParticipants,
       isLocked: false,
+      ...(isEventLinked && linkedEvt
+        ? {
+            linkWithEvent: true,
+            linkedEventId: linkedEvt.id,
+            linkedEventTitle: linkedEvt.title,
+            requireEventRegistration: meetingData.requireEventRegistration !== false,
+            minAttendanceMinutes,
+            autoIssueCertificateOnAttendance: meetingData.autoIssueCertificateOnAttendance !== false
+          }
+        : {
+            linkWithEvent: false
+          }),
       createdAt: now,
       updatedAt: now
     };
@@ -6374,24 +6838,41 @@ class Database {
   upsertMeetingParticipant(meetingId: string, participantData: {
     userId?: string;
     displayName: string;
+    email?: string;
     role?: MeetingParticipant['role'];
     admissionStatus?: AdmissionStatus;
     connectionStatus?: MeetingParticipant['connectionStatus'];
     identity?: string;
+    eventRegistrationId?: string;
+    eventRegistrationCode?: string;
   }): MeetingParticipant {
     this.ensureMeetingArrays();
     const now = new Date().toISOString();
+    const cleanEmail = participantData.email ? participantData.email.trim().toLowerCase() : '';
     let participant = this.data.meetingParticipants!.find(
-      p => p.meetingId === meetingId && ((p.userId && p.userId === participantData.userId) || p.identity === participantData.identity)
+      p =>
+        p.meetingId === meetingId &&
+        ((participantData.userId && p.userId === participantData.userId) ||
+          (participantData.eventRegistrationId &&
+            p.eventRegistrationId === participantData.eventRegistrationId) ||
+          (cleanEmail && p.email && p.email.toLowerCase() === cleanEmail) ||
+          (participantData.identity && p.identity === participantData.identity))
     );
 
     if (participant) {
       const wasDisconnected = participant.connectionStatus === 'disconnected';
       if (participantData.displayName) participant.displayName = participantData.displayName;
+      if (cleanEmail) participant.email = cleanEmail;
       if (participantData.admissionStatus) participant.admissionStatus = participantData.admissionStatus;
       if (participantData.connectionStatus) participant.connectionStatus = participantData.connectionStatus;
       if (participantData.role) participant.role = participantData.role;
       if (participantData.identity) participant.identity = participantData.identity;
+      if (participantData.eventRegistrationId) {
+        participant.eventRegistrationId = participantData.eventRegistrationId;
+      }
+      if (participantData.eventRegistrationCode) {
+        participant.eventRegistrationCode = participantData.eventRegistrationCode;
+      }
       if (wasDisconnected && participantData.connectionStatus === 'connected') {
         participant.joinedAt = now;
         participant.leftAt = undefined;
@@ -6404,11 +6885,15 @@ class Database {
         meetingId,
         userId: participantData.userId,
         displayName: participantData.displayName,
+        email: cleanEmail || undefined,
         role: participantData.role || 'participant',
         joinedAt: now,
         admissionStatus: participantData.admissionStatus || 'waiting',
         connectionStatus: participantData.connectionStatus || 'waiting',
-        identity: participantData.identity || `user_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`
+        identity: participantData.identity || `user_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        eventRegistrationId: participantData.eventRegistrationId,
+        eventRegistrationCode: participantData.eventRegistrationCode,
+        accumulatedSeconds: 0
       };
       this.data.meetingParticipants!.push(participant);
     }
@@ -6430,13 +6915,24 @@ class Database {
     if (matches.length === 0) return null;
 
     const now = new Date().toISOString();
+    const nowMs = Date.now();
     for (const p of matches) {
+      const wasConnectedAdmitted =
+        p.admissionStatus === 'admitted' && p.connectionStatus === 'connected';
+      if (wasConnectedAdmitted && (status === 'rejected' || status === 'waiting') && p.joinedAt) {
+        const joinedMs = new Date(p.joinedAt).getTime();
+        if (!Number.isNaN(joinedMs)) {
+          const stint = Math.max(0, Math.min(86400, Math.round((nowMs - joinedMs) / 1000)));
+          p.accumulatedSeconds = (p.accumulatedSeconds || 0) + stint;
+        }
+      }
       p.admissionStatus = status;
       p.connectionStatus =
         status === 'admitted' ? 'connected' : status === 'waiting' ? 'waiting' : 'disconnected';
       if (status === 'rejected') {
         p.leftAt = now;
       } else if (status === 'admitted') {
+        p.joinedAt = now;
         p.leftAt = undefined;
       }
       mongoUpsert('meeting_participants', p.id, p).catch(() => {});
@@ -6470,6 +6966,7 @@ class Database {
     this.ensureMeetingArrays();
     if (!participantIdOrIdentity) return null;
     const now = new Date().toISOString();
+    const nowMs = Date.now();
     const matches = this.data.meetingParticipants!.filter(
       item =>
         item.meetingId === meetingId &&
@@ -6481,6 +6978,13 @@ class Database {
     if (matches.length === 0) return null;
 
     for (const p of matches) {
+      if (p.admissionStatus === 'admitted' && p.connectionStatus === 'connected' && p.joinedAt) {
+        const joinedMs = new Date(p.joinedAt).getTime();
+        if (!Number.isNaN(joinedMs)) {
+          const stint = Math.max(0, Math.min(86400, Math.round((nowMs - joinedMs) / 1000)));
+          p.accumulatedSeconds = (p.accumulatedSeconds || 0) + stint;
+        }
+      }
       p.connectionStatus = 'disconnected';
       p.leftAt = now;
       mongoUpsert('meeting_participants', p.id, p).catch(() => {});
@@ -6492,9 +6996,17 @@ class Database {
   markAllMeetingParticipantsDisconnected(meetingId: string): void {
     this.ensureMeetingArrays();
     const now = new Date().toISOString();
+    const nowMs = Date.now();
     let changed = false;
     for (const p of this.data.meetingParticipants || []) {
       if (p.meetingId === meetingId && p.connectionStatus !== 'disconnected') {
+        if (p.admissionStatus === 'admitted' && p.connectionStatus === 'connected' && p.joinedAt) {
+          const joinedMs = new Date(p.joinedAt).getTime();
+          if (!Number.isNaN(joinedMs)) {
+            const stint = Math.max(0, Math.min(86400, Math.round((nowMs - joinedMs) / 1000)));
+            p.accumulatedSeconds = (p.accumulatedSeconds || 0) + stint;
+          }
+        }
         p.connectionStatus = 'disconnected';
         p.leftAt = now;
         changed = true;
@@ -6504,6 +7016,152 @@ class Database {
     if (changed) {
       this.save();
     }
+  }
+
+  getParticipantTotalSeconds(p: MeetingParticipant, nowMs = Date.now()): number {
+    const base = Math.max(0, Number(p.accumulatedSeconds || 0));
+    if (p.admissionStatus === 'admitted' && p.connectionStatus === 'connected' && p.joinedAt) {
+      const joinedMs = new Date(p.joinedAt).getTime();
+      if (!Number.isNaN(joinedMs)) {
+        return base + Math.max(0, Math.min(86400, Math.round((nowMs - joinedMs) / 1000)));
+      }
+    }
+    return base;
+  }
+
+  getMeetingLinkedToEvent(eventId: string): Meeting | null {
+    this.ensureMeetingArrays();
+    const evt = this.getEventBySlug(eventId);
+    const targetId = evt?.id || eventId;
+    const matches = (this.data.meetings || []).filter(
+      m => m.linkWithEvent && m.linkedEventId === targetId && m.status !== 'Cancelled'
+    );
+    if (matches.length === 0) return null;
+    const active = matches.find(m => m.status === 'Active');
+    if (active) return active;
+    const scheduled = matches.find(m => m.status === 'Scheduled');
+    return scheduled || matches[0];
+  }
+
+  evaluateAndProcessMeetingAttendance(
+    meetingId: string,
+    targetIdentityOrId?: string,
+    opts?: {
+      actorId?: string;
+      actorName?: string;
+      forceIssue?: boolean;
+      minSecondsOverride?: number;
+    }
+  ): {
+    requiredSeconds: number;
+    qualified: MeetingParticipant[];
+    newlyIssued: EventCertificate[];
+  } {
+    this.ensureMeetingArrays();
+    const meeting = this.getMeetingById(meetingId);
+    if (!meeting || !meeting.linkWithEvent || !meeting.linkedEventId) {
+      return { requiredSeconds: 0, qualified: [], newlyIssued: [] };
+    }
+
+    const requiredSeconds =
+      opts?.minSecondsOverride !== undefined
+        ? Math.max(0, Math.round(opts.minSecondsOverride))
+        : Math.max(0, Math.round(Number(meeting.minAttendanceMinutes ?? 5) * 60));
+
+    const evtRegs = (this.data.eventRegistrations || []).filter(
+      r => r.eventId === meeting.linkedEventId && r.status !== 'Cancelled'
+    );
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const qualified: MeetingParticipant[] = [];
+    const newlyIssued: EventCertificate[] = [];
+    let dirty = false;
+
+    for (const p of this.data.meetingParticipants || []) {
+      if (p.meetingId !== meetingId) continue;
+      if (
+        targetIdentityOrId &&
+        p.id !== targetIdentityOrId &&
+        p.identity !== targetIdentityOrId &&
+        p.userId !== targetIdentityOrId
+      ) {
+        continue;
+      }
+
+      if (p.admissionStatus !== 'admitted' && !(p.accumulatedSeconds && p.accumulatedSeconds > 0)) {
+        continue;
+      }
+
+      let reg =
+        (p.eventRegistrationId ? evtRegs.find(r => r.id === p.eventRegistrationId) : undefined) ||
+        (p.eventRegistrationCode
+          ? evtRegs.find(
+              r => r.registrationCode.toUpperCase() === p.eventRegistrationCode!.trim().toUpperCase()
+            )
+          : undefined) ||
+        (p.email
+          ? evtRegs.find(r => r.email.toLowerCase() === p.email!.trim().toLowerCase())
+          : undefined);
+
+      if (!reg) continue;
+
+      if (!p.eventRegistrationId || !p.eventRegistrationCode) {
+        p.eventRegistrationId = reg.id;
+        p.eventRegistrationCode = reg.registrationCode;
+        dirty = true;
+      }
+
+      const totalSeconds = this.getParticipantTotalSeconds(p, nowMs);
+      const meetsDuration = totalSeconds >= requiredSeconds || Boolean(p.attendanceQualified);
+      if (!meetsDuration || reg.status === 'Waitlisted') continue;
+
+      if (!p.attendanceQualified) {
+        p.attendanceQualified = true;
+        p.attendanceQualifiedAt = nowIso;
+        dirty = true;
+      }
+
+      if (reg.status !== 'Checked In') {
+        const updatedReg = this.updateEventRegistration(reg.id, { status: 'Checked In' });
+        if (updatedReg) reg = updatedReg;
+      }
+
+      const existingCert = this.getEventCertificateByRegistrationId(reg.id);
+      if (existingCert) {
+        if (p.certificateId !== existingCert.id || p.certificateCode !== existingCert.certificateCode) {
+          p.certificateId = existingCert.id;
+          p.certificateCode = existingCert.certificateCode;
+          dirty = true;
+        }
+      } else if (meeting.autoIssueCertificateOnAttendance !== false || opts?.forceIssue) {
+        const certRes = this.issueEventCertificate({
+          eventId: meeting.linkedEventId,
+          registrationId: reg.id,
+          issuedBy: opts?.actorId || 'meeting_attendance',
+          issuedByName: opts?.actorName || 'Online Session Attendance Verifier'
+        });
+        if (certRes.ok && certRes.certificate) {
+          p.certificateId = certRes.certificate.id;
+          p.certificateCode = certRes.certificate.certificateCode;
+          dirty = true;
+          if (!certRes.alreadyExisted) {
+            newlyIssued.push(certRes.certificate);
+          }
+        }
+      }
+
+      qualified.push(p);
+      if (dirty) {
+        mongoUpsert('meeting_participants', p.id, p).catch(() => {});
+      }
+    }
+
+    if (dirty) {
+      this.save();
+    }
+
+    return { requiredSeconds, qualified, newlyIssued };
   }
 
   // --- Meeting Messages ---
@@ -6658,6 +7316,7 @@ class Database {
     { key: 'programs', mongoName: 'programs', label: 'Programs & Initiatives', category: 'Content & CMS', kind: 'array', idPrefix: 'prog' },
     { key: 'events', mongoName: 'events', label: 'Events', category: 'Content & CMS', kind: 'array', idPrefix: 'evt' },
     { key: 'eventRegistrations', mongoName: 'eventRegistrations', label: 'Event Registrations', category: 'Content & CMS', kind: 'array', idPrefix: 'evreg' },
+    { key: 'eventCertificates', mongoName: 'eventCertificates', label: 'Event E-Certificates', category: 'Content & CMS', kind: 'array', idPrefix: 'ecert' },
     { key: 'news', mongoName: 'news', label: 'News & Announcements', category: 'Content & CMS', kind: 'array', idPrefix: 'news' },
     { key: 'team', mongoName: 'team', label: 'Team & Leadership', category: 'Content & CMS', kind: 'array', idPrefix: 'team' },
     { key: 'gallery', mongoName: 'gallery', label: 'Media Gallery', category: 'Content & CMS', kind: 'array', idPrefix: 'gal' },

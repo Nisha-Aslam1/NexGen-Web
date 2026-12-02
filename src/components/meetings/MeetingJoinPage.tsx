@@ -14,7 +14,9 @@ import {
   LogOut,
   Copy,
   Check,
-  Camera
+  Camera,
+  Award,
+  Ticket
 } from 'lucide-react';
 
 interface MeetingJoinPageProps {
@@ -50,9 +52,23 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
 
   const [displayName, setDisplayName] = useState(currentUser?.name || '');
   const [guestEmail, setGuestEmail] = useState(currentUser?.email || '');
+  const [eventPassCode, setEventPassCode] = useState('');
   const [password, setPassword] = useState('');
   const [isJoining, setIsJoining] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const passParam = params.get('pass') || '';
+      const storedPass = sessionStorage.getItem('nexgen_event_pass_prefill') || '';
+      if (storedPass) sessionStorage.removeItem('nexgen_event_pass_prefill');
+      const initialPass = (passParam || storedPass).trim().toUpperCase();
+      if (initialPass) setEventPassCode(initialPass);
+    } catch {
+      // ignore storage errors
+    }
+  }, [meetingCode]);
 
   // Pre-join camera/mic controls
   const [micEnabled, setMicEnabled] = useState(true);
@@ -157,6 +173,18 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
       return;
     }
 
+    const isEventLinked = Boolean(meeting?.linkWithEvent && meeting?.linkedEventId);
+    if (
+      isEventLinked &&
+      meeting?.requireEventRegistration !== false &&
+      !currentUser &&
+      !eventPassCode.trim() &&
+      !guestEmail.trim()
+    ) {
+      addToast('Please enter your Delegate Pass Code (NXG-EVT-...) or registered email address', 'error');
+      return;
+    }
+
     setIsJoining(true);
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
@@ -177,6 +205,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
           displayName: displayName.trim(),
           email: guestEmail.trim(),
           password,
+          ...(eventPassCode.trim() ? { eventPassCode: eventPassCode.trim().toUpperCase() } : {}),
           ...(savedGuestId ? { participantId: savedGuestId } : {})
         })
       });
@@ -430,6 +459,21 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
             </div>
           </div>
 
+          {Boolean(meeting.linkWithEvent && meeting.linkedEventId) && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs space-y-1">
+              <div className="flex items-center gap-2 font-bold text-amber-300">
+                <Award className="w-4 h-4 shrink-0" />
+                <span>Event-Linked Session: {meeting.linkedEventTitle || 'Official Council Event'}</span>
+              </div>
+              <p className="text-slate-300 text-[11px] leading-relaxed">
+                Attendance is verified automatically for Official E-Certificates{' '}
+                {(meeting.minAttendanceMinutes ?? 5) > 0
+                  ? `(minimum ${meeting.minAttendanceMinutes ?? 5} min session time required).`
+                  : '(issued upon joining).'}
+              </p>
+            </div>
+          )}
+
           <form onSubmit={handleJoin} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
@@ -445,10 +489,36 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
               />
             </div>
 
+            {Boolean(meeting.linkWithEvent && meeting.linkedEventId) && (
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center justify-between">
+                  <span>
+                    Delegate Pass Code{' '}
+                    {meeting.requireEventRegistration !== false && !currentUser ? '(or Registered Email)' : '(Optional)'}
+                  </span>
+                  <Ticket className="w-3.5 h-3.5 text-amber-400" />
+                </label>
+                <input
+                  type="text"
+                  placeholder="NXG-EVT-..."
+                  value={eventPassCode}
+                  onChange={(e) => setEventPassCode(e.target.value.toUpperCase())}
+                  className="w-full min-h-[44px] px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono uppercase tracking-wide"
+                />
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Enter the Pass Code from your event RSVP so your attendance links to your Official E-Certificate.
+                </p>
+              </div>
+            )}
+
             {!currentUser && (
               <div>
                 <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Email Address (Optional)
+                  {Boolean(meeting.linkWithEvent && meeting.linkedEventId)
+                    ? `Registered Delegate Email ${
+                        meeting.requireEventRegistration !== false && !eventPassCode.trim() ? '*' : '(Optional)'
+                      }`
+                    : 'Email Address (Optional)'}
                 </label>
                 <input
                   type="email"

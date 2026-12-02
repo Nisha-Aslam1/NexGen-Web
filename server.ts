@@ -10,7 +10,17 @@ import { generateSecret, generateURI, verifySync } from 'otplib';
 import QRCode from 'qrcode';
 import { createServer as createViteServer } from 'vite';
 import { db } from './server/db.ts';
-import { Role, EventRegistrationStatus, DonationStatus, PaymentRecord, PaymentStatus, PaymentSourceType, AdminChatRoom } from './src/types.ts';
+import {
+  Role,
+  EventRegistrationStatus,
+  EventCertificateCategory,
+  EventCertificateStatus,
+  DonationStatus,
+  PaymentRecord,
+  PaymentStatus,
+  PaymentSourceType,
+  AdminChatRoom
+} from './src/types.ts';
 import { resolveEventRegistrationForm } from './src/lib/eventFormDefaults.ts';
 import {
   initMongo,
@@ -57,11 +67,13 @@ import {
   buildMembershipApplicationReceivedEmail,
   buildMembershipApprovalEmail,
   buildAppointmentLetterEmail,
+  buildEventCertificateEmail,
   sanitizeSenderName,
   isValidEmailAddress,
   isValidImageUrl
 } from './server/email.ts';
 import { generateAppointmentLetterPdfBuffer } from './server/appointmentPdf.ts';
+import { generateEventCertificatePdfBuffer } from './server/certificatePdf.ts';
 import { handleSupportAiChat, SUPPORT_AI_MODEL } from './server/supportAi.ts';
 import { parsePaymentEmailText, normalizeTid, buildPaymentReceiptEmail } from './server/paymentParser.ts';
 // android download zip packaging handled dynamically or via prebuilt assets
@@ -2021,6 +2033,69 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
     });
   }
 
+  // Fallback: Verify Event E-Certificate (NXG-CERT-...) or Event Delegate Pass (NXG-EVT-...)
+  const eventCert = db.getEventCertificateByCode(refCode);
+  if (eventCert) {
+    const linkedReg = eventCert.registrationId
+      ? db.getEventRegistrationById(eventCert.registrationId)
+      : eventCert.registrationCode
+      ? db.getEventRegistrationByCode(eventCert.registrationCode)
+      : null;
+    return res.json({
+      id: eventCert.id,
+      applicationType: 'event_certificate',
+      referenceCode: eventCert.certificateCode,
+      fullName: eventCert.recipientName,
+      city: eventCert.city || eventCert.eventLocation || 'National Secretariat',
+      status: eventCert.status === 'Active' ? 'Approved' : 'Rejected',
+      submittedAt: eventCert.issuedAt,
+      preferredRole: `${eventCert.certificateType} · ${eventCert.roleLabel}`,
+      assignedRole: eventCert.roleLabel,
+      assignedProgram: eventCert.eventTitle,
+      eventCertificate: eventCert,
+      eventRegistration: linkedReg || undefined
+    });
+  }
+
+  const eventReg = db.getEventRegistrationByCode(refCode);
+  if (eventReg) {
+    const linkedCert =
+      (eventReg.certificateId ? db.getEventCertificateById(eventReg.certificateId) : null) ||
+      db.getEventCertificateByRegistrationId(eventReg.id);
+    const linkedMtg = db.getMeetingLinkedToEvent(eventReg.eventId);
+    return res.json({
+      id: eventReg.id,
+      applicationType: 'event_registration',
+      referenceCode: eventReg.registrationCode,
+      fullName: eventReg.fullName,
+      city: eventReg.city || eventReg.eventLocation || 'National Secretariat',
+      phone: eventReg.phone,
+      status:
+        eventReg.status === 'Cancelled'
+          ? 'Rejected'
+          : eventReg.status === 'Waitlisted'
+          ? 'Under Review'
+          : 'Approved',
+      submittedAt: eventReg.createdAt,
+      preferredRole: 'Event Delegate',
+      assignedRole: `Event Delegate (${eventReg.status})`,
+      assignedProgram: eventReg.eventTitle,
+      eventCertificate: linkedCert || undefined,
+      eventRegistration: eventReg,
+      ...(linkedMtg && linkedMtg.status !== 'Ended' && linkedMtg.status !== 'Cancelled'
+        ? {
+            linkedMeeting: {
+              meetingCode: linkedMtg.meetingCode,
+              title: linkedMtg.title,
+              scheduledStart: linkedMtg.scheduledStart,
+              status: linkedMtg.status,
+              minAttendanceMinutes: linkedMtg.minAttendanceMinutes ?? 5
+            }
+          }
+        : {})
+    });
+  }
+
   return res.status(404).json({ error: 'Application or credential reference code not found.' });
 });
 
@@ -3909,6 +3984,23 @@ app.post('/api/events/:id/rsvp', eventRsvpLimiter, (req, res) => {
     });
   }
 
+  let autoCertificate = outcome.registration?.certificateCode
+    ? db.getEventCertificateByCode(outcome.registration.certificateCode)
+    : null;
+  if (outcome.status === 'ok' && outcome.event.autoIssueCertificate && outcome.registration && !autoCertificate) {
+    const certRes = db.issueEventCertificate({
+      eventId: outcome.event.id,
+      registrationId: outcome.registration.id,
+      certificateType: outcome.event.certificateDefaultType || 'Participation',
+      roleLabel: outcome.event.certificateDefaultRole || 'Official Delegate',
+      issuedBy: 'auto_rsvp',
+      issuedByName: 'Automated Event Registry'
+    });
+    if (certRes.ok && certRes.certificate) {
+      autoCertificate = certRes.certificate;
+    }
+  }
+
   db.logActivity({
     userId: 'public_visitor',
     userName: fullName.slice(0, 80),
@@ -3920,12 +4012,26 @@ app.post('/api/events/:id/rsvp', eventRsvpLimiter, (req, res) => {
     ipAddress: getClientIp(req)
   });
 
+  const linkedMtg = outcome.status === 'ok' ? db.getMeetingLinkedToEvent(outcome.event.id) : null;
+
   res.status(201).json({
     ok: true,
     status: outcome.status,
     registrationCode: outcome.registration?.registrationCode,
     registration: outcome.registration,
+    certificate: autoCertificate || undefined,
     event: outcome.event,
+    ...(linkedMtg && linkedMtg.status !== 'Ended' && linkedMtg.status !== 'Cancelled'
+      ? {
+          linkedMeeting: {
+            meetingCode: linkedMtg.meetingCode,
+            title: linkedMtg.title,
+            scheduledStart: linkedMtg.scheduledStart,
+            status: linkedMtg.status,
+            minAttendanceMinutes: linkedMtg.minAttendanceMinutes ?? 5
+          }
+        }
+      : {}),
     message:
       outcome.status === 'waitlisted'
         ? 'Event capacity is currently full — your seat request has been placed on the priority waitlist.'
@@ -3972,6 +4078,9 @@ app.post('/api/events', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINA
     registeredCount: parsedRegistered,
     showCapacity: body.showCapacity !== undefined ? Boolean(body.showCapacity) : true,
     waitlistEnabled: Boolean(body.waitlistEnabled),
+    autoIssueCertificate: Boolean(body.autoIssueCertificate),
+    certificateDefaultType: body.certificateDefaultType || 'Participation',
+    certificateDefaultRole: typeof body.certificateDefaultRole === 'string' ? body.certificateDefaultRole.trim().slice(0, 80) : undefined,
     registrationForm: body.registrationForm || undefined
   });
 
@@ -4161,6 +4270,365 @@ app.delete('/api/event-registrations/:id', requireAuth(['ADMIN', 'CONTENT_MANAGE
     ipAddress: getClientIp(req)
   });
   res.json({ ok: true });
+});
+
+// 6c. Event E-Certificates System (Admin Issuance, Bulk Issue, Email & Public Verification/PDF)
+const CERT_ADMIN_ROLES: Role[] = ['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR', 'VOLUNTEER_MANAGER'];
+
+app.get(
+  '/api/admin/event-certificates',
+  requireAuth([...CERT_ADMIN_ROLES, 'VIEWER']),
+  (req, res) => {
+    const eventId = typeof req.query.eventId === 'string' ? req.query.eventId.trim() : undefined;
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : undefined;
+    const list = db.getEventCertificates({ eventId, status, search });
+    res.json(list);
+  }
+);
+
+app.post(
+  '/api/admin/events/:eventId/certificates',
+  requireAuth(CERT_ADMIN_ROLES),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const outcome = db.issueEventCertificate({
+      eventId: req.params.eventId,
+      registrationId: typeof body.registrationId === 'string' ? body.registrationId.trim() : undefined,
+      recipientName: typeof body.recipientName === 'string' ? body.recipientName.trim().slice(0, 120) : undefined,
+      recipientEmail: typeof body.recipientEmail === 'string' ? body.recipientEmail.trim().slice(0, 160) : undefined,
+      organization: typeof body.organization === 'string' ? body.organization.trim().slice(0, 160) : undefined,
+      city: typeof body.city === 'string' ? body.city.trim().slice(0, 100) : undefined,
+      certificateType: body.certificateType as EventCertificateCategory | undefined,
+      roleLabel: typeof body.roleLabel === 'string' ? body.roleLabel.trim().slice(0, 80) : undefined,
+      citationText: typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 500) : undefined,
+      signatoryName: typeof body.signatoryName === 'string' ? body.signatoryName.trim().slice(0, 100) : undefined,
+      signatoryTitle: typeof body.signatoryTitle === 'string' ? body.signatoryTitle.trim().slice(0, 140) : undefined,
+      coSignatoryName: typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : undefined,
+      coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined,
+      issuedBy: user.userId,
+      issuedByName: user.name
+    });
+
+    if (!outcome.ok || !outcome.certificate) {
+      return res.status(400).json({ error: outcome.error || 'Could not issue event certificate.' });
+    }
+
+    if (!outcome.alreadyExisted) {
+      db.logActivity({
+        userId: user.userId,
+        userName: user.name,
+        userRole: user.role,
+        action: 'EVENT_CERTIFICATE_ISSUED',
+        entityType: 'EventCertificate',
+        entityId: outcome.certificate.id,
+        details: `Issued ${outcome.certificate.certificateType} E-Certificate (${outcome.certificate.certificateCode}) to ${outcome.certificate.recipientName} for "${outcome.certificate.eventTitle}".`,
+        ipAddress: getClientIp(req)
+      });
+    }
+
+    res.status(outcome.alreadyExisted ? 200 : 201).json({
+      ok: true,
+      alreadyExisted: Boolean(outcome.alreadyExisted),
+      certificate: outcome.certificate
+    });
+  }
+);
+
+app.post(
+  '/api/admin/events/:eventId/certificates/bulk',
+  requireAuth(CERT_ADMIN_ROLES),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const eligibleStatuses = Array.isArray(body.eligibleStatuses)
+      ? (body.eligibleStatuses.filter((s: unknown) =>
+          ['Confirmed', 'Checked In', 'Waitlisted'].includes(String(s))
+        ) as EventRegistrationStatus[])
+      : (['Confirmed', 'Checked In'] as EventRegistrationStatus[]);
+
+    const result = db.bulkIssueEventCertificates(req.params.eventId, {
+      eligibleStatuses,
+      certificateType: body.certificateType as EventCertificateCategory | undefined,
+      roleLabel: typeof body.roleLabel === 'string' ? body.roleLabel.trim().slice(0, 80) : undefined,
+      citationText: typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 500) : undefined,
+      signatoryName: typeof body.signatoryName === 'string' ? body.signatoryName.trim().slice(0, 100) : undefined,
+      signatoryTitle: typeof body.signatoryTitle === 'string' ? body.signatoryTitle.trim().slice(0, 140) : undefined,
+      coSignatoryName: typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : undefined,
+      coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined,
+      issuedBy: user.userId,
+      issuedByName: user.name
+    });
+
+    if (!result.ok) {
+      return res.status(404).json({ error: result.error || 'Event not found.' });
+    }
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'EVENT_CERTIFICATES_BULK_ISSUED',
+      entityType: 'Event',
+      entityId: req.params.eventId,
+      details: `Bulk-issued ${result.issued.length} new E-Certificate(s) (${result.alreadyIssuedCount} already issued, ${result.skippedCount} skipped).`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json(result);
+  }
+);
+
+app.patch(
+  '/api/admin/event-certificates/:id',
+  requireAuth(CERT_ADMIN_ROLES),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const updated = db.updateEventCertificate(req.params.id, {
+      recipientName: typeof body.recipientName === 'string' ? body.recipientName.trim().slice(0, 120) : undefined,
+      recipientEmail: typeof body.recipientEmail === 'string' ? body.recipientEmail.trim().slice(0, 160) : undefined,
+      organization: typeof body.organization === 'string' ? body.organization.trim().slice(0, 160) : undefined,
+      city: typeof body.city === 'string' ? body.city.trim().slice(0, 100) : undefined,
+      certificateType: body.certificateType as EventCertificateCategory | undefined,
+      roleLabel: typeof body.roleLabel === 'string' ? body.roleLabel.trim().slice(0, 80) : undefined,
+      citationText: typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 500) : undefined,
+      signatoryName: typeof body.signatoryName === 'string' ? body.signatoryName.trim().slice(0, 100) : undefined,
+      signatoryTitle: typeof body.signatoryTitle === 'string' ? body.signatoryTitle.trim().slice(0, 140) : undefined,
+      coSignatoryName: typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : undefined,
+      coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined
+    });
+    if (!updated) return res.status(404).json({ error: 'E-Certificate record not found.' });
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'EVENT_CERTIFICATE_UPDATED',
+      entityType: 'EventCertificate',
+      entityId: updated.id,
+      details: `Updated E-Certificate ${updated.certificateCode} for ${updated.recipientName}.`,
+      ipAddress: getClientIp(req)
+    });
+    res.json(updated);
+  }
+);
+
+app.patch(
+  '/api/admin/event-certificates/:id/status',
+  requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const { status, reason } = req.body || {};
+    if (status !== 'Active' && status !== 'Revoked') {
+      return res.status(400).json({ error: 'Status must be Active or Revoked.' });
+    }
+    const updated = db.updateEventCertificateStatus(
+      req.params.id,
+      status as EventCertificateStatus,
+      { userId: user.userId, name: user.name },
+      typeof reason === 'string' ? reason.slice(0, 300) : undefined
+    );
+    if (!updated) return res.status(404).json({ error: 'E-Certificate not found.' });
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: status === 'Revoked' ? 'EVENT_CERTIFICATE_REVOKED' : 'EVENT_CERTIFICATE_REINSTATED',
+      entityType: 'EventCertificate',
+      entityId: updated.id,
+      details: `${status === 'Revoked' ? 'Revoked' : 'Reinstated'} E-Certificate ${updated.certificateCode} (${updated.recipientName}).`,
+      ipAddress: getClientIp(req)
+    });
+    res.json(updated);
+  }
+);
+
+app.post(
+  '/api/admin/event-certificates/:id/notify',
+  requireAuth(CERT_ADMIN_ROLES),
+  async (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const cert = db.getEventCertificateById(req.params.id);
+    if (!cert) return res.status(404).json({ error: 'E-Certificate not found.' });
+    if (cert.status === 'Revoked') {
+      return res.status(403).json({ error: 'Cannot email a revoked E-Certificate.' });
+    }
+    const targetEmail = (req.body?.email || cert.recipientEmail || '').trim().toLowerCase();
+    if (!targetEmail || !isValidEmailAddress(targetEmail)) {
+      return res.status(400).json({ error: 'Recipient does not have a valid email address.' });
+    }
+
+    const settings = db.getSettings();
+    const emailConfig = db.getEmailSenderConfig();
+    const siteUrl = settings.siteUrl || getSiteBaseUrl(req) || 'https://nexgencouncil.bond';
+
+    const template = buildEventCertificateEmail({
+      recipientName: cert.recipientName,
+      certificateId: cert.id,
+      certificateCode: cert.certificateCode,
+      verificationToken: cert.verificationToken,
+      eventTitle: cert.eventTitle,
+      eventDate: cert.eventDate,
+      eventLocation: cert.eventLocation,
+      certificateType: cert.certificateType,
+      roleLabel: cert.roleLabel,
+      siteUrl
+    });
+
+    const senderEmail = 'admin@nexgencouncil.bond';
+    const senderName = emailConfig.senderName || 'NexGen Council';
+
+    const result = await sendCouncilEmail({
+      to: targetEmail,
+      subject: template.subject,
+      html: template.html,
+      message: template.message,
+      buttons: template.buttons,
+      fromName: senderName,
+      fromEmail: senderEmail,
+      replyTo: emailConfig.replyTo,
+      logoUrl: emailConfig.logoUrl,
+      siteUrl
+    });
+
+    db.addEmailLog({
+      resendId: result.data?.id,
+      fromName: senderName,
+      fromEmail: senderEmail,
+      to: [targetEmail],
+      cc: [],
+      bcc: [],
+      subject: template.subject,
+      message: template.message,
+      html: template.html,
+      buttons: template.buttons,
+      replyTo: emailConfig.replyTo,
+      logoUrl: emailConfig.logoUrl,
+      status: result.success ? 'Sent' : 'Failed',
+      error: result.error,
+      sentByUserId: user.userId,
+      sentByName: user.name
+    });
+
+    if (!result.success) {
+      return res.status(result.statusCode || 500).json({
+        error: result.error || 'Failed to dispatch E-Certificate email.'
+      });
+    }
+
+    const updated = db.markEventCertificateEmailSent(cert.id) || cert;
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'EVENT_CERTIFICATE_EMAILED',
+      entityType: 'EventCertificate',
+      entityId: cert.id,
+      details: `Sent E-Certificate (${cert.certificateCode}) email to ${targetEmail}.`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ ok: true, certificate: updated, emailId: result.data?.id });
+  }
+);
+
+app.delete(
+  '/api/admin/event-certificates/:id',
+  requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const target = db.getEventCertificateById(req.params.id);
+    const ok = db.deleteEventCertificate(req.params.id);
+    if (!ok) return res.status(404).json({ error: 'E-Certificate not found.' });
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'EVENT_CERTIFICATE_DELETED',
+      entityType: 'EventCertificate',
+      entityId: req.params.id,
+      details: `Deleted E-Certificate ${target?.certificateCode || req.params.id} (${target?.recipientName || ''}).`,
+      ipAddress: getClientIp(req)
+    });
+    res.json({ ok: true });
+  }
+);
+
+app.get('/api/event-certificates/verify/:codeOrToken', appointmentVerifyLimiter, (req, res) => {
+  const key = (req.params.codeOrToken || '').trim();
+  const cert = db.getEventCertificateByToken(key) || db.getEventCertificateByCode(key);
+  if (!cert) {
+    return res.status(404).json({
+      found: false,
+      effectiveStatus: 'NOT FOUND',
+      organizationName: 'NexGen Women Empowerment & Youth Leadership Council',
+      documentType: 'Official Event E-Certificate'
+    });
+  }
+  return res.json({
+    found: true,
+    effectiveStatus: cert.status === 'Revoked' ? 'REVOKED' : 'ACTIVE',
+    organizationName: 'NexGen Women Empowerment & Youth Leadership Council',
+    documentType: `Official Certificate of ${cert.certificateType}`,
+    certificate: cert
+  });
+});
+
+app.get('/api/event-certificates/:id/pdf', async (req, res) => {
+  const cert = db.getEventCertificateById(req.params.id);
+  if (!cert) {
+    return res.status(404).json({ error: 'Event E-Certificate not found.' });
+  }
+
+  const session = getSession(req);
+  const roleNorm = normalizeRole(session?.role);
+  const isAdminViewer = Boolean(
+    session &&
+      ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR', 'VOLUNTEER_MANAGER', 'VIEWER'].includes(
+        roleNorm
+      )
+  );
+
+  const providedToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  let tokenMatches = false;
+  if (providedToken && cert.verificationToken) {
+    const a = Buffer.from(providedToken, 'utf8');
+    const b = Buffer.from(cert.verificationToken, 'utf8');
+    tokenMatches = a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  if (!isAdminViewer && !tokenMatches) {
+    return res.status(401).json({ error: 'Verification token or administrative session required.' });
+  }
+
+  if (!isAdminViewer && cert.status === 'Revoked') {
+    return res.status(403).json({ error: 'This E-Certificate has been revoked and download is disabled.' });
+  }
+
+  try {
+    const settings = db.getSettings();
+    const pdfBuffer = await generateEventCertificatePdfBuffer({
+      certificate: cert,
+      siteUrl: settings.siteUrl || getSiteBaseUrl(req)
+    });
+
+    db.incrementEventCertificateDownload(cert.id);
+
+    const dispositionType = req.query.disposition === 'inline' ? 'inline' : 'attachment';
+    const safeFileName = `NexGen-Certificate-${cert.certificateCode.replace(/[^a-zA-Z0-9_-]/g, '-')}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${dispositionType}; filename="${safeFileName}"`);
+    res.setHeader('Content-Length', String(pdfBuffer.length));
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    return res.send(pdfBuffer);
+  } catch (err) {
+    console.error('[EventCertificatePDF] Generation failed:', err);
+    return res.status(500).json({ error: 'Failed to generate official E-Certificate PDF.' });
+  }
 });
 
 // 7. News
