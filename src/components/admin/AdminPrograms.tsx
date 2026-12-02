@@ -9,18 +9,29 @@ import {
   BookOpen,
   Calendar,
   Sparkles,
-  CheckCircle2
+  CheckCircle2,
+  Sliders,
+  Users,
+  FileText
 } from 'lucide-react';
 import { Program } from '../../types.ts';
 import { ImageUploader } from '../common/ImageUploader.tsx';
 import { buildAutoImageAlt } from '../../lib/imageSeo.ts';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
+import { RichTextEditor } from '../shared/RichTextEditor.tsx';
+import { ProgramFormDesignerModal } from './ProgramFormDesignerModal.tsx';
+import { ProgramRegistrationsModal } from './ProgramRegistrationsModal.tsx';
 
 export const AdminPrograms: React.FC = () => {
   const { programs, refreshData, addToast } = useApp();
   const [editingProgram, setEditingProgram] = useState<Partial<Program> | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Modals for form designer & registrations roster
+  const [designingProgram, setDesigningProgram] = useState<Program | null>(null);
+  const [viewingRegistrationsProgram, setViewingRegistrationsProgram] = useState<Program | null>(null);
+  const [showAllRegistrationsModal, setShowAllRegistrationsModal] = useState(false);
 
   const openNewProgramModal = () => {
     setEditingProgram({
@@ -101,17 +112,26 @@ export const AdminPrograms: React.FC = () => {
             Programs &amp; Leadership Cohorts
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Manage public training cohorts, curriculum outlines, and admission windows.
+            Manage public training cohorts, curriculum outlines, custom application forms, and applicant rosters.
           </p>
         </div>
 
-        <button
-          onClick={openNewProgramModal}
-          className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-950 text-white text-xs font-semibold hover:bg-indigo-900 transition-colors shadow-md cursor-pointer self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4 text-amber-400" />
-          <span>Add New Program</span>
-        </button>
+        <div className="flex items-center gap-3 self-start sm:self-auto">
+          <button
+            onClick={() => setShowAllRegistrationsModal(true)}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold border border-slate-200 transition shadow-xs cursor-pointer"
+          >
+            <Users className="w-4 h-4 text-indigo-600" />
+            <span>All Applications Roster</span>
+          </button>
+          <button
+            onClick={openNewProgramModal}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-950 text-white text-xs font-semibold hover:bg-indigo-900 transition-colors shadow-md cursor-pointer"
+          >
+            <Plus className="w-4 h-4 text-amber-400" />
+            <span>Add New Program</span>
+          </button>
+        </div>
       </div>
 
       <MasonryGrid
@@ -166,9 +186,26 @@ export const AdminPrograms: React.FC = () => {
             </div>
 
             <div className="p-5 pt-0 border-t border-slate-100 flex items-center justify-between mt-2">
-              <span className="text-[11px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
-                {prg.status}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
+                  {prg.status}
+                </span>
+                <button
+                  onClick={() => setDesigningProgram(prg)}
+                  className="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg transition flex items-center gap-1"
+                  title="Design Application Form"
+                >
+                  <Sliders className="w-3.5 h-3.5" /> Form
+                </button>
+                <button
+                  onClick={() => setViewingRegistrationsProgram(prg)}
+                  className="text-[11px] font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 px-2.5 py-1 rounded-lg transition flex items-center gap-1"
+                  title="View Applications Roster"
+                >
+                  <Users className="w-3.5 h-3.5" /> Applicants
+                </button>
+              </div>
+
               <div className="flex items-center gap-1">
                 <button
                   onClick={() => openEditModal(prg)}
@@ -277,13 +314,11 @@ export const AdminPrograms: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Full Description &amp; Objectives</label>
-                <textarea
-                  rows={4}
+                <label className="block font-semibold text-slate-700 mb-1">Full Description &amp; Objectives (Rich Text)</label>
+                <RichTextEditor
                   value={editingProgram.fullDescription || ''}
-                  onChange={e => setEditingProgram({ ...editingProgram, fullDescription: e.target.value })}
-                  placeholder="Comprehensive curriculum and goals..."
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-300"
+                  onChange={html => setEditingProgram({ ...editingProgram, fullDescription: html })}
+                  placeholder="Comprehensive curriculum and goals with formatting..."
                 />
               </div>
 
@@ -351,6 +386,26 @@ export const AdminPrograms: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {/* Form Designer Modal */}
+      {designingProgram && (
+        <ProgramFormDesignerModal
+          program={designingProgram}
+          onClose={() => setDesigningProgram(null)}
+          onSaved={refreshData}
+        />
+      )}
+
+      {/* Program Registrations Roster Modal */}
+      {(viewingRegistrationsProgram || showAllRegistrationsModal) && (
+        <ProgramRegistrationsModal
+          program={viewingRegistrationsProgram}
+          onClose={() => {
+            setViewingRegistrationsProgram(null);
+            setShowAllRegistrationsModal(false);
+          }}
+        />
       )}
     </div>
   );

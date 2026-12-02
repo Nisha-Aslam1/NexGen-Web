@@ -266,6 +266,8 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const signatories = await dbInstance.collection('signatories').find({}).toArray();
     const appointmentLetters = await dbInstance.collection('appointmentLetters').find({}).sort({ issuedAt: -1 }).toArray();
     const eventRegistrations = await dbInstance.collection('eventRegistrations').find({}).sort({ createdAt: -1 }).toArray();
+    const programRegistrations = await dbInstance.collection('programRegistrations').find({}).sort({ createdAt: -1 }).toArray();
+    const shortLinks = await dbInstance.collection('shortLinks').find({}).sort({ createdAt: -1 }).toArray();
     const eventCertificates = await dbInstance.collection('eventCertificates').find({}).sort({ issuedAt: -1 }).toArray();
     const donations = await dbInstance.collection('donations').find({}).sort({ createdAt: -1 }).toArray();
     const payments = await dbInstance.collection('payments').find({}).sort({ createdAt: -1 }).toArray();
@@ -338,6 +340,8 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
       signatories: signatories.length > 0 ? (stripMongoId(signatories) as any) : (fallbackData.signatories || []),
       appointmentLetters: stripMongoId(appointmentLetters) as any,
       eventRegistrations: stripMongoId(eventRegistrations) as any,
+      programRegistrations: stripMongoId(programRegistrations) as any,
+      shortLinks: stripMongoId(shortLinks) as any,
       eventCertificates: stripMongoId(eventCertificates) as any,
       donations: stripMongoId(donations) as any,
       payments: stripMongoId(payments) as any,
@@ -562,6 +566,8 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       signatories: schema.signatories || [],
       appointmentLetters: schema.appointmentLetters || [],
       eventRegistrations: schema.eventRegistrations || [],
+      programRegistrations: schema.programRegistrations || [],
+      shortLinks: schema.shortLinks || [],
       eventCertificates: schema.eventCertificates || [],
       donations: schema.donations || [],
       payments: schema.payments || [],
@@ -1733,6 +1739,13 @@ export async function ensureMongoIndexes(): Promise<{
   await ensure('eventRegistrations', { eventId: 1 });
   await ensure('eventRegistrations', { registrationCode: 1 });
   await ensure('eventRegistrations', { createdAt: -1 });
+  await ensure('programRegistrations', { id: 1 }, { unique: true });
+  await ensure('programRegistrations', { programId: 1 });
+  await ensure('programRegistrations', { registrationCode: 1 });
+  await ensure('programRegistrations', { createdAt: -1 });
+  await ensure('shortLinks', { id: 1 }, { unique: true });
+  await ensure('shortLinks', { code: 1 }, { unique: true });
+  await ensure('shortLinks', { createdAt: -1 });
   await ensure('eventCertificates', { id: 1 }, { unique: true });
   await ensure('eventCertificates', { certificateCode: 1 }, { unique: true });
   await ensure('eventCertificates', { verificationToken: 1 }, { unique: true });

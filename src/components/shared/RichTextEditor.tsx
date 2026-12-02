@@ -18,6 +18,7 @@ import {
   Undo2,
   Redo2,
   RemoveFormatting,
+  MousePointerClick,
   Check,
   X
 } from 'lucide-react';
@@ -55,6 +56,11 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const [showLinkInput, setShowLinkInput] = useState(false);
   const [linkUrl, setLinkUrl] = useState('https://');
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [showButtonInput, setShowButtonInput] = useState(false);
+  const [btnLabel, setBtnLabel] = useState('Apply Now');
+  const [btnUrl, setBtnUrl] = useState('https://');
+  const [btnStyle, setBtnStyle] = useState<'primary' | 'gold' | 'outline'>('primary');
+  const [btnError, setBtnError] = useState<string | null>(null);
   const [activeFormats, setActiveFormats] = useState<{
     bold: boolean;
     italic: boolean;
@@ -191,7 +197,59 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     saveSelection();
     setLinkError(null);
     setLinkUrl('https://');
+    setShowButtonInput(false);
     setShowLinkInput(prev => !prev);
+  };
+
+  const handleOpenButtonPopover = () => {
+    saveSelection();
+    setBtnError(null);
+    setShowLinkInput(false);
+    setShowButtonInput(prev => !prev);
+  };
+
+  const handleApplyButton = () => {
+    const cleanLabel = btnLabel.trim();
+    if (!cleanLabel) {
+      setBtnError('Enter a button label (e.g. Apply Now or Join Session).');
+      return;
+    }
+    const safe = sanitizeSafeUrl(btnUrl);
+    if (!safe) {
+      setBtnError('Enter a valid https://, http://, mailto:, or / link.');
+      return;
+    }
+    restoreSelection();
+    const editor = editorRef.current;
+    const sel = window.getSelection();
+    const anchor = document.createElement('a');
+    anchor.href = safe;
+    anchor.setAttribute('data-cta-btn', btnStyle);
+    if (!safe.startsWith('/')) {
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+    }
+    anchor.textContent = cleanLabel;
+
+    const spaceNode = document.createTextNode('\u00A0');
+    if (sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      range.insertNode(spaceNode);
+      range.insertNode(anchor);
+      range.setStartAfter(spaceNode);
+      range.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } else if (editor) {
+      editor.appendChild(anchor);
+      editor.appendChild(spaceNode);
+    }
+
+    setShowButtonInput(false);
+    setBtnError(null);
+    saveSelection();
+    emitChange();
   };
 
   const handleApplyLink = () => {
@@ -448,6 +506,19 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           type="button"
           onMouseDown={e => {
             e.preventDefault();
+            handleOpenButtonPopover();
+          }}
+          className={toolbarBtnClass(showButtonInput)}
+          title="Insert Styled CTA Button"
+          aria-label="Insert CTA Button"
+        >
+          <MousePointerClick className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onMouseDown={e => {
+            e.preventDefault();
             execFormat('unlink');
           }}
           className={toolbarBtnClass()}
@@ -563,6 +634,67 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         </div>
       )}
 
+      {/* Inline Safe Button Builder Bar */}
+      {showButtonInput && (
+        <div className="bg-amber-50/80 border-b border-amber-200 px-3 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+          <input
+            type="text"
+            value={btnLabel}
+            onChange={e => {
+              setBtnLabel(e.target.value);
+              setBtnError(null);
+            }}
+            placeholder="Button text (e.g. Register Now)"
+            className="w-40 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-300"
+          />
+          <input
+            type="text"
+            value={btnUrl}
+            onChange={e => {
+              setBtnUrl(e.target.value);
+              setBtnError(null);
+            }}
+            placeholder="https://... or /events/..."
+            className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-300"
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleApplyButton();
+              }
+            }}
+          />
+          <select
+            value={btnStyle}
+            onChange={e => setBtnStyle(e.target.value as 'primary' | 'gold' | 'outline')}
+            className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-medium"
+          >
+            <option value="primary">Navy Button</option>
+            <option value="gold">Gold Button</option>
+            <option value="outline">Outline Button</option>
+          </select>
+          <button
+            type="button"
+            onClick={handleApplyButton}
+            className="px-2.5 py-1.5 rounded-lg bg-indigo-950 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>Insert Button</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowButtonInput(false);
+              setBtnError(null);
+            }}
+            className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer"
+            aria-label="Cancel button"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+          {btnError && <p className="w-full text-[11px] text-rose-700 font-medium">{btnError}</p>}
+        </div>
+      )}
+
       {/* Editable Content Area */}
       <div className="relative">
         {isEmpty && (
@@ -593,7 +725,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             refreshActiveStates();
           }}
           onPaste={handlePaste}
-          className={`${minHeightClass} max-h-[340px] overflow-y-auto px-3.5 py-3 text-sm text-slate-800 leading-relaxed focus:outline-none [&_p]:mb-2 [&_p:last-child]:mb-0 [&_strong]:font-bold [&_b]:font-bold [&_em]:italic [&_i]:italic [&_u]:underline [&_s]:line-through [&_h2]:text-lg [&_h2]:font-serif [&_h2]:font-bold [&_h2]:text-slate-900 [&_h2]:mt-3 [&_h2]:mb-1.5 [&_h3]:text-base [&_h3]:font-serif [&_h3]:font-bold [&_h3]:text-slate-900 [&_h3]:mt-2.5 [&_h3]:mb-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-2 [&_li]:my-0.5 [&_blockquote]:border-l-4 [&_blockquote]:border-amber-500 [&_blockquote]:pl-3 [&_blockquote]:py-0.5 [&_blockquote]:my-2 [&_blockquote]:italic [&_blockquote]:text-slate-600 [&_blockquote]:bg-amber-50/40 [&_a]:text-indigo-700 [&_a]:underline`}
+          className={`${minHeightClass} max-h-[340px] overflow-y-auto px-3.5 py-3 text-sm text-slate-800 leading-relaxed focus:outline-none [&_p]:mb-2 [&_p:last-child]:mb-0 [&_strong]:font-bold [&_b]:font-bold [&_em]:italic [&_i]:italic [&_u]:underline [&_s]:line-through [&_h2]:text-lg [&_h2]:font-serif [&_h2]:font-bold [&_h2]:text-slate-900 [&_h2]:mt-3 [&_h2]:mb-1.5 [&_h3]:text-base [&_h3]:font-serif [&_h3]:font-bold [&_h3]:text-slate-900 [&_h3]:mt-2.5 [&_h3]:mb-1 [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:my-2 [&_ol]:list-decimal [&_ol]:pl-5 [&_ol]:my-2 [&_li]:my-0.5 [&_blockquote]:border-l-4 [&_blockquote]:border-amber-500 [&_blockquote]:pl-3 [&_blockquote]:py-0.5 [&_blockquote]:my-2 [&_blockquote]:italic [&_blockquote]:text-slate-600 [&_blockquote]:bg-amber-50/40 [&_a]:text-indigo-700 [&_a]:underline [&_a[data-cta-btn]]:inline-flex [&_a[data-cta-btn]]:items-center [&_a[data-cta-btn]]:px-3.5 [&_a[data-cta-btn]]:py-1.5 [&_a[data-cta-btn]]:rounded-xl [&_a[data-cta-btn]]:text-xs [&_a[data-cta-btn]]:font-bold [&_a[data-cta-btn]]:no-underline [&_a[data-cta-btn]]:my-1 [&_a[data-cta-btn]]:mr-1.5 [&_a[data-cta-btn='primary']]:bg-indigo-950 [&_a[data-cta-btn='primary']]:text-white [&_a[data-cta-btn='gold']]:bg-amber-500 [&_a[data-cta-btn='gold']]:text-slate-950 [&_a[data-cta-btn='outline']]:bg-indigo-50 [&_a[data-cta-btn='outline']]:text-indigo-950 [&_a[data-cta-btn='outline']]:border [&_a[data-cta-btn='outline']]:border-indigo-300`}
         />
       </div>
     </div>

@@ -131,7 +131,11 @@ export function sanitizeRichHtmlServer(rawHtml?: unknown): string {
     .replace(/<(script|style|iframe|object|embed|form|input|textarea|button|select|svg|math|meta|link)\b[\s\S]*?>[\s\S]*?<\/\1>/gi, '')
     .replace(/<(script|style|iframe|object|embed|form|input|textarea|button|select|svg|math|meta|link)\b[^>]*\/?>/gi, '')
     .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\bhref\s*=\s*(?:"\s*(?:javascript|vbscript|data):[^"]*"|'\s*(?:javascript|vbscript|data):[^']*')/gi, 'href="#"')
+    .replace(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (_m, d1, d2) => {
+      const candidate = d1 !== undefined ? d1 : d2;
+      const safe = sanitizeSafeUrl(candidate);
+      return safe ? `href="${escapeHtmlText(safe)}"` : 'href="#"';
+    })
     .trim();
 
   if (!stripRichTextToPlain(cleaned)) {
@@ -179,8 +183,14 @@ export function sanitizeRichHtmlClient(rawHtml?: string | null): string {
       const safeHref = sanitizeSafeUrl(el.getAttribute('href'));
       if (safeHref) {
         cleanEl.setAttribute('href', safeHref);
-        cleanEl.setAttribute('target', '_blank');
-        cleanEl.setAttribute('rel', 'noopener noreferrer');
+        if (!safeHref.startsWith('/')) {
+          cleanEl.setAttribute('target', '_blank');
+          cleanEl.setAttribute('rel', 'noopener noreferrer');
+        }
+      }
+      const ctaBtn = (el.getAttribute('data-cta-btn') || '').toLowerCase();
+      if (ctaBtn === 'primary' || ctaBtn === 'gold' || ctaBtn === 'outline') {
+        cleanEl.setAttribute('data-cta-btn', ctaBtn);
       }
     }
 
@@ -220,6 +230,9 @@ export interface ConfirmationTemplateVars {
   eventDate?: string;
   eventTime?: string;
   eventLocation?: string;
+  programTitle?: string;
+  startDate?: string;
+  endDate?: string;
 }
 
 export function resolveConfirmationMessageTemplate(
@@ -248,7 +261,11 @@ export function resolveConfirmationMessageTemplate(
     event: encodeVal(vars.eventTitle),
     eventdate: encodeVal(vars.eventDate),
     eventtime: encodeVal(vars.eventTime),
-    eventlocation: encodeVal(vars.eventLocation)
+    eventlocation: encodeVal(vars.eventLocation),
+    programtitle: encodeVal(vars.programTitle),
+    program: encodeVal(vars.programTitle),
+    startdate: encodeVal(vars.startDate),
+    enddate: encodeVal(vars.endDate)
   };
 
   return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key: string) => {

@@ -55,10 +55,15 @@ import {
   AdminChatRoom,
   AdminChatMessage,
   AdminChatReadState,
-  AdminChatStaffMember
+  AdminChatStaffMember,
+  ProgramRegistration,
+  ProgramRegistrationStatus,
+  ShortLink,
+  ShortLinkClickEvent,
+  ShortLinkCategory
 } from '../src/types.ts';
 import { normalizeTid } from './paymentParser.ts';
-import { sanitizeRichHtmlServer } from '../src/lib/richText.ts';
+import { sanitizeRichHtmlServer, sanitizeSafeUrl } from '../src/lib/richText.ts';
 import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoClearCollections, isMongoConnected } from './mongo.ts';
 
 const PERSISTENCE_DIR = path.join(process.cwd(), 'data');
@@ -203,6 +208,8 @@ export interface DatabaseSchema {
   signatories?: SignatoryProfile[];
   appointmentLetters?: AppointmentLetter[];
   eventRegistrations?: EventRegistration[];
+  programRegistrations?: ProgramRegistration[];
+  shortLinks?: ShortLink[];
   eventCertificates?: EventCertificate[];
   donations?: DonationRecord[];
   payments?: PaymentRecord[];
@@ -819,6 +826,8 @@ function getSeedData(): DatabaseSchema {
     signatories: [],
     appointmentLetters: [],
     eventRegistrations: [],
+    programRegistrations: [],
+    shortLinks: [],
     eventCertificates: [],
     donations: [],
     payments: [],
@@ -886,6 +895,12 @@ class Database {
     }
     if (!Array.isArray(this.data.eventRegistrations)) {
       this.data.eventRegistrations = [];
+    }
+    if (!Array.isArray(this.data.programRegistrations)) {
+      this.data.programRegistrations = [];
+    }
+    if (!Array.isArray(this.data.shortLinks)) {
+      this.data.shortLinks = [];
     }
     if (!Array.isArray(this.data.eventCertificates)) {
       this.data.eventCertificates = [];
@@ -3543,11 +3558,34 @@ class Database {
     ) || null;
   }
 
+  private normalizeProgramFields(raw: Partial<Program>): Partial<Program> {
+    const out: Partial<Program> = { ...raw };
+    if (typeof out.fullDescription === 'string') {
+      out.fullDescription = sanitizeRichHtmlServer(out.fullDescription);
+    }
+    if (out.registrationForm !== undefined) {
+      out.registrationForm = this.sanitizeRegistrationFormConfig(out.registrationForm);
+    }
+    if (out.capacity !== undefined) {
+      out.capacity = Math.max(0, Math.floor(Number(out.capacity) || 0));
+    }
+    if (out.registeredCount !== undefined) {
+      out.registeredCount = Math.max(0, Math.floor(Number(out.registeredCount) || 0));
+    }
+    return out;
+  }
+
   createProgram(programData: Omit<Program, 'id' | 'createdAt'>) {
+    const normalized = this.normalizeProgramFields(programData);
+    const now = new Date().toISOString();
     const newProgram: Program = {
-      ...programData,
+      ...(normalized as Omit<Program, 'id' | 'createdAt'>),
       id: `prg_${Date.now()}`,
-      createdAt: new Date().toISOString()
+      registeredCount: normalized.registeredCount ?? 0,
+      showCapacity: normalized.showCapacity !== undefined ? normalized.showCapacity : true,
+      waitlistEnabled: Boolean(normalized.waitlistEnabled),
+      createdAt: now,
+      updatedAt: now
     };
     this.data.programs.unshift(newProgram);
     this.save();
@@ -3558,7 +3596,12 @@ class Database {
   updateProgram(id: string, updates: Partial<Program>) {
     const idx = this.data.programs.findIndex(p => p.id === id);
     if (idx === -1) return null;
-    this.data.programs[idx] = { ...this.data.programs[idx], ...updates };
+    const normalized = this.normalizeProgramFields(updates);
+    this.data.programs[idx] = {
+      ...this.data.programs[idx],
+      ...normalized,
+      updatedAt: new Date().toISOString()
+    };
     this.save();
     mongoUpsert('programs', id, this.data.programs[idx]).catch(() => {});
     return this.data.programs[idx];
@@ -3568,6 +3611,573 @@ class Database {
     this.data.programs = this.data.programs.filter(p => p.id !== id);
     this.save();
     mongoDelete('programs', id).catch(() => {});
+  }
+
+  // --- Program Registrations & Form Builder ---
+  getProgramRegistrations(programId?: string): ProgramRegistration[] {
+    this.ensureMeetingArrays();
+    let list = [...(this.data.programRegistrations || [])];
+    if (programId && programId.trim() && programId !== 'all') {
+      list = list.filter(r => r.programId === programId);
+    }
+    return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  getProgramRegistrationById(id: string): ProgramRegistration | null {
+    this.ensureMeetingArrays();
+    return (this.data.programRegistrations || []).find(r => r.id === id) || null;
+  }
+
+  registerProgramWithForm(
+    programId: string,
+    payload: {
+      fullName: string;
+      email: string;
+      phone?: string;
+      organization?: string;
+      city?: string;
+      answers: Record<string, string | string[] | boolean>;
+      fieldLabels: Record<string, string>;
+    }
+  ): {
+    status: 'ok' | 'waitlisted' | 'full' | 'not_found' | 'duplicate';
+    program?: Program;
+    registration?: ProgramRegistration;
+  } {
+    this.ensureMeetingArrays();
+    const cleanId = (programId || '').trim().toLowerCase();
+    const idx = this.data.programs.findIndex(
+      p => p.id.toLowerCase() === cleanId || (p.slug && p.slug.toLowerCase() === cleanId)
+    );
+    if (idx === -1) return { status: 'not_found' };
+
+    const prg = this.data.programs[idx];
+    const cleanEmail = payload.email.trim().toLowerCase();
+
+    const duplicate = (this.data.programRegistrations || []).find(
+      r =>
+        r.programId === prg.id &&
+        r.status !== 'Cancelled' &&
+        r.email.trim().toLowerCase() === cleanEmail
+    );
+    if (duplicate) {
+      return { status: 'duplicate', program: prg, registration: duplicate };
+    }
+
+    const cap = Number(prg.capacity || 0);
+    const currentReg = Number(prg.registeredCount || 0);
+    let isWaitlisted = false;
+
+    if (cap > 0 && currentReg >= cap) {
+      if (!prg.waitlistEnabled) {
+        return { status: 'full', program: prg };
+      }
+      isWaitlisted = true;
+    }
+
+    const now = new Date().toISOString();
+    const year = new Date().getFullYear();
+    const codeToken = crypto.randomBytes(2).toString('hex').toUpperCase();
+    const registrationCode = `NXG-PRG-${year}-${codeToken}`;
+
+    const registration: ProgramRegistration = {
+      id: `preg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      registrationCode,
+      programId: prg.id,
+      programTitle: prg.title,
+      programStartDate: prg.startDate,
+      fullName: payload.fullName.trim(),
+      email: cleanEmail,
+      phone: payload.phone?.trim() || undefined,
+      organization: payload.organization?.trim() || undefined,
+      city: payload.city?.trim() || undefined,
+      answers: payload.answers || {},
+      fieldLabels: payload.fieldLabels || {},
+      status: isWaitlisted ? 'Waitlisted' : 'Pending',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const updatedProgram: Program = {
+      ...prg,
+      registeredCount: currentReg + 1,
+      updatedAt: now
+    };
+
+    this.data.programs[idx] = updatedProgram;
+    this.data.programRegistrations!.unshift(registration);
+    this.save();
+    mongoUpsert('programs', updatedProgram.id, updatedProgram).catch(() => {});
+    mongoUpsert('programRegistrations', registration.id, registration).catch(() => {});
+
+    return {
+      status: isWaitlisted ? 'waitlisted' : 'ok',
+      program: updatedProgram,
+      registration
+    };
+  }
+
+  updateProgramRegistration(
+    id: string,
+    updates: { status?: ProgramRegistrationStatus; notes?: string }
+  ): ProgramRegistration | null {
+    this.ensureMeetingArrays();
+    const list = this.data.programRegistrations || [];
+    const idx = list.findIndex(r => r.id === id);
+    if (idx === -1) return null;
+
+    const existing = list[idx];
+    const now = new Date().toISOString();
+    const nextStatus = updates.status || existing.status;
+
+    if (nextStatus !== existing.status) {
+      const prgIdx = this.data.programs.findIndex(p => p.id === existing.programId);
+      if (prgIdx !== -1) {
+        const prg = this.data.programs[prgIdx];
+        const cur = Number(prg.registeredCount || 0);
+        let nextCount = cur;
+        if (existing.status !== 'Cancelled' && nextStatus === 'Cancelled') {
+          nextCount = Math.max(0, cur - 1);
+        } else if (existing.status === 'Cancelled' && nextStatus !== 'Cancelled') {
+          nextCount = cur + 1;
+        }
+        if (nextCount !== cur) {
+          this.data.programs[prgIdx] = { ...prg, registeredCount: nextCount, updatedAt: now };
+          mongoUpsert('programs', prg.id, this.data.programs[prgIdx]).catch(() => {});
+        }
+      }
+    }
+
+    const updated: ProgramRegistration = {
+      ...existing,
+      status: nextStatus,
+      notes: updates.notes !== undefined ? updates.notes.trim() : existing.notes,
+      updatedAt: now
+    };
+
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('programRegistrations', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  deleteProgramRegistration(id: string): boolean {
+    this.ensureMeetingArrays();
+    const list = this.data.programRegistrations || [];
+    const target = list.find(r => r.id === id);
+    if (!target) return false;
+
+    if (target.status !== 'Cancelled') {
+      const prgIdx = this.data.programs.findIndex(p => p.id === target.programId);
+      if (prgIdx !== -1) {
+        const prg = this.data.programs[prgIdx];
+        const nextCount = Math.max(0, Number(prg.registeredCount || 0) - 1);
+        this.data.programs[prgIdx] = {
+          ...prg,
+          registeredCount: nextCount,
+          updatedAt: new Date().toISOString()
+        };
+        mongoUpsert('programs', prg.id, this.data.programs[prgIdx]).catch(() => {});
+      }
+    }
+
+    this.data.programRegistrations = list.filter(r => r.id !== id);
+    this.save();
+    mongoDelete('programRegistrations', id).catch(() => {});
+    return true;
+  }
+
+  applyProgramFormToAll(
+    formConfig: EventRegistrationFormConfig,
+    targetProgramIds?: string[]
+  ): number {
+    const cleanConfig = this.sanitizeRegistrationFormConfig(formConfig);
+    if (!cleanConfig) return 0;
+
+    const now = new Date().toISOString();
+    let count = 0;
+    const idSet =
+      Array.isArray(targetProgramIds) && targetProgramIds.length > 0 ? new Set(targetProgramIds) : null;
+
+    this.data.programs = this.data.programs.map(prg => {
+      const shouldUpdate = idSet ? idSet.has(prg.id) : prg.status === 'Published';
+      if (!shouldUpdate) return prg;
+      count++;
+      const updated: Program = {
+        ...prg,
+        registrationForm: cleanConfig,
+        updatedAt: now
+      };
+      mongoUpsert('programs', updated.id, updated).catch(() => {});
+      return updated;
+    });
+
+    if (count > 0) {
+      this.save();
+    }
+    return count;
+  }
+
+  // --- Link Shortener & Click Analytics ---
+  private static readonly RESERVED_SHORT_CODES = new Set([
+    'api',
+    'admin',
+    'login',
+    'events',
+    'programs',
+    'news',
+    'gallery',
+    'team',
+    'volunteer',
+    'membership',
+    'track',
+    'contact',
+    'donate',
+    'faq',
+    'terms',
+    'meetings',
+    'meeting',
+    'room',
+    'meet',
+    'go',
+    'uploads',
+    'assets',
+    '404'
+  ]);
+
+  getShortLinks(): ShortLink[] {
+    this.ensureMeetingArrays();
+    return [...(this.data.shortLinks || [])].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  getShortLinkById(id: string): ShortLink | null {
+    this.ensureMeetingArrays();
+    return (this.data.shortLinks || []).find(l => l.id === id) || null;
+  }
+
+  getShortLinkByCode(code: string): ShortLink | null {
+    this.ensureMeetingArrays();
+    const clean = (code || '').trim().toLowerCase();
+    if (!clean) return null;
+    return (this.data.shortLinks || []).find(l => l.code.toLowerCase() === clean) || null;
+  }
+
+  normalizeShortCode(raw?: string): string {
+    if (!raw || typeof raw !== 'string') return '';
+    return raw
+      .trim()
+      .replace(/^\/?(go\/)?/i, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '-')
+      .replace(/-{2,}/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 48);
+  }
+
+  generateUniqueShortCode(preferred?: string): string {
+    this.ensureMeetingArrays();
+    const existing = new Set((this.data.shortLinks || []).map(l => l.code.toLowerCase()));
+    const normalizedPref = this.normalizeShortCode(preferred);
+    if (
+      normalizedPref &&
+      normalizedPref.length >= 2 &&
+      !Database.RESERVED_SHORT_CODES.has(normalizedPref.toLowerCase()) &&
+      !existing.has(normalizedPref.toLowerCase())
+    ) {
+      return normalizedPref;
+    }
+
+    const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+    for (let attempt = 0; attempt < 40; attempt++) {
+      let candidate = '';
+      const bytes = crypto.randomBytes(6);
+      for (let i = 0; i < 6; i++) {
+        candidate += alphabet[bytes[i] % alphabet.length];
+      }
+      if (!existing.has(candidate) && !Database.RESERVED_SHORT_CODES.has(candidate)) {
+        return candidate;
+      }
+    }
+    return `go${Date.now().toString(36).slice(-5)}`;
+  }
+
+  createShortLink(input: {
+    title?: string;
+    targetUrl: string;
+    customCode?: string;
+    category?: ShortLinkCategory;
+    linkedEntityType?: 'event' | 'program' | 'meeting' | 'other';
+    linkedEntityId?: string;
+    utmSource?: string;
+    utmMedium?: string;
+    utmCampaign?: string;
+    expiresAt?: string;
+    status?: 'Active' | 'Paused';
+    createdBy?: string;
+    createdByName?: string;
+  }): { ok: boolean; link?: ShortLink; error?: string } {
+    this.ensureMeetingArrays();
+    const safeUrl = sanitizeSafeUrl(input.targetUrl);
+    if (!safeUrl || safeUrl.startsWith('//')) {
+      return { ok: false, error: 'Please provide a valid http://, https://, or internal / URL.' };
+    }
+
+    const existing = new Set((this.data.shortLinks || []).map(l => l.code.toLowerCase()));
+    let code = '';
+    if (input.customCode && input.customCode.trim()) {
+      const normalized = this.normalizeShortCode(input.customCode);
+      if (normalized.length < 2) {
+        return { ok: false, error: 'Custom alias must be at least 2 characters (letters, numbers, - or _).' };
+      }
+      if (Database.RESERVED_SHORT_CODES.has(normalized.toLowerCase())) {
+        return { ok: false, error: `"${normalized}" is a reserved system path. Choose another alias.` };
+      }
+      if (existing.has(normalized.toLowerCase())) {
+        return { ok: false, error: `The short alias "${normalized}" is already in use.` };
+      }
+      code = normalized;
+    } else {
+      code = this.generateUniqueShortCode();
+    }
+
+    const now = new Date().toISOString();
+    const link: ShortLink = {
+      id: `lnk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      code,
+      title: (input.title || '').trim().slice(0, 140) || safeUrl.slice(0, 80),
+      targetUrl: safeUrl,
+      category: input.category || 'General',
+      linkedEntityType: input.linkedEntityType,
+      linkedEntityId: input.linkedEntityId,
+      utmSource: input.utmSource?.trim().slice(0, 60) || undefined,
+      utmMedium: input.utmMedium?.trim().slice(0, 60) || undefined,
+      utmCampaign: input.utmCampaign?.trim().slice(0, 80) || undefined,
+      status: input.status === 'Paused' ? 'Paused' : 'Active',
+      expiresAt: input.expiresAt && input.expiresAt.trim() ? input.expiresAt.trim() : undefined,
+      totalClicks: 0,
+      uniqueVisitors: 0,
+      createdBy: input.createdBy,
+      createdByName: input.createdByName,
+      createdAt: now,
+      updatedAt: now,
+      recentClicks: []
+    };
+
+    this.data.shortLinks!.unshift(link);
+    this.save();
+    mongoUpsert('shortLinks', link.id, link).catch(() => {});
+    return { ok: true, link };
+  }
+
+  updateShortLink(
+    id: string,
+    updates: Partial<{
+      title: string;
+      targetUrl: string;
+      customCode: string;
+      category: ShortLinkCategory;
+      utmSource: string;
+      utmMedium: string;
+      utmCampaign: string;
+      expiresAt: string;
+      status: 'Active' | 'Paused';
+    }>
+  ): { ok: boolean; link?: ShortLink; error?: string } {
+    this.ensureMeetingArrays();
+    const list = this.data.shortLinks || [];
+    const idx = list.findIndex(l => l.id === id);
+    if (idx === -1) return { ok: false, error: 'Short link not found.' };
+
+    const current = list[idx];
+    let nextTarget = current.targetUrl;
+    if (updates.targetUrl !== undefined) {
+      const safe = sanitizeSafeUrl(updates.targetUrl);
+      if (!safe || safe.startsWith('//')) {
+        return { ok: false, error: 'Please provide a valid http://, https://, or internal / URL.' };
+      }
+      nextTarget = safe;
+    }
+
+    let nextCode = current.code;
+    if (updates.customCode !== undefined && updates.customCode.trim()) {
+      const normalized = this.normalizeShortCode(updates.customCode);
+      if (normalized.length < 2) {
+        return { ok: false, error: 'Custom alias must be at least 2 characters.' };
+      }
+      if (Database.RESERVED_SHORT_CODES.has(normalized.toLowerCase())) {
+        return { ok: false, error: `"${normalized}" is a reserved system path.` };
+      }
+      const conflict = list.some(
+        l => l.id !== id && l.code.toLowerCase() === normalized.toLowerCase()
+      );
+      if (conflict) {
+        return { ok: false, error: `The short alias "${normalized}" is already in use.` };
+      }
+      nextCode = normalized;
+    }
+
+    const updated: ShortLink = {
+      ...current,
+      code: nextCode,
+      title:
+        updates.title !== undefined
+          ? updates.title.trim().slice(0, 140) || current.title
+          : current.title,
+      targetUrl: nextTarget,
+      category: updates.category || current.category,
+      utmSource:
+        updates.utmSource !== undefined ? updates.utmSource.trim().slice(0, 60) || undefined : current.utmSource,
+      utmMedium:
+        updates.utmMedium !== undefined ? updates.utmMedium.trim().slice(0, 60) || undefined : current.utmMedium,
+      utmCampaign:
+        updates.utmCampaign !== undefined
+          ? updates.utmCampaign.trim().slice(0, 80) || undefined
+          : current.utmCampaign,
+      expiresAt:
+        updates.expiresAt !== undefined ? updates.expiresAt.trim() || undefined : current.expiresAt,
+      status:
+        updates.status === 'Paused' ? 'Paused' : updates.status === 'Active' ? 'Active' : current.status,
+      updatedAt: new Date().toISOString()
+    };
+
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('shortLinks', updated.id, updated).catch(() => {});
+    return { ok: true, link: updated };
+  }
+
+  resetShortLinkStats(id: string): ShortLink | null {
+    this.ensureMeetingArrays();
+    const list = this.data.shortLinks || [];
+    const idx = list.findIndex(l => l.id === id);
+    if (idx === -1) return null;
+
+    const updated: ShortLink = {
+      ...list[idx],
+      totalClicks: 0,
+      uniqueVisitors: 0,
+      lastClickedAt: undefined,
+      recentClicks: [],
+      updatedAt: new Date().toISOString()
+    };
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('shortLinks', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  deleteShortLink(id: string): boolean {
+    this.ensureMeetingArrays();
+    const list = this.data.shortLinks || [];
+    if (!list.some(l => l.id === id)) return false;
+    this.data.shortLinks = list.filter(l => l.id !== id);
+    this.save();
+    mongoDelete('shortLinks', id).catch(() => {});
+    return true;
+  }
+
+  private parseClickUserAgent(ua: string): {
+    device: 'Desktop' | 'Mobile' | 'Tablet' | 'Bot';
+    browser: string;
+    os: string;
+  } {
+    const s = ua || '';
+    if (/bot|crawler|spider|slurp|facebookexternalhit|whatsapp|telegrambot|discordbot|preview/i.test(s)) {
+      const browser = /whatsapp/i.test(s)
+        ? 'WhatsApp Preview'
+        : /facebookexternalhit/i.test(s)
+        ? 'Facebook Crawler'
+        : /telegram/i.test(s)
+        ? 'Telegram Bot'
+        : 'Link Preview / Bot';
+      return { device: 'Bot', browser, os: 'Automated' };
+    }
+
+    let device: 'Desktop' | 'Mobile' | 'Tablet' = 'Desktop';
+    if (/ipad|tablet|playbook|silk/i.test(s) || (/android/i.test(s) && !/mobile/i.test(s))) {
+      device = 'Tablet';
+    } else if (/iphone|ipod|android.*mobile|blackberry|iemobile|opera mini|mobile/i.test(s)) {
+      device = 'Mobile';
+    }
+
+    let browser = 'Other';
+    if (/edg\//i.test(s)) browser = 'Edge';
+    else if (/opr\/|opera/i.test(s)) browser = 'Opera';
+    else if (/samsungbrowser/i.test(s)) browser = 'Samsung Internet';
+    else if (/chrome|crios/i.test(s) && !/edg\//i.test(s)) browser = 'Chrome';
+    else if (/firefox|fxios/i.test(s)) browser = 'Firefox';
+    else if (/safari/i.test(s) && !/chrome|crios/i.test(s)) browser = 'Safari';
+
+    let os = 'Other';
+    if (/windows/i.test(s)) os = 'Windows';
+    else if (/iphone|ipad|ipod/i.test(s)) os = 'iOS';
+    else if (/android/i.test(s)) os = 'Android';
+    else if (/mac os x|macintosh/i.test(s)) os = 'macOS';
+    else if (/linux/i.test(s)) os = 'Linux';
+
+    return { device, browser, os };
+  }
+
+  recordShortLinkClick(
+    id: string,
+    meta: { userAgent?: string; referer?: string; ip?: string }
+  ): ShortLink | null {
+    this.ensureMeetingArrays();
+    const list = this.data.shortLinks || [];
+    const idx = list.findIndex(l => l.id === id);
+    if (idx === -1) return null;
+
+    const current = list[idx];
+    const now = new Date().toISOString();
+    const ua = String(meta.userAgent || '');
+    const { device, browser, os } = this.parseClickUserAgent(ua);
+
+    let refererHost = 'Direct';
+    if (meta.referer && meta.referer.trim()) {
+      try {
+        refererHost = new URL(meta.referer.trim()).hostname.replace(/^www\./i, '') || 'Direct';
+      } catch {
+        refererHost = 'Direct';
+      }
+    }
+
+    const visitorHash = crypto
+      .createHash('sha256')
+      .update(`${current.id}|${meta.ip || 'anon'}|${ua.slice(0, 120)}`)
+      .digest('hex')
+      .slice(0, 16);
+
+    const existingClicks = Array.isArray(current.recentClicks) ? [...current.recentClicks] : [];
+    const alreadySeenHash = existingClicks.some(c => c.visitorHash === visitorHash);
+
+    const clickEvt: ShortLinkClickEvent = {
+      id: `clk_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`,
+      clickedAt: now,
+      device,
+      browser,
+      os,
+      referer: refererHost,
+      visitorHash
+    };
+
+    const nextRecent = [clickEvt, ...existingClicks].slice(0, 500);
+    const nextUnique = alreadySeenHash
+      ? Math.max(1, current.uniqueVisitors || 0)
+      : (current.uniqueVisitors || 0) + 1;
+
+    const updated: ShortLink = {
+      ...current,
+      totalClicks: (current.totalClicks || 0) + 1,
+      uniqueVisitors: nextUnique,
+      lastClickedAt: now,
+      recentClicks: nextRecent
+    };
+
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('shortLinks', updated.id, updated).catch(() => {});
+    return updated;
   }
 
   // --- Events ---
@@ -7317,9 +7927,11 @@ class Database {
     { key: 'donations', mongoName: 'donations', label: 'Donations', category: 'Finance & Payments', kind: 'array', idPrefix: 'don' },
     { key: 'paymentConfig', mongoName: 'settings', label: 'Payment Gateway Config', category: 'Finance & Payments', kind: 'singleton', protectedClear: true, idPrefix: 'paycfg' },
     { key: 'programs', mongoName: 'programs', label: 'Programs & Initiatives', category: 'Content & CMS', kind: 'array', idPrefix: 'prog' },
+    { key: 'programRegistrations', mongoName: 'programRegistrations', label: 'Program Applications & Enrollments', category: 'Content & CMS', kind: 'array', idPrefix: 'preg' },
     { key: 'events', mongoName: 'events', label: 'Events', category: 'Content & CMS', kind: 'array', idPrefix: 'evt' },
     { key: 'eventRegistrations', mongoName: 'eventRegistrations', label: 'Event Registrations', category: 'Content & CMS', kind: 'array', idPrefix: 'evreg' },
     { key: 'eventCertificates', mongoName: 'eventCertificates', label: 'Event E-Certificates', category: 'Content & CMS', kind: 'array', idPrefix: 'ecert' },
+    { key: 'shortLinks', mongoName: 'shortLinks', label: 'Shortened Links & Analytics', category: 'Content & CMS', kind: 'array', idPrefix: 'lnk' },
     { key: 'news', mongoName: 'news', label: 'News & Announcements', category: 'Content & CMS', kind: 'array', idPrefix: 'news' },
     { key: 'team', mongoName: 'team', label: 'Team & Leadership', category: 'Content & CMS', kind: 'array', idPrefix: 'team' },
     { key: 'gallery', mongoName: 'gallery', label: 'Media Gallery', category: 'Content & CMS', kind: 'array', idPrefix: 'gal' },

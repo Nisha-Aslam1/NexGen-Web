@@ -8454,6 +8454,143 @@ app.post('/api/system/admin-credentials', passwordChangeLimiter, requireAuth(['S
   }
 });
 
+app.get('/api/short-links', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER', 'VIEWER']), (req, res) => {
+  res.json({ shortLinks: db.getShortLinks() });
+});
+
+app.post('/api/short-links', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER']), (req, res) => {
+  const user = (req as any).user;
+  const result = db.createShortLink({
+    ...req.body,
+    createdBy: user.userId,
+    createdByName: user.name
+  });
+  if (!result.ok) {
+    return res.status(400).json({ error: result.error });
+  }
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'CREATE_SHORT_LINK',
+    entityType: 'ShortLink',
+    entityId: result.link?.id,
+    details: `Created short link /${result.link?.code} -> ${result.link?.targetUrl}`
+  });
+  res.json({ ok: true, link: result.link });
+});
+
+app.put('/api/short-links/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER']), (req, res) => {
+  const result = db.updateShortLink(req.params.id, req.body);
+  if (!result.ok) {
+    return res.status(400).json({ error: result.error });
+  }
+  res.json({ ok: true, link: result.link });
+});
+
+app.post('/api/short-links/:id/reset-stats', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER']), (req, res) => {
+  const link = db.resetShortLinkStats(req.params.id);
+  if (!link) return res.status(404).json({ error: 'Short link not found.' });
+  res.json({ ok: true, link });
+});
+
+app.delete('/api/short-links/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER']), (req, res) => {
+  const success = db.deleteShortLink(req.params.id);
+  if (!success) return res.status(404).json({ error: 'Short link not found.' });
+  res.json({ ok: true });
+});
+
+app.get('/api/program-registrations', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_MANAGER', 'VIEWER']), (req, res) => {
+  res.json({ registrations: db.getProgramRegistrations() });
+});
+
+app.post('/api/programs/:id/register', (req, res) => {
+  const programId = req.params.id;
+  const program = db.getProgramBySlugOrId(programId);
+  if (!program) {
+    return res.status(404).json({ error: 'Program not found.' });
+  }
+
+  const body = req.body || {};
+  const fullName = String(body.fullName || '').trim();
+  const email = String(body.email || '').trim().toLowerCase();
+  const phone = String(body.phone || '').trim();
+
+  if (!fullName || fullName.length < 2) {
+    return res.status(400).json({ error: 'Full name is required.' });
+  }
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.status(400).json({ error: 'A valid email address is required.' });
+  }
+  if (!phone || phone.replace(/[^0-9]/g, '').length < 7) {
+    return res.status(400).json({ error: 'A valid phone number is required.' });
+  }
+
+  const result = db.registerProgramWithForm(program.id, {
+    fullName,
+    email,
+    phone,
+    city: String(body.city || '').trim(),
+    answers: body.answers || {},
+    fieldLabels: {}
+  });
+
+  if (result.status === 'full') {
+    return res.status(400).json({ error: 'This program cohort is currently full.' });
+  }
+  if (result.status === 'duplicate') {
+    return res.status(409).json({ error: 'An active application with this email already exists for this program.' });
+  }
+  if (result.status !== 'ok' && result.status !== 'waitlisted') {
+    return res.status(400).json({ error: 'Failed to submit registration.' });
+  }
+
+  const reg = result.registration!;
+  const rawConfirmation = program.registrationForm?.confirmationMessage || 
+    'Thank you {{name}}, your application for {{programTitle}} has been successfully received. Your confirmation reference number is {{id}}.';
+  
+  const resolvedConfirmation = resolveConfirmationMessageTemplate(rawConfirmation, {
+    id: reg.registrationCode || reg.id,
+    name: reg.fullName,
+    programTitle: reg.programTitle,
+    startDate: program.startDate || '',
+    endDate: program.endDate || ''
+  });
+
+  res.json({
+    ok: true,
+    registration: reg,
+    successConfirmationMessage: resolvedConfirmation
+  });
+});
+
+app.patch('/api/program-registrations/:id/status', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const user = (req as any).user;
+  const rawStatus = req.body?.status;
+  const status = rawStatus === 'Approved' ? 'Accepted' : rawStatus;
+  if (!['Pending', 'Accepted', 'Waitlisted', 'Cancelled'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid status.' });
+  }
+  const updated = db.updateProgramRegistration(req.params.id, { status });
+  if (!updated) return res.status(404).json({ error: 'Registration not found.' });
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'UPDATE_PROGRAM_REGISTRATION_STATUS',
+    entityType: 'ProgramRegistration',
+    entityId: updated.id,
+    details: `Updated program registration ${updated.registrationCode} status to ${status}`
+  });
+  res.json({ ok: true, registration: updated });
+});
+
+app.delete('/api/program-registrations/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const success = db.deleteProgramRegistration(req.params.id);
+  if (!success) return res.status(404).json({ error: 'Registration not found.' });
+  res.json({ ok: true });
+});
+
 // ----------------------------------------------------
 // VITE MIDDLEWARE & STATIC SERVING
 // ----------------------------------------------------
@@ -8580,6 +8717,41 @@ async function startServer() {
       res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
     }
   }));
+
+  // Short Link Redirect Route
+  app.get('/:code', (req, res, next) => {
+    const rawCode = req.params.code || '';
+    const cleanCode = rawCode.trim().toLowerCase();
+    if (!cleanCode || cleanCode.includes('.') || cleanCode.startsWith('api') || cleanCode.startsWith('uploads') || cleanCode.startsWith('assets') || cleanCode.startsWith('server-assets')) {
+      return next();
+    }
+    const link = db.getShortLinkByCode(cleanCode);
+    if (!link || link.status !== 'Active') {
+      return next();
+    }
+    if (link.expiresAt && new Date(link.expiresAt).getTime() < Date.now()) {
+      return res.status(410).send('This short link has expired.');
+    }
+
+    db.recordShortLinkClick(link.id, {
+      userAgent: req.headers['user-agent'],
+      referer: req.headers['referer'],
+      ip: getClientIp(req)
+    });
+
+    let target = link.targetUrl;
+    const utms: string[] = [];
+    if (link.utmSource) utms.push(`utm_source=${encodeURIComponent(link.utmSource)}`);
+    if (link.utmMedium) utms.push(`utm_medium=${encodeURIComponent(link.utmMedium)}`);
+    if (link.utmCampaign) utms.push(`utm_campaign=${encodeURIComponent(link.utmCampaign)}`);
+
+    if (utms.length > 0) {
+      const sep = target.includes('?') ? '&' : '?';
+      target = `${target}${sep}${utms.join('&')}`;
+    }
+
+    return res.redirect(302, target);
+  });
 
   // Canonical URL normalization & 301 redirects for search engine crawlers
   app.use((req, res, next) => {

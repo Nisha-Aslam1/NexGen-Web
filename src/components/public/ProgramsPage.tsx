@@ -21,12 +21,15 @@ import {
   resolvePublicImageUrl
 } from '../../lib/imageSeo.ts';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
+import { FormattedText } from '../shared/FormattedText.tsx';
+import { ProgramApplicationModal } from './ProgramApplicationModal.tsx';
 
 export const ProgramsPage: React.FC = () => {
   const { programs, setActivePage, selectedProgramSlug, isLoadingPublicData } = useApp();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [activeModalProgram, setActiveModalProgram] = useState<Program | null>(null);
+  const [applyingProgram, setApplyingProgram] = useState<Program | null>(null);
 
   const matchedProgram = selectedProgramSlug
     ? programs.find(
@@ -226,7 +229,9 @@ export const ProgramsPage: React.FC = () => {
             </p>
 
             <div className="text-sm text-slate-700 leading-relaxed space-y-4 border-t border-slate-100 pt-5">
-              <p className="whitespace-pre-line break-words">{effectiveProgram.fullDescription}</p>
+              <div className="prose prose-slate max-w-none">
+                <FormattedText content={effectiveProgram.fullDescription} />
+              </div>
 
               {effectiveProgram.curriculumHighlights && effectiveProgram.curriculumHighlights.length > 0 && (
                 <div className="bg-slate-50 p-5 rounded-2xl border border-slate-200 mt-4">
@@ -255,11 +260,7 @@ export const ProgramsPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setActiveModalProgram(null);
-                  setActivePage('volunteer');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
+                onClick={() => setApplyingProgram(effectiveProgram)}
                 className="px-5 py-2.5 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors shadow-md cursor-pointer"
               >
                 Apply for this Cohort
@@ -267,6 +268,13 @@ export const ProgramsPage: React.FC = () => {
             </div>
           </div>
         </article>
+
+        {applyingProgram && (
+          <ProgramApplicationModal
+            program={applyingProgram}
+            onClose={() => setApplyingProgram(null)}
+          />
+        )}
       </div>
     );
   }
@@ -421,10 +429,7 @@ export const ProgramsPage: React.FC = () => {
                       Curriculum &amp; Details →
                     </button>
                     <button
-                      onClick={() => {
-                        setActivePage('volunteer');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
+                      onClick={() => setApplyingProgram(prg)}
                       className="px-3.5 py-2 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors cursor-pointer shadow-xs"
                     >
                       Enroll / Apply
@@ -437,6 +442,13 @@ export const ProgramsPage: React.FC = () => {
           />
         )}
       </section>
+
+      {applyingProgram && (
+        <ProgramApplicationModal
+          program={applyingProgram}
+          onClose={() => setApplyingProgram(null)}
+        />
+      )}
     </div>
   );
 };

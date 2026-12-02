@@ -40,7 +40,8 @@ import {
   BadgeCheck,
   HeartHandshake,
   Wallet,
-  MessageSquare
+  MessageSquare,
+  Link2
 } from 'lucide-react';
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -112,6 +113,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { tab: 'team-chat', label: 'Team Chat', icon: MessageSquare, badge: totalUnreadCount },
     { tab: 'meetings', label: 'Video Meetings', icon: Video },
     { tab: 'analytics', label: 'Live Analytics', icon: Radio },
+    { tab: 'short-links', label: 'URL Shortener', icon: Link2 },
     { tab: 'applications', label: 'Applications', icon: FileCheck2, badge: pendingApplicationsCount },
     { tab: 'volunteers', label: 'Volunteers', icon: Users },
     { tab: 'memberships', label: 'Memberships', icon: BadgeCheck, badge: pendingMembershipApplicationsCount },

@@ -434,13 +434,20 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     };
   }
 
-  // Handle Dynamic Program Detail (/programs/:slug)
+  // Handle Dynamic Program Detail (/programs/:slug or /programs/:slug/form)
   if (cleanPath.startsWith('/programs/')) {
-    const slug = safeDecodeSlug(rawCleanPath.slice('/programs/'.length));
+    let rawProgramSeg = rawCleanPath.slice('/programs/'.length);
+    const isDirectProgramForm = /\/(form|register)$/i.test(rawProgramSeg);
+    if (isDirectProgramForm) {
+      rawProgramSeg = rawProgramSeg.replace(/\/(form|register)$/i, '');
+    }
+    const slug = safeDecodeSlug(rawProgramSeg);
     const program = db.getProgramBySlug(slug);
 
     if (program && program.status === 'Published') {
       const progSlug = program.slug || program.id;
+      const plainProgShort = stripRichTextToPlain(program.shortDescription);
+      const plainProgFull = stripRichTextToPlain(program.fullDescription);
       const rawProgImg = (program.coverImage || '').trim();
       const progImage = rawProgImg
         ? resolvePublicImageUrl(rawProgImg, siteUrl, { allowDataUrl: false }) || ''
@@ -457,13 +464,13 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         customAlt: program.imageAlt,
         title: program.title,
         category: program.category,
-        summary: program.shortDescription
+        summary: plainProgShort
       });
       const courseSchema: Record<string, any> = {
         '@context': 'https://schema.org',
         '@type': 'Course',
         name: program.title,
-        description: program.shortDescription || program.fullDescription,
+        description: plainProgShort || plainProgFull,
         provider: {
           '@type': 'Organization',
           name: orgName,
@@ -491,9 +498,11 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       };
 
       return {
-        title: `${program.title} | ${shortBrand}`,
-        description: program.shortDescription || program.fullDescription.slice(0, 160),
-        canonicalUrl: `${siteUrl}/programs/${progSlug}`,
+        title: isDirectProgramForm
+          ? `Apply: ${program.title} | ${shortBrand}`
+          : `${program.title} | ${shortBrand}`,
+        description: plainProgShort || plainProgFull.slice(0, 160),
+        canonicalUrl: `${siteUrl}/programs/${progSlug}${isDirectProgramForm ? '/form' : ''}`,
         ogType: 'website',
         ogImage: progImage,
         ogImageAlt: hasProgImage ? progAlt : '',
@@ -545,9 +554,14 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     };
   }
 
-  // Handle Dynamic Event Detail (/events/:slug)
+  // Handle Dynamic Event Detail (/events/:slug or /events/:slug/form)
   if (cleanPath.startsWith('/events/')) {
-    const slug = safeDecodeSlug(rawCleanPath.slice('/events/'.length));
+    let rawEventSeg = rawCleanPath.slice('/events/'.length);
+    const isDirectEventForm = /\/(form|register)$/i.test(rawEventSeg);
+    if (isDirectEventForm) {
+      rawEventSeg = rawEventSeg.replace(/\/(form|register)$/i, '');
+    }
+    const slug = safeDecodeSlug(rawEventSeg);
     const event = db.getEventBySlug(slug);
 
     if (event && event.status !== 'Draft') {
@@ -635,9 +649,11 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       };
 
       return {
-        title: `${event.title} | ${shortBrand}`,
+        title: isDirectEventForm
+          ? `Register: ${event.title} | ${shortBrand}`
+          : `${event.title} | ${shortBrand}`,
         description: plainEventDescription.slice(0, 160),
-        canonicalUrl: `${siteUrl}/events/${eventSlug}`,
+        canonicalUrl: `${siteUrl}/events/${eventSlug}${isDirectEventForm ? '/form' : ''}`,
         ogType: 'website',
         ogImage: eventImage,
         ogImageAlt: hasEventImage ? eventAlt : '',
@@ -1617,7 +1633,7 @@ export function generateSitemapXml(siteUrl: string): string {
           {
             url: p.coverImage,
             title: buildAutoImageAlt({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category }),
-            caption: buildAutoImageCaption({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category, summary: p.shortDescription })
+            caption: buildAutoImageCaption({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category, summary: stripRichTextToPlain(p.shortDescription) })
           }
         ]
       : []
@@ -1805,7 +1821,7 @@ export function generateImageSitemapXml(siteUrl: string): string {
           {
             url: p.coverImage,
             title: buildAutoImageAlt({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category }),
-            caption: buildAutoImageCaption({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category, summary: p.shortDescription })
+            caption: buildAutoImageCaption({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category, summary: stripRichTextToPlain(p.shortDescription) })
           }
         ]
       }))

@@ -52,6 +52,7 @@ const AdminEmailComposer = lazy(() => import('./components/admin/AdminEmailCompo
 const AdminIdCards = lazy(() => import('./components/admin/AdminIdCards.tsx').then(m => ({ default: m.AdminIdCards })));
 const AdminAppointmentLetters = lazy(() => import('./components/admin/AdminAppointmentLetters.tsx').then(m => ({ default: m.AdminAppointmentLetters })));
 const AdminChat = lazy(() => import('./components/admin/AdminChat.tsx').then(m => ({ default: m.AdminChat })));
+const AdminShortLinks = lazy(() => import('./components/admin/AdminShortLinks.tsx').then(m => ({ default: m.AdminShortLinks })));
 const MeetingRoomWrapper = lazy(() => import('./components/meetings/MeetingRoomWrapper.tsx').then(m => ({ default: m.MeetingRoomWrapper })));
 
 const AppContent: React.FC = () => {
@@ -144,6 +145,7 @@ const AppContent: React.FC = () => {
                 {adminTab === 'team-chat' && <AdminChat />}
                 {adminTab === 'meetings' && <AdminMeetings />}
                 {adminTab === 'analytics' && <AdminAnalytics />}
+                {adminTab === 'short-links' && <AdminShortLinks />}
                 {adminTab === 'applications' && <AdminApplications />}
                 {adminTab === 'volunteers' && <AdminVolunteers />}
                 {adminTab === 'memberships' && <AdminMemberships />}

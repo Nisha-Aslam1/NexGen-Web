@@ -137,12 +137,36 @@ function renderDomNodeToReact(node: Node, key: string): React.ReactNode {
     case 'A': {
       const safeHref = sanitizeSafeUrl(el.getAttribute('href'));
       if (!safeHref) return <span key={key}>{children}</span>;
+      const ctaBtn = (el.getAttribute('data-cta-btn') || '').toLowerCase();
+      const isInternal = safeHref.startsWith('/');
+
+      if (ctaBtn === 'primary' || ctaBtn === 'gold' || ctaBtn === 'outline') {
+        const btnStyleClass =
+          ctaBtn === 'gold'
+            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+            : ctaBtn === 'outline'
+            ? 'border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-950'
+            : 'bg-indigo-950 hover:bg-indigo-900 text-white';
+
+        return (
+          <a
+            key={key}
+            href={safeHref}
+            target={isInternal ? undefined : '_blank'}
+            rel={isInternal ? undefined : 'noopener noreferrer'}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold no-underline transition-colors shadow-xs my-1 mr-2 ${btnStyleClass}`}
+          >
+            {children}
+          </a>
+        );
+      }
+
       return (
         <a
           key={key}
           href={safeHref}
-          target="_blank"
-          rel="noopener noreferrer"
+          target={isInternal ? undefined : '_blank'}
+          rel={isInternal ? undefined : 'noopener noreferrer'}
           className="text-indigo-700 hover:text-indigo-900 underline underline-offset-2 font-medium break-words"
         >
           {children}

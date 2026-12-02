@@ -63,7 +63,8 @@ export type AdminTab =
   | 'activity'
   | 'database'
   | 'meetings'
-  | 'team-chat';
+  | 'team-chat'
+  | 'short-links';
 
 interface Toast {
   id: string;
@@ -93,7 +94,7 @@ export function normalizeUserRole(role?: string): string {
 export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
   const norm = normalizeUserRole(role);
   if (!norm) return false;
-  if (tab === 'team-chat') {
+  if (tab === 'team-chat' || tab === 'short-links') {
     return ['SUPER_ADMIN', 'ADMIN', 'VOLUNTEER_MANAGER', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER', 'EVENT_COORDINATOR', 'MEETING_HOST', 'VIEWER'].includes(norm);
   }
   if (norm === 'SUPER_ADMIN') return true;
@@ -101,19 +102,19 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return tab !== 'users' && tab !== 'database';
   }
   if (norm === 'VOLUNTEER_MANAGER') {
-    return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'payments', 'donations', 'id-cards', 'appointment-letters', 'contacts', 'email', 'activity'].includes(tab);
+    return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'payments', 'donations', 'id-cards', 'appointment-letters', 'contacts', 'email', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'CONTENT_MANAGER') {
-    return ['dashboard', 'meetings', 'analytics', 'programs', 'events', 'news', 'team', 'gallery', 'faqs', 'donations', 'contacts', 'email', 'settings', 'activity'].includes(tab);
+    return ['dashboard', 'meetings', 'analytics', 'programs', 'events', 'news', 'team', 'gallery', 'faqs', 'donations', 'contacts', 'email', 'settings', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'COMMUNICATIONS_OFFICER') {
-    return ['dashboard', 'contacts', 'email', 'news', 'gallery', 'faqs', 'analytics', 'activity'].includes(tab);
+    return ['dashboard', 'contacts', 'email', 'news', 'gallery', 'faqs', 'analytics', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'EVENT_COORDINATOR') {
-    return ['dashboard', 'programs', 'events', 'gallery', 'meetings', 'analytics', 'activity'].includes(tab);
+    return ['dashboard', 'programs', 'events', 'gallery', 'meetings', 'analytics', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'MEETING_HOST') {
-    return ['dashboard', 'meetings', 'analytics', 'activity'].includes(tab);
+    return ['dashboard', 'meetings', 'analytics', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'VIEWER') {
     return ['dashboard', 'analytics', 'memberships', 'payments', 'donations', 'id-cards', 'appointment-letters', 'activity'].includes(tab);

@@ -314,8 +314,8 @@ function buildWebsiteKnowledgePrompt(detectedLang: DetectedSupportLanguage): str
       ? programs
           .map(
             p =>
-              `- **${p.title}** (${p.category}${p.featured ? ', Flagship' : ''}): ${p.shortDescription}` +
-              (p.fullDescription ? ` | Details: ${p.fullDescription.slice(0, 260)}` : '') +
+              `- **${p.title}** (${p.category}${p.featured ? ', Flagship' : ''}): ${stripRichTextToPlain(p.shortDescription)}` +
+              (p.fullDescription ? ` | Details: ${stripRichTextToPlain(p.fullDescription).slice(0, 260)}` : '') +
               (p.targetAudience ? ` | Target Audience: ${p.targetAudience}` : '') +
               (p.startDate ? ` | Dates: ${p.startDate}${p.endDate ? ` to ${p.endDate}` : ''}` : '') +
               (p.curriculumHighlights?.length
@@ -647,14 +647,14 @@ export async function handleSupportAiChat(params: {
         if (section === 'all' || section === 'programs') {
           payload.programs = db
             .getPrograms(true)
-            .filter(p => matchesQuery(`${p.title} ${p.category} ${p.shortDescription} ${p.fullDescription} ${p.targetAudience || ''}`))
+            .filter(p => matchesQuery(`${p.title} ${p.category} ${stripRichTextToPlain(p.shortDescription)} ${stripRichTextToPlain(p.fullDescription)} ${p.targetAudience || ''}`))
             .map(p => ({
               title: p.title,
               slug: p.slug,
               category: p.category,
               featured: p.featured,
-              shortDescription: p.shortDescription,
-              fullDescription: p.fullDescription,
+              shortDescription: stripRichTextToPlain(p.shortDescription),
+              fullDescription: stripRichTextToPlain(p.fullDescription),
               targetAudience: p.targetAudience,
               startDate: p.startDate,
               endDate: p.endDate,

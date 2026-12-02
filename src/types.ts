@@ -237,7 +237,13 @@ export interface Program {
   status: 'Published' | 'Draft' | 'Archived';
   targetAudience?: string;
   curriculumHighlights?: string[];
+  capacity?: number;
+  registeredCount?: number;
+  showCapacity?: boolean;
+  waitlistEnabled?: boolean;
+  registrationForm?: EventRegistrationFormConfig;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type EventFormFieldType =
@@ -278,6 +284,68 @@ export interface EventRegistrationFormConfig {
 }
 
 export type EventRegistrationStatus = 'Confirmed' | 'Waitlisted' | 'Checked In' | 'Cancelled';
+
+export type ProgramRegistrationStatus = 'Pending' | 'Accepted' | 'Waitlisted' | 'Cancelled';
+
+export interface ProgramRegistration {
+  id: string;
+  registrationCode: string;
+  programId: string;
+  programTitle: string;
+  programStartDate?: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  organization?: string;
+  city?: string;
+  answers: Record<string, string | string[] | boolean>;
+  fieldLabels: Record<string, string>;
+  status: ProgramRegistrationStatus;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export type ShortLinkCategory =
+  | 'General'
+  | 'Event Form'
+  | 'Program Form'
+  | 'Meeting'
+  | 'Campaign'
+  | 'Social';
+
+export interface ShortLinkClickEvent {
+  id: string;
+  clickedAt: string;
+  device: 'Desktop' | 'Mobile' | 'Tablet' | 'Bot';
+  browser: string;
+  os: string;
+  referer: string;
+  visitorHash: string;
+}
+
+export interface ShortLink {
+  id: string;
+  code: string;
+  title: string;
+  targetUrl: string;
+  category: ShortLinkCategory;
+  linkedEntityType?: 'event' | 'program' | 'meeting' | 'other';
+  linkedEntityId?: string;
+  utmSource?: string;
+  utmMedium?: string;
+  utmCampaign?: string;
+  status: 'Active' | 'Paused';
+  expiresAt?: string;
+  totalClicks: number;
+  uniqueVisitors: number;
+  lastClickedAt?: string;
+  createdBy?: string;
+  createdByName?: string;
+  createdAt: string;
+  updatedAt?: string;
+  recentClicks?: ShortLinkClickEvent[];
+}
 
 export interface EventRegistration {
   id: string;
