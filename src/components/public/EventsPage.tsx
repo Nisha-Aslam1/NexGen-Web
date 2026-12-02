@@ -141,52 +141,78 @@ export const EventsPage: React.FC = () => {
     ogImage: effectiveEvent ? effectiveEventImage : '/logo.png',
     ogImageAlt: effectiveEvent ? (hasEffectiveEventImage ? effectiveEventAlt : '') : effectiveEventAlt,
     jsonLd: effectiveEvent
-      ? {
-          '@context': 'https://schema.org',
-          '@type': 'Event',
-          name: effectiveEvent.title,
-          description: effectiveEvent.description,
-          startDate: effectiveEvent.date,
-          eventStatus: 'https://schema.org/EventScheduled',
-          eventAttendanceMode: effectiveEvent.isVirtual
-            ? 'https://schema.org/OnlineEventAttendanceMode'
-            : 'https://schema.org/OfflineEventAttendanceMode',
-          maximumAttendeeCapacity: effectiveEvent.capacity || undefined,
-          ...(hasEffectiveEventImage
-            ? {
-                image: [
-                  buildImageObjectSchema({
-                    url: effectiveEventImage,
-                    alt: effectiveEventAlt,
-                    name: effectiveEvent.title,
-                    caption: buildAutoImageCaption({
-                      type: 'event',
-                      customAlt: effectiveEvent.imageAlt,
-                      title: effectiveEvent.title,
-                      category: effectiveEvent.category,
-                      location: effectiveEvent.location,
-                      summary: effectiveEvent.description
-                    }),
-                    pageUrl: `${window.location.origin}/events/${effectiveEvent.slug || effectiveEvent.id}`,
-                    representativeOfPage: true
-                  })
-                ]
+      ? (() => {
+          const evtSlug = effectiveEvent.slug || effectiveEvent.id;
+          const evtUrl = `${window.location.origin}/events/${evtSlug}`;
+          const evtCap = Number(effectiveEvent.capacity || 0);
+          const evtReg = Number(effectiveEvent.registeredCount || 0);
+          const evtIsFull = evtCap > 0 && evtReg >= evtCap;
+          const offerAvailability =
+            effectiveEvent.status === 'Past' || (evtIsFull && !effectiveEvent.waitlistEnabled)
+              ? 'https://schema.org/SoldOut'
+              : 'https://schema.org/InStock';
+          const offerValidFrom = (effectiveEvent.createdAt || effectiveEvent.date || '').split('T')[0] || undefined;
+
+          return {
+            '@context': 'https://schema.org',
+            '@type': 'Event',
+            name: effectiveEvent.title,
+            description: effectiveEvent.description,
+            startDate: effectiveEvent.date,
+            endDate: effectiveEvent.date,
+            eventStatus: 'https://schema.org/EventScheduled',
+            eventAttendanceMode: effectiveEvent.isVirtual
+              ? 'https://schema.org/OnlineEventAttendanceMode'
+              : 'https://schema.org/OfflineEventAttendanceMode',
+            maximumAttendeeCapacity: effectiveEvent.capacity || undefined,
+            ...(hasEffectiveEventImage
+              ? {
+                  image: [
+                    buildImageObjectSchema({
+                      url: effectiveEventImage,
+                      alt: effectiveEventAlt,
+                      name: effectiveEvent.title,
+                      caption: buildAutoImageCaption({
+                        type: 'event',
+                        customAlt: effectiveEvent.imageAlt,
+                        title: effectiveEvent.title,
+                        category: effectiveEvent.category,
+                        location: effectiveEvent.location,
+                        summary: effectiveEvent.description
+                      }),
+                      pageUrl: evtUrl,
+                      representativeOfPage: true
+                    })
+                  ]
+                }
+              : {}),
+            location: {
+              '@type': 'Place',
+              name: effectiveEvent.location,
+              address: {
+                '@type': 'PostalAddress',
+                addressLocality: effectiveEvent.location
               }
-            : {}),
-          location: {
-            '@type': 'Place',
-            name: effectiveEvent.location,
-            address: {
-              '@type': 'PostalAddress',
-              addressLocality: effectiveEvent.location
+            },
+            performer: {
+              '@type': 'PerformingGroup',
+              name: 'NexGen Council'
+            },
+            offers: {
+              '@type': 'Offer',
+              url: evtUrl,
+              price: '0',
+              priceCurrency: 'PKR',
+              availability: offerAvailability,
+              ...(offerValidFrom ? { validFrom: offerValidFrom } : {})
+            },
+            organizer: {
+              '@type': 'NGO',
+              name: 'NexGen Council',
+              url: window.location.origin
             }
-          },
-          organizer: {
-            '@type': 'NGO',
-            name: 'NexGen Council',
-            url: window.location.origin
-          }
-        }
+          };
+        })()
       : {
           '@context': 'https://schema.org',
           '@type': 'ItemList',

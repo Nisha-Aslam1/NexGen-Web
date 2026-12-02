@@ -563,6 +563,16 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         location: event.location
       });
       const eventSlug = event.slug || event.id;
+      const eventUrl = `${siteUrl}/events/${eventSlug}`;
+      const eventCap = Number(event.capacity || 0);
+      const eventReg = Number(event.registeredCount || 0);
+      const eventIsFull = eventCap > 0 && eventReg >= eventCap;
+      const offerAvailability =
+        event.status === 'Past' || (eventIsFull && !event.waitlistEnabled)
+          ? 'https://schema.org/SoldOut'
+          : 'https://schema.org/InStock';
+      const offerValidFrom = (event.createdAt || event.date || '').split('T')[0] || undefined;
+
       const eventSchema: Record<string, any> = {
         '@context': 'https://schema.org',
         '@type': 'Event',
@@ -571,13 +581,16 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         startDate: event.date,
         endDate: event.date,
         eventStatus: 'https://schema.org/EventScheduled',
-        eventAttendanceMode: 'https://schema.org/OfflineEventAttendanceMode',
+        eventAttendanceMode: event.isVirtual
+          ? 'https://schema.org/OnlineEventAttendanceMode'
+          : 'https://schema.org/OfflineEventAttendanceMode',
+        maximumAttendeeCapacity: eventCap > 0 ? eventCap : undefined,
         location: {
           '@type': 'Place',
           name: event.location,
           address: {
             '@type': 'PostalAddress',
-            streetAddress: event.location
+            addressLocality: event.location
           }
         },
         ...(hasEventImage
@@ -588,16 +601,28 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
                   alt: eventAlt,
                   name: event.title,
                   caption: eventAlt,
-                  pageUrl: `${siteUrl}/events/${eventSlug}`,
+                  pageUrl: eventUrl,
                   orgName,
                   representativeOfPage: true
                 })
               ]
             }
           : {}),
+        performer: {
+          '@type': 'PerformingGroup',
+          name: shortBrand
+        },
+        offers: {
+          '@type': 'Offer',
+          url: eventUrl,
+          price: '0',
+          priceCurrency: 'PKR',
+          availability: offerAvailability,
+          ...(offerValidFrom ? { validFrom: offerValidFrom } : {})
+        },
         organizer: {
-          '@type': 'Organization',
-          name: orgName,
+          '@type': 'NGO',
+          name: shortBrand,
           url: siteUrl
         }
       };
