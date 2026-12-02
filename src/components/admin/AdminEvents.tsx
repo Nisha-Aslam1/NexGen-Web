@@ -1257,12 +1257,44 @@ export const AdminEvents: React.FC = () => {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Date</label>
-                  <input
-                    type="date"
-                    value={editingEvent.date || ''}
-                    onChange={e => setEditingEvent({ ...editingEvent, date: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                  />
+                  <div className="space-y-2">
+                    <select
+                      value={
+                        editingEvent.date === 'Every Day' || editingEvent.date === 'Every Week'
+                          ? editingEvent.date
+                          : '__specific__'
+                      }
+                      onChange={e => {
+                        const val = e.target.value;
+                        if (val === 'Every Day' || val === 'Every Week') {
+                          setEditingEvent({ ...editingEvent, date: val });
+                        } else {
+                          setEditingEvent({
+                            ...editingEvent,
+                            date:
+                              editingEvent.date &&
+                              editingEvent.date !== 'Every Day' &&
+                              editingEvent.date !== 'Every Week'
+                                ? editingEvent.date
+                                : new Date().toISOString().split('T')[0]
+                          });
+                        }
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                    >
+                      <option value="__specific__">Specific Date</option>
+                      <option value="Every Day">Every Day</option>
+                      <option value="Every Week">Every Week</option>
+                    </select>
+                    {editingEvent.date !== 'Every Day' && editingEvent.date !== 'Every Week' && (
+                      <input
+                        type="date"
+                        value={editingEvent.date || ''}
+                        onChange={e => setEditingEvent({ ...editingEvent, date: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                      />
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Time</label>

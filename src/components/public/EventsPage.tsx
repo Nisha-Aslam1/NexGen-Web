@@ -164,15 +164,20 @@ export const EventsPage: React.FC = () => {
             effectiveEvent.status === 'Past' || (evtIsFull && !effectiveEvent.waitlistEnabled)
               ? 'https://schema.org/SoldOut'
               : 'https://schema.org/InStock';
-          const offerValidFrom = (effectiveEvent.createdAt || effectiveEvent.date || '').split('T')[0] || undefined;
+          const isIsoEventDate = /^\d{4}-\d{2}-\d{2}/.test((effectiveEvent.date || '').trim());
+          const fallbackIsoDate = (effectiveEvent.createdAt || new Date().toISOString()).split('T')[0];
+          const schemaEventDate = isIsoEventDate ? effectiveEvent.date : fallbackIsoDate;
+          const offerValidFrom =
+            (effectiveEvent.createdAt || (isIsoEventDate ? effectiveEvent.date : '') || '').split('T')[0] ||
+            undefined;
 
           return {
             '@context': 'https://schema.org',
             '@type': 'Event',
             name: effectiveEvent.title,
             description: effectiveEvent.description,
-            startDate: effectiveEvent.date,
-            endDate: effectiveEvent.date,
+            startDate: schemaEventDate,
+            endDate: schemaEventDate,
             eventStatus: 'https://schema.org/EventScheduled',
             eventAttendanceMode: effectiveEvent.isVirtual
               ? 'https://schema.org/OnlineEventAttendanceMode'
@@ -980,7 +985,13 @@ export const EventsPage: React.FC = () => {
                         </span>
                         <span className="flex items-center gap-1.5 font-medium">
                           <Calendar className="w-3.5 h-3.5 text-amber-600" />
-                          {new Date(evt.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                          {Number.isNaN(new Date(evt.date).getTime())
+                            ? evt.date
+                            : new Date(evt.date).toLocaleDateString(undefined, {
+                                month: 'short',
+                                day: 'numeric',
+                                year: 'numeric'
+                              })}
                         </span>
                       </div>
 

@@ -571,15 +571,20 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         event.status === 'Past' || (eventIsFull && !event.waitlistEnabled)
           ? 'https://schema.org/SoldOut'
           : 'https://schema.org/InStock';
-      const offerValidFrom = (event.createdAt || event.date || '').split('T')[0] || undefined;
+      const isIsoDate = /^\d{4}-\d{2}-\d{2}/.test((event.date || '').trim());
+      const schemaEventDate = isIsoDate
+        ? event.date
+        : (event.createdAt || new Date().toISOString()).split('T')[0];
+      const offerValidFrom =
+        (event.createdAt || (isIsoDate ? event.date : '') || '').split('T')[0] || undefined;
 
       const eventSchema: Record<string, any> = {
         '@context': 'https://schema.org',
         '@type': 'Event',
         name: event.title,
         description: event.description,
-        startDate: event.date,
-        endDate: event.date,
+        startDate: schemaEventDate,
+        endDate: schemaEventDate,
         eventStatus: 'https://schema.org/EventScheduled',
         eventAttendanceMode: event.isVirtual
           ? 'https://schema.org/OnlineEventAttendanceMode'
@@ -1623,7 +1628,11 @@ export function generateSitemapXml(siteUrl: string): string {
       url: `${siteUrl}/events/${e.slug || e.id}`,
       priority: '0.8',
       changefreq: 'weekly',
-      lastmod: (e.createdAt || e.date) ? (e.createdAt || e.date).split('T')[0] : currentDate,
+      lastmod: e.createdAt
+        ? e.createdAt.split('T')[0]
+        : /^\d{4}-\d{2}-\d{2}/.test((e.date || '').trim())
+        ? e.date.split('T')[0]
+        : currentDate,
       images: rawImg
         ? [
             {

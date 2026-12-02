@@ -633,7 +633,13 @@ export const HomePage: React.FC = () => {
                       </span>
                       <span className="flex items-center gap-1">
                         <Calendar className="w-3.5 h-3.5 text-amber-600" />
-                        {new Date(evt.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                        {Number.isNaN(new Date(evt.date).getTime())
+                          ? evt.date
+                          : new Date(evt.date).toLocaleDateString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                              year: 'numeric'
+                            })}
                       </span>
                     </div>
 
