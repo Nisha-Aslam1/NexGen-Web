@@ -6,6 +6,7 @@ import {
   buildImageObjectSchema,
   resolvePublicImageUrl
 } from '../src/lib/imageSeo.ts';
+import { stripRichTextToPlain } from '../src/lib/richText.ts';
 
 export const CORE_NEXGEN_KEYWORDS = [
   'NexGen',
@@ -578,11 +579,12 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       const offerValidFrom =
         (event.createdAt || (isIsoDate ? event.date : '') || '').split('T')[0] || undefined;
 
+      const plainEventDescription = stripRichTextToPlain(event.description);
       const eventSchema: Record<string, any> = {
         '@context': 'https://schema.org',
         '@type': 'Event',
         name: event.title,
-        description: event.description,
+        description: plainEventDescription,
         startDate: schemaEventDate,
         endDate: schemaEventDate,
         eventStatus: 'https://schema.org/EventScheduled',
@@ -634,7 +636,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
 
       return {
         title: `${event.title} | ${shortBrand}`,
-        description: event.description.slice(0, 160),
+        description: plainEventDescription.slice(0, 160),
         canonicalUrl: `${siteUrl}/events/${eventSlug}`,
         ogType: 'website',
         ogImage: eventImage,
@@ -1638,7 +1640,7 @@ export function generateSitemapXml(siteUrl: string): string {
             {
               url: rawImg,
               title: buildAutoImageAlt({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location }),
-              caption: buildAutoImageCaption({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location, summary: e.description })
+              caption: buildAutoImageCaption({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location, summary: stripRichTextToPlain(e.description) })
             }
           ]
         : []
@@ -1791,7 +1793,7 @@ export function generateImageSitemapXml(siteUrl: string): string {
           {
             url: e.coverImage || e.image || '',
             title: buildAutoImageAlt({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location }),
-            caption: buildAutoImageCaption({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location, summary: e.description })
+            caption: buildAutoImageCaption({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location, summary: stripRichTextToPlain(e.description) })
           }
         ]
       })),

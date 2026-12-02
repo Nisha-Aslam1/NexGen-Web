@@ -7,6 +7,7 @@ import {
 } from '@google/genai';
 import { db, readDirectEnvFile } from './db.ts';
 import { ContactMessage, SupportChatMessage } from '../src/types.ts';
+import { stripRichTextToPlain } from '../src/lib/richText.ts';
 
 export const SUPPORT_AI_MODEL = 'gemini-4-hydrogen';
 const MODEL_CANDIDATES = [
@@ -332,7 +333,7 @@ function buildWebsiteKnowledgePrompt(detectedLang: DetectedSupportLanguage): str
             e =>
               `- [${e.status}] **${e.title}** (${e.category}) on ${e.date} at ${e.time} | Location: ${e.location}${
                 e.isVirtual ? ' (Online/Virtual)' : ''
-              }${e.capacity ? ` | Capacity: ${e.capacity}` : ''}: ${(e.description || '').slice(0, 200)}`
+              }${e.capacity ? ` | Capacity: ${e.capacity}` : ''}: ${stripRichTextToPlain(e.description).slice(0, 200)}`
           )
           .join('\n')
       : '- Check the Events page for upcoming workshops and webinars.';
@@ -665,7 +666,7 @@ export async function handleSupportAiChat(params: {
           payload.events = db
             .getEvents()
             .filter(e => e.status !== 'Draft')
-            .filter(e => matchesQuery(`${e.title} ${e.category} ${e.location} ${e.description}`))
+            .filter(e => matchesQuery(`${e.title} ${e.category} ${e.location} ${stripRichTextToPlain(e.description)}`))
             .map(e => ({
               title: e.title,
               status: e.status,
@@ -677,7 +678,7 @@ export async function handleSupportAiChat(params: {
               capacity: e.capacity,
               registeredCount: e.registeredCount,
               registrationUrl: e.registrationUrl,
-              description: e.description
+              description: stripRichTextToPlain(e.description)
             }));
         }
 

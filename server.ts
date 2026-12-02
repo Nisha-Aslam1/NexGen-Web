@@ -22,6 +22,7 @@ import {
   AdminChatRoom
 } from './src/types.ts';
 import { resolveEventRegistrationForm } from './src/lib/eventFormDefaults.ts';
+import { sanitizeRichHtmlServer, resolveConfirmationMessageTemplate } from './src/lib/richText.ts';
 import {
   initMongo,
   getMongoStatus,
@@ -4035,7 +4036,20 @@ app.post('/api/events/:id/rsvp', eventRsvpLimiter, (req, res) => {
     message:
       outcome.status === 'waitlisted'
         ? 'Event capacity is currently full — your seat request has been placed on the priority waitlist.'
-        : formConfig.confirmationMessage || 'Your delegate seat has been reserved successfully.'
+        : sanitizeRichHtmlServer(
+            resolveConfirmationMessageTemplate(
+              formConfig.confirmationMessage || 'Your delegate seat has been reserved successfully.',
+              {
+                registrationCode: outcome.registration?.registrationCode || '',
+                fullName,
+                email,
+                eventTitle: outcome.event.title,
+                eventDate: outcome.event.date,
+                eventTime: outcome.event.time,
+                eventLocation: outcome.event.location
+              }
+            )
+          )
   });
 });
 
@@ -4064,7 +4078,7 @@ app.post('/api/events', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINA
     title: String(body.title).trim(),
     slug: body.slug ? String(body.slug).trim() : undefined,
     category: body.category || 'General',
-    description: body.description || '',
+    description: sanitizeRichHtmlServer(body.description || ''),
     image: resolvedEventImg,
     coverImage: resolvedEventImg,
     imageAlt: typeof body.imageAlt === 'string' && body.imageAlt.trim() ? body.imageAlt.trim().slice(0, 220) : undefined,
@@ -4125,7 +4139,11 @@ app.post('/api/events/apply-form-template', requireAuth(['ADMIN', 'CONTENT_MANAG
 });
 
 app.put('/api/events/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), async (req, res) => {
-  const updated = db.updateEvent(req.params.id, req.body || {});
+  const payload = { ...(req.body || {}) };
+  if (payload.description !== undefined) {
+    payload.description = sanitizeRichHtmlServer(payload.description);
+  }
+  const updated = db.updateEvent(req.params.id, payload);
   if (!updated) return res.status(404).json({ error: 'Event not found' });
   const { record: syncedEvent } = await syncEntityImageFilename('event', updated.id);
   const finalEvent = syncedEvent || updated;

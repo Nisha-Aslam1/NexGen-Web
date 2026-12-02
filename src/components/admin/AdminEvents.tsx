@@ -33,6 +33,8 @@ import { ImageUploader } from '../common/ImageUploader.tsx';
 import { buildAutoImageAlt } from '../../lib/imageSeo.ts';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
 import { resolveEventRegistrationForm } from '../../lib/eventFormDefaults.ts';
+import { RichTextEditor } from '../shared/RichTextEditor.tsx';
+import { stripRichTextToPlain } from '../../lib/richText.ts';
 import { EventFormDesignerModal } from './EventFormDesignerModal.tsx';
 import { EventRegistrationsModal } from './EventRegistrationsModal.tsx';
 import { EventCertificateModal } from '../shared/EventCertificateModal.tsx';
@@ -616,7 +618,7 @@ export const AdminEvents: React.FC = () => {
                     </h3>
 
                     <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed whitespace-pre-line">
-                      {evt.description}
+                      {stripRichTextToPlain(evt.description)}
                     </p>
 
                     <div className="space-y-1.5 text-xs text-slate-500 pt-2 border-t border-slate-100">
@@ -1174,7 +1176,7 @@ export const AdminEvents: React.FC = () => {
       {/* Event Details & Capacity Edit Modal */}
       {isModalOpen && editingEvent && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-8 space-y-5 shadow-2xl relative my-8 max-h-[92vh] overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-8 space-y-5 shadow-2xl relative my-8 max-h-[92vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <h3 className="font-serif font-bold text-xl text-slate-900">
                 {editingEvent.id ? 'Edit Event & Seat Capacity' : 'Create New Event'}
@@ -1257,44 +1259,107 @@ export const AdminEvents: React.FC = () => {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Date</label>
-                  <div className="space-y-2">
-                    <select
-                      value={
-                        editingEvent.date === 'Every Day' || editingEvent.date === 'Every Week'
-                          ? editingEvent.date
-                          : '__specific__'
-                      }
-                      onChange={e => {
-                        const val = e.target.value;
-                        if (val === 'Every Day' || val === 'Every Week') {
-                          setEditingEvent({ ...editingEvent, date: val });
-                        } else {
-                          setEditingEvent({
-                            ...editingEvent,
-                            date:
-                              editingEvent.date &&
-                              editingEvent.date !== 'Every Day' &&
-                              editingEvent.date !== 'Every Week'
-                                ? editingEvent.date
-                                : new Date().toISOString().split('T')[0]
-                          });
-                        }
-                      }}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
-                    >
-                      <option value="__specific__">Specific Date</option>
-                      <option value="Every Day">Every Day</option>
-                      <option value="Every Week">Every Week</option>
-                    </select>
-                    {editingEvent.date !== 'Every Day' && editingEvent.date !== 'Every Week' && (
-                      <input
-                        type="date"
-                        value={editingEvent.date || ''}
-                        onChange={e => setEditingEvent({ ...editingEvent, date: e.target.value })}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-300"
-                      />
-                    )}
-                  </div>
+                  {(() => {
+                    const currentDateVal = (editingEvent.date || '').trim();
+                    const isEveryDay = currentDateVal === 'Every Day';
+                    const isWeekly = !isEveryDay && /^Every\b/i.test(currentDateVal);
+                    const dateMode = isEveryDay ? 'Every Day' : isWeekly ? 'Every Week' : '__specific__';
+                    const weekdays = [
+                      'Monday',
+                      'Tuesday',
+                      'Wednesday',
+                      'Thursday',
+                      'Friday',
+                      'Saturday',
+                      'Sunday'
+                    ] as const;
+                    const selectedDays = isWeekly
+                      ? weekdays.filter(day => new RegExp(`\\b${day}\\b`, 'i').test(currentDateVal))
+                      : [];
+
+                    const formatWeeklySchedule = (days: string[]): string => {
+                      if (days.length === 0) return 'Every Week';
+                      if (days.length === 1) return `Every ${days[0]}`;
+                      if (days.length === 2) return `Every ${days[0]} & ${days[1]}`;
+                      return `Every ${days.slice(0, -1).join(', ')} & ${days[days.length - 1]}`;
+                    };
+
+                    return (
+                      <div className="space-y-2">
+                        <select
+                          value={dateMode}
+                          onChange={e => {
+                            const val = e.target.value;
+                            if (val === 'Every Day') {
+                              setEditingEvent({ ...editingEvent, date: 'Every Day' });
+                            } else if (val === 'Every Week') {
+                              setEditingEvent({
+                                ...editingEvent,
+                                date: isWeekly && currentDateVal ? currentDateVal : 'Every Week'
+                              });
+                            } else {
+                              setEditingEvent({
+                                ...editingEvent,
+                                date:
+                                  !isEveryDay && !isWeekly && currentDateVal
+                                    ? currentDateVal
+                                    : new Date().toISOString().split('T')[0]
+                              });
+                            }
+                          }}
+                          className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                        >
+                          <option value="__specific__">Specific Date</option>
+                          <option value="Every Day">Every Day</option>
+                          <option value="Every Week">Every Week (Select Day)</option>
+                        </select>
+
+                        {dateMode === '__specific__' && (
+                          <input
+                            type="date"
+                            value={currentDateVal}
+                            onChange={e => setEditingEvent({ ...editingEvent, date: e.target.value })}
+                            className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                          />
+                        )}
+
+                        {dateMode === 'Every Week' && (
+                          <div className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                            <div className="flex flex-wrap gap-1.5">
+                              {weekdays.map(day => {
+                                const active = selectedDays.includes(day);
+                                return (
+                                  <button
+                                    key={day}
+                                    type="button"
+                                    onClick={() => {
+                                      const nextDays = active
+                                        ? selectedDays.filter(d => d !== day)
+                                        : weekdays.filter(d => selectedDays.includes(d) || d === day);
+                                      setEditingEvent({
+                                        ...editingEvent,
+                                        date: formatWeeklySchedule(nextDays)
+                                      });
+                                    }}
+                                    className={`px-2 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                                      active
+                                        ? 'bg-indigo-950 border-indigo-950 text-white'
+                                        : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {day.slice(0, 3)}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <p className="text-[11px] text-slate-600">
+                              Schedule: <strong className="text-indigo-950">{currentDateVal || 'Every Week'}</strong>
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Time</label>
@@ -1486,13 +1551,14 @@ export const AdminEvents: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-semibold text-slate-700 mb-1">Description</label>
-                <textarea
-                  rows={3}
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block font-semibold text-slate-700">Description (Formatted Agenda &amp; Details)</label>
+                  <span className="text-[11px] text-slate-500">Bold, Italic, Lists, Headings &amp; Links</span>
+                </div>
+                <RichTextEditor
                   value={editingEvent.description || ''}
-                  onChange={e => setEditingEvent({ ...editingEvent, description: e.target.value })}
-                  placeholder="Event agenda and target audience..."
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                  onChange={html => setEditingEvent({ ...editingEvent, description: html })}
+                  placeholder="Write event agenda, speakers, highlights, bullet points..."
                 />
               </div>
 

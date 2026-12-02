@@ -38,6 +38,18 @@ import {
 } from '../../lib/eventFormDefaults.ts';
 import { authFetch } from '../../lib/api.ts';
 import { useApp } from '../../context/AppContext.tsx';
+import { RichTextEditor, RichTextVariable } from '../shared/RichTextEditor.tsx';
+import { FormattedText } from '../shared/FormattedText.tsx';
+import { resolveConfirmationMessageTemplate } from '../../lib/richText.ts';
+
+const CONFIRMATION_MESSAGE_VARIABLES: RichTextVariable[] = [
+  { token: '{{id}}', label: 'Delegate ID' },
+  { token: '{{name}}', label: 'Full Name' },
+  { token: '{{eventTitle}}', label: 'Event Title' },
+  { token: '{{eventDate}}', label: 'Date' },
+  { token: '{{eventTime}}', label: 'Time' },
+  { token: '{{eventLocation}}', label: 'Location' }
+];
 
 interface EventFormDesignerModalProps {
   event: EventItem;
@@ -463,14 +475,21 @@ export const EventFormDesignerModal: React.FC<EventFormDesignerModalProps> = ({
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
                   />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-700 mb-1">Success Confirmation Message</label>
-                  <input
-                    type="text"
+                <div className="sm:col-span-2 space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="block font-semibold text-slate-700">
+                      Success Confirmation Message (Multi-line, Rich Formatting &amp; Variables)
+                    </label>
+                    <span className="text-[10px] text-slate-500">
+                      Click any variable below to insert Delegate Pass ID or Event info
+                    </span>
+                  </div>
+                  <RichTextEditor
                     value={config.confirmationMessage || ''}
-                    onChange={e => updateConfig({ confirmationMessage: e.target.value })}
-                    placeholder="Shown to the attendee after registration..."
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                    onChange={html => updateConfig({ confirmationMessage: html })}
+                    placeholder="Write a multi-line confirmation message. Use Bold, Lists, Links, or click {{id}} to show the Delegate Pass Code..."
+                    minHeightClass="min-h-[120px]"
+                    variables={CONFIRMATION_MESSAGE_VARIABLES}
                   />
                 </div>
                 <div className="sm:col-span-2 pt-1 space-y-2">
@@ -865,6 +884,36 @@ export const EventFormDesignerModal: React.FC<EventFormDesignerModalProps> = ({
                   </>
                 )}
               </div>
+
+              {config.enabled !== false && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                      Success Confirmation Preview
+                    </span>
+                    <span className="text-[10px] text-emerald-700 font-mono">Sample ID: NXG-EVT-2026-4819</span>
+                  </div>
+                  <div className="bg-white/85 border border-emerald-200/80 rounded-xl p-3">
+                    <FormattedText
+                      content={resolveConfirmationMessageTemplate(
+                        config.confirmationMessage ||
+                          'Your delegate seat has been reserved in our council directory.',
+                        {
+                          registrationCode: 'NXG-EVT-2026-4819',
+                          fullName: 'Ayesha Khan',
+                          email: 'ayesha@example.com',
+                          eventTitle: event.title,
+                          eventDate: event.date,
+                          eventTime: event.time,
+                          eventLocation: event.location
+                        }
+                      )}
+                      className="text-xs text-emerald-950 leading-relaxed [&_strong]:text-emerald-950"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -58,6 +58,7 @@ import {
   AdminChatStaffMember
 } from '../src/types.ts';
 import { normalizeTid } from './paymentParser.ts';
+import { sanitizeRichHtmlServer } from '../src/lib/richText.ts';
 import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoClearCollections, isMongoConnected } from './mongo.ts';
 
 const PERSISTENCE_DIR = path.join(process.cwd(), 'data');
@@ -3736,7 +3737,9 @@ class Database {
       submitButtonLabel:
         typeof raw.submitButtonLabel === 'string' ? raw.submitButtonLabel.trim().slice(0, 80) : undefined,
       confirmationMessage:
-        typeof raw.confirmationMessage === 'string' ? raw.confirmationMessage.trim().slice(0, 500) : undefined,
+        typeof raw.confirmationMessage === 'string'
+          ? sanitizeRichHtmlServer(raw.confirmationMessage).slice(0, 4000) || undefined
+          : undefined,
       requireTermsAgreement: Boolean(raw.requireTermsAgreement),
       termsText: typeof raw.termsText === 'string' ? raw.termsText.trim().slice(0, 320) : undefined,
       fields,

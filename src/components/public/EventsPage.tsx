@@ -26,6 +26,8 @@ import {
   resolvePublicImageUrl
 } from '../../lib/imageSeo.ts';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
+import { FormattedText } from '../shared/FormattedText.tsx';
+import { stripRichTextToPlain } from '../../lib/richText.ts';
 
 export const EventsPage: React.FC = () => {
   const { events, setActivePage, addToast, selectedEventSlug, isLoadingPublicData, refreshData } = useApp();
@@ -141,13 +143,15 @@ export const EventsPage: React.FC = () => {
         })
       : 'Upcoming Events, Summits & Workshops — NexGen Council';
 
+  const effectiveEventPlainDesc = effectiveEvent ? stripRichTextToPlain(effectiveEvent.description) : '';
+
   useDocumentSEO({
     skip: shouldSkipSeo,
     title: effectiveEvent
       ? `${effectiveEvent.title} | Events Calendar | NexGen Council`
       : 'Upcoming Events, Summits & Workshops | NexGen Council',
     description: effectiveEvent
-      ? `${effectiveEvent.description} Organized by NexGen Council in ${effectiveEvent.location}.`
+      ? `${effectiveEventPlainDesc} Organized by NexGen Council in ${effectiveEvent.location}.`
       : 'Join NexGen Council for upcoming youth leadership summits, policy debates, and women empowerment community symposiums.',
     canonicalPath: effectiveEvent ? `/events/${effectiveEvent.slug || effectiveEvent.id}` : '/events',
     ogType: 'website',
@@ -175,7 +179,7 @@ export const EventsPage: React.FC = () => {
             '@context': 'https://schema.org',
             '@type': 'Event',
             name: effectiveEvent.title,
-            description: effectiveEvent.description,
+            description: effectiveEventPlainDesc,
             startDate: schemaEventDate,
             endDate: schemaEventDate,
             eventStatus: 'https://schema.org/EventScheduled',
@@ -196,7 +200,7 @@ export const EventsPage: React.FC = () => {
                         title: effectiveEvent.title,
                         category: effectiveEvent.category,
                         location: effectiveEvent.location,
-                        summary: effectiveEvent.description
+                        summary: effectiveEventPlainDesc
                       }),
                       pageUrl: evtUrl,
                       representativeOfPage: true
@@ -362,7 +366,10 @@ export const EventsPage: React.FC = () => {
         certificate: data.certificate || undefined,
         linkedMeeting: data.linkedMeeting || undefined
       });
-      addToast(data.message || 'Your delegate registration has been recorded!', 'success');
+      addToast(
+        stripRichTextToPlain(data.message) || 'Your delegate registration has been recorded!',
+        'success'
+      );
       await refreshData();
     } catch (err: any) {
       addToast(err.message || 'Unable to register right now.', 'error');
@@ -637,9 +644,10 @@ export const EventsPage: React.FC = () => {
               )}
             </div>
 
-            <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line break-words">
-              {effectiveEvent.description}
-            </p>
+            <FormattedText
+              content={effectiveEvent.description}
+              className="text-sm text-slate-700 leading-relaxed"
+            />
 
             {/* Dynamic Admin-Designed Registration Form or Confirmation */}
             {effectiveEvent.status === 'Upcoming' && (() => {
@@ -664,9 +672,12 @@ export const EventsPage: React.FC = () => {
                         <p className="font-bold text-sm">
                           {rsvpResult.status === 'waitlisted' ? 'Added to Priority Waitlist' : 'Delegate Registration Confirmed'}
                         </p>
-                        <p className="text-emerald-900/90 leading-relaxed max-w-md mx-auto">
-                          {rsvpResult.message}
-                        </p>
+                        <div className="text-left bg-white/80 border border-emerald-200/90 rounded-xl px-4 py-3 max-w-lg mx-auto">
+                          <FormattedText
+                            content={rsvpResult.message}
+                            className="text-xs sm:text-sm text-emerald-950 leading-relaxed [&_strong]:text-emerald-950 [&_h2]:text-emerald-950 [&_h3]:text-emerald-950 [&_ul]:text-emerald-900 [&_ol]:text-emerald-900"
+                          />
+                        </div>
                       </div>
                       {rsvpResult.code && (
                         <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-emerald-200 text-slate-900 shadow-xs">
@@ -985,7 +996,8 @@ export const EventsPage: React.FC = () => {
                         </span>
                         <span className="flex items-center gap-1.5 font-medium">
                           <Calendar className="w-3.5 h-3.5 text-amber-600" />
-                          {Number.isNaN(new Date(evt.date).getTime())
+                          {!/^\d{4}-\d{2}-\d{2}/.test((evt.date || '').trim()) ||
+                          Number.isNaN(new Date(evt.date).getTime())
                             ? evt.date
                             : new Date(evt.date).toLocaleDateString(undefined, {
                                 month: 'short',
@@ -999,8 +1011,8 @@ export const EventsPage: React.FC = () => {
                         {evt.title}
                       </h3>
 
-                      <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed whitespace-pre-line">
-                        {evt.description}
+                      <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed">
+                        {stripRichTextToPlain(evt.description)}
                       </p>
 
                       <div className="space-y-2 text-xs text-slate-500 pt-3 border-t border-slate-100">

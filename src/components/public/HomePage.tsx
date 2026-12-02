@@ -28,6 +28,8 @@ import {
 } from '../../lib/imageSeo.ts';
 import { LeaderProfileModal } from './LeaderProfileModal.tsx';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
+import { FormattedText } from '../shared/FormattedText.tsx';
+import { stripRichTextToPlain } from '../../lib/richText.ts';
 
 export const HomePage: React.FC = () => {
   const { setActivePage, settings, programs, events, news, team } = useApp();
@@ -633,7 +635,8 @@ export const HomePage: React.FC = () => {
                       </span>
                       <span className="flex items-center gap-1">
                         <Calendar className="w-3.5 h-3.5 text-amber-600" />
-                        {Number.isNaN(new Date(evt.date).getTime())
+                        {!/^\d{4}-\d{2}-\d{2}/.test((evt.date || '').trim()) ||
+                        Number.isNaN(new Date(evt.date).getTime())
                           ? evt.date
                           : new Date(evt.date).toLocaleDateString(undefined, {
                               month: 'short',
@@ -647,8 +650,8 @@ export const HomePage: React.FC = () => {
                       {evt.title}
                     </h3>
 
-                    <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed whitespace-pre-line break-words">
-                      {evt.description}
+                    <p className="text-xs text-slate-600 line-clamp-2 leading-relaxed break-words">
+                      {stripRichTextToPlain(evt.description)}
                     </p>
 
                     <div className="space-y-1.5 text-xs text-slate-500 pt-2 border-t border-slate-100">
@@ -1156,9 +1159,10 @@ export const HomePage: React.FC = () => {
                 </div>
               </div>
 
-              <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line break-words">
-                {selectedEvent.description}
-              </p>
+              <FormattedText
+                content={selectedEvent.description}
+                className="text-sm text-slate-600 leading-relaxed"
+              />
             </div>
 
             {/* Sticky Footer */}

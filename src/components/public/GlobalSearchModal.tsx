@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useApp, ActivePage } from '../../context/AppContext.tsx';
 import { resolveActiveFaqs } from './SiteFAQ.tsx';
+import { stripRichTextToPlain } from '../../lib/richText.ts';
 import {
   Search,
   X,
@@ -219,7 +220,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
     const visible = events.filter(e => e.status !== 'Draft');
     if (!normalizedQuery) return [];
     return visible.filter(e =>
-      [e.title, e.category, e.description, e.location, e.date]
+      [e.title, e.category, stripRichTextToPlain(e.description), e.location, e.date]
         .filter(Boolean)
         .some(val => String(val).toLowerCase().includes(normalizedQuery))
     );
@@ -276,7 +277,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
             key: `event-${e.id}`,
             type: 'event',
             title: e.title,
-            subtitle: e.description,
+            subtitle: stripRichTextToPlain(e.description),
             meta: [e.status, e.date, e.location].filter(Boolean).join(' · '),
             onSelect: () => navigatePublic('events', e.slug || e.id)
           }));
@@ -388,7 +389,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
           key: `event-${e.id}`,
           type: 'event',
           title: e.title,
-          subtitle: e.description,
+          subtitle: stripRichTextToPlain(e.description),
           meta: ['Event', e.status, e.date, e.location].filter(Boolean).join(' · '),
           onSelect: () => navigatePublic('events', e.slug || e.id)
         });
