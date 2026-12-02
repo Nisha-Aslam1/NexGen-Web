@@ -53,7 +53,7 @@ export const TrackApplication: React.FC = () => {
     ogImage: '',
     ogImageAlt: '',
     noindex: true,
-    robotsContent: 'noindex, follow'
+    robotsContent: 'noindex, follow, noimageindex'
   });
 
   const lookupCode = useCallback(async (codeToLookup: string) => {

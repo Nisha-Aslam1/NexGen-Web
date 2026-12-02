@@ -61,11 +61,15 @@ export const Footer: React.FC = () => {
     { label: 'Photo Gallery', page: 'gallery' }
   ];
 
-  const communityLinks: { label: string; page: ActivePage; highlight?: boolean }[] = [
+  const getInvolvedLinks: { label: string; page: ActivePage; highlight?: boolean }[] = [
     { label: 'Apply for Membership', page: 'membership', highlight: true },
     { label: 'Join as a Volunteer', page: 'volunteer', highlight: true },
     { label: 'Donate & Support Us', page: 'donate', highlight: true },
     { label: 'Track Application & ID', page: 'track' },
+    { label: 'Partner With Us', page: 'contact' }
+  ];
+
+  const portalLinks: { label: string; page: ActivePage }[] = [
     { label: 'Upcoming Events', page: 'events' },
     { label: 'News & Announcements', page: 'news' },
     { label: 'Council Video Meetings', page: 'meetings' },
@@ -160,24 +164,24 @@ export const Footer: React.FC = () => {
       </div>
 
       {/* Main Institutional Grid */}
-      <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-14 pb-10">
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10 lg:gap-8">
+      <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-8">
+        <div className="grid grid-cols-2 lg:grid-cols-12 gap-x-6 gap-y-8">
           {/* Column 1: Institutional Identity & Channels */}
-          <div className="md:col-span-2 lg:col-span-4 space-y-5 lg:pr-4">
+          <div className="col-span-2 lg:col-span-3 space-y-4 lg:pr-2">
             <button
               type="button"
               onClick={() => navigate('home')}
-              className="inline-flex items-center gap-3.5 text-left group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded-xl"
+              className="inline-flex items-center gap-3 text-left group cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 rounded-xl"
             >
-              <div className="w-12 h-12 rounded-xl bg-white p-1.5 shadow-sm overflow-hidden shrink-0 transition-transform duration-200 group-hover:scale-105">
+              <div className="w-11 h-11 rounded-xl bg-white p-1.5 shadow-sm overflow-hidden shrink-0 transition-transform duration-200 group-hover:scale-105">
                 <picture>
                   <source srcSet="/logo.webp" type="image/webp" />
                   <img
                     src="/logo.png"
                     alt="NexGen Women Empowerment & Youth Leadership Council Official Logo"
                     title="NexGen Council Official Logo"
-                    width={48}
-                    height={48}
+                    width={44}
+                    height={44}
                     loading="lazy"
                     decoding="async"
                     referrerPolicy="no-referrer"
@@ -189,16 +193,16 @@ export const Footer: React.FC = () => {
                 </picture>
               </div>
               <div>
-                <h4 className="font-serif font-bold text-lg text-white leading-tight group-hover:text-amber-200 transition-colors">
+                <h4 className="font-serif font-bold text-base text-white leading-snug group-hover:text-amber-200 transition-colors">
                   {settings?.organizationName || 'NexGen Council'}
                 </h4>
-                <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-amber-400/90 mt-1">
+                <p className="text-[10px] font-medium uppercase tracking-[0.14em] text-amber-400/90 mt-0.5">
                   {settings?.footerSubTitle || 'Women Empowerment & Youth Leadership'}
                 </p>
               </div>
             </button>
 
-            <p className="text-sm text-slate-400 leading-relaxed max-w-md">
+            <p className="text-[13px] text-slate-400 leading-relaxed max-w-md">
               {settings?.footerDescription ||
                 settings?.tagline ||
                 'Cultivating the next generation of visionary female leaders and civic changemakers through structured mentorship, skill building, and grassroots advocacy.'}
@@ -206,11 +210,11 @@ export const Footer: React.FC = () => {
 
             {/* Social Media Channels */}
             {socialItems.length > 0 && (
-              <div className="pt-1">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 mb-3">
+              <div className="pt-0.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-500 mb-2.5">
                   Connect With Us
                 </p>
-                <div className="flex flex-wrap items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {socialItems.map((item) => (
                     <a
                       key={item.key}
@@ -219,7 +223,7 @@ export const Footer: React.FC = () => {
                       rel="noopener noreferrer"
                       aria-label={item.label}
                       title={item.label}
-                      className="w-10 h-10 rounded-lg bg-white/[0.04] border border-white/10 text-slate-300 hover:text-amber-300 hover:border-amber-400/40 hover:bg-white/[0.08] flex items-center justify-center transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                      className="w-9 h-9 rounded-lg bg-white/[0.04] border border-white/10 text-slate-300 hover:text-amber-300 hover:border-amber-400/40 hover:bg-white/[0.08] flex items-center justify-center transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
                     >
                       {item.icon}
                     </a>
@@ -230,11 +234,11 @@ export const Footer: React.FC = () => {
           </div>
 
           {/* Column 2: Organization */}
-          <div className="lg:col-span-2">
-            <h5 className="text-xs font-semibold text-white uppercase tracking-[0.16em] pb-3 mb-4 border-b border-white/10">
+          <div className="col-span-1 lg:col-span-2">
+            <h5 className="text-xs font-semibold text-white uppercase tracking-[0.14em] pb-2.5 mb-3.5 border-b border-white/10">
               Organization
             </h5>
-            <ul className="space-y-2.5 text-sm">
+            <ul className="space-y-2 text-[13px]">
               {orgLinks.map((item) => (
                 <li key={item.page}>
                   <button
@@ -250,13 +254,13 @@ export const Footer: React.FC = () => {
             </ul>
           </div>
 
-          {/* Column 3: Get Involved & Portal */}
-          <div className="lg:col-span-3">
-            <h5 className="text-xs font-semibold text-white uppercase tracking-[0.16em] pb-3 mb-4 border-b border-white/10">
-              Get Involved &amp; Portal
+          {/* Column 3: Get Involved */}
+          <div className="col-span-1 lg:col-span-2">
+            <h5 className="text-xs font-semibold text-white uppercase tracking-[0.14em] pb-2.5 mb-3.5 border-b border-white/10">
+              Get Involved
             </h5>
-            <ul className="space-y-2.5 text-sm">
-              {communityLinks.map((item) => (
+            <ul className="space-y-2 text-[13px]">
+              {getInvolvedLinks.map((item) => (
                 <li key={item.page}>
                   <button
                     type="button"
@@ -278,25 +282,36 @@ export const Footer: React.FC = () => {
                   </button>
                 </li>
               ))}
-              <li>
-                <button
-                  type="button"
-                  onClick={() => navigate('contact')}
-                  className="group inline-flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors duration-150 cursor-pointer py-0.5 text-left focus-visible:outline-none"
-                >
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-600 group-hover:text-amber-400 group-hover:translate-x-0.5 transition-all shrink-0" />
-                  <span>Partner With Us</span>
-                </button>
-              </li>
             </ul>
           </div>
 
-          {/* Column 4: Executive Secretariat */}
-          <div className="lg:col-span-3">
-            <h5 className="text-xs font-semibold text-white uppercase tracking-[0.16em] pb-3 mb-4 border-b border-white/10">
+          {/* Column 4: Portal & Resources */}
+          <div className="col-span-2 sm:col-span-1 lg:col-span-2">
+            <h5 className="text-xs font-semibold text-white uppercase tracking-[0.14em] pb-2.5 mb-3.5 border-b border-white/10">
+              Portal &amp; Info
+            </h5>
+            <ul className="space-y-2 text-[13px]">
+              {portalLinks.map((item) => (
+                <li key={item.page}>
+                  <button
+                    type="button"
+                    onClick={() => navigate(item.page)}
+                    className="group inline-flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors duration-150 cursor-pointer py-0.5 text-left focus-visible:outline-none"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-600 group-hover:text-amber-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+                    <span>{item.label}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {/* Column 5: Executive Secretariat */}
+          <div className="col-span-2 sm:col-span-1 lg:col-span-3">
+            <h5 className="text-xs font-semibold text-white uppercase tracking-[0.14em] pb-2.5 mb-3.5 border-b border-white/10">
               Secretariat Desk
             </h5>
-            <div className="space-y-3.5 text-[13px] text-slate-400">
+            <div className="space-y-3 text-[13px] text-slate-400">
               {settings?.showOfficeAddress !== false && (
                 <div className="flex items-start gap-2.5">
                   <MapPin className="w-4 h-4 text-amber-400/90 shrink-0 mt-0.5" />
@@ -346,7 +361,7 @@ export const Footer: React.FC = () => {
         </div>
 
         {/* Bottom Legal & Attribution Bar */}
-        <div className="mt-12 pt-7 border-t border-white/10 flex flex-col lg:flex-row items-center justify-between gap-4 text-xs text-slate-400">
+        <div className="mt-8 pt-6 border-t border-white/10 flex flex-col lg:flex-row items-center justify-between gap-4 text-xs text-slate-400">
           <div className="flex flex-wrap items-center justify-center lg:justify-start gap-x-3 gap-y-1.5 text-center lg:text-left">
             <p className="text-slate-400">
               {settings?.footerCopyrightText ||

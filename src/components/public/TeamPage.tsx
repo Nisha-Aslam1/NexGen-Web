@@ -29,19 +29,16 @@ export const TeamPage: React.FC = () => {
   const programLeads = activeMembers.filter(m => m.department !== 'Executive Board' && m.department !== 'Leadership');
 
   const teamOrgName = settings?.organizationName || 'NexGen Women Empowerment & Youth Leadership Council';
-  const currentTeamPath =
-    typeof window !== 'undefined' && window.location.pathname.replace(/\/+$/, '').toLowerCase() === '/leadership'
-      ? '/leadership'
-      : '/team';
-  const currentTeamUrl = `${window.location.origin}${currentTeamPath}`;
+  const currentTeamPath = '/team';
+  const currentTeamUrl = `${window.location.origin}/team`;
   const primaryLeader = activeMembers[0];
   const primaryLeaderImgUrl = primaryLeader
     ? resolvePublicImageUrl(primaryLeader.image, window.location.origin, {
-        allowDataUrl: false,
-        fallbackPath: '/banner.png'
-      }) || `${window.location.origin}/banner.png`
-    : `${window.location.origin}/banner.png`;
-  const primaryLeaderAlt = primaryLeader
+        allowDataUrl: false
+      }) || ''
+    : '';
+  const hasPrimaryLeaderImg = Boolean(primaryLeaderImgUrl);
+  const primaryLeaderAlt = primaryLeader && hasPrimaryLeaderImg
     ? buildAutoImageAlt({
         type: 'team',
         customAlt: primaryLeader.imageAlt,
@@ -50,7 +47,7 @@ export const TeamPage: React.FC = () => {
         department: primaryLeader.department
       })
     : 'NexGen Council Executive Leadership & Advisory Board';
-  const primaryLeaderCaption = primaryLeader
+  const primaryLeaderCaption = primaryLeader && hasPrimaryLeaderImg
     ? buildAutoImageCaption({
         type: 'team',
         customAlt: primaryLeader.imageAlt,
@@ -60,15 +57,17 @@ export const TeamPage: React.FC = () => {
         caption: primaryLeader.bio
       })
     : primaryLeaderAlt;
-  const primaryLeaderImageObject = buildImageObjectSchema({
-    url: primaryLeaderImgUrl,
-    alt: primaryLeaderAlt,
-    name: primaryLeader ? `${primaryLeader.name} — ${primaryLeader.position}` : 'Executive Leadership & Board | NexGen Council',
-    caption: primaryLeaderCaption,
-    pageUrl: currentTeamUrl,
-    orgName: teamOrgName,
-    representativeOfPage: true
-  });
+  const primaryLeaderImageObject = primaryLeader && hasPrimaryLeaderImg
+    ? buildImageObjectSchema({
+        url: primaryLeaderImgUrl,
+        alt: primaryLeaderAlt,
+        name: `${primaryLeader.name} — ${primaryLeader.position}`,
+        caption: primaryLeaderCaption,
+        pageUrl: currentTeamUrl,
+        orgName: teamOrgName,
+        representativeOfPage: true
+      })
+    : null;
 
   useDocumentSEO({
     title: 'Executive Leadership & Board | NexGen Council',
@@ -76,7 +75,7 @@ export const TeamPage: React.FC = () => {
       'Meet the founder, board of directors, council executives, and program coordinators leading NexGen Women Empowerment & Youth Leadership Council.',
     canonicalPath: currentTeamPath,
     ogType: 'website',
-    ogImage: activeMembers[0]?.image || '/banner.png',
+    ogImage: primaryLeaderImgUrl || '/logo.png',
     ogImageAlt: primaryLeaderAlt,
     keywords: ['NexGen leadership', 'NexGen executive board', 'Minahil Imran Awan'],
     jsonLd: [
@@ -87,13 +86,12 @@ export const TeamPage: React.FC = () => {
         name: 'Executive Leadership & Board | NexGen Council',
         description:
           'Meet the founder, board of directors, council executives, and program coordinators leading NexGen Women Empowerment & Youth Leadership Council.',
-        primaryImageOfPage: primaryLeaderImageObject,
+        ...(primaryLeaderImageObject ? { primaryImageOfPage: primaryLeaderImageObject } : {}),
         mainEntity: activeMembers.map(m => {
           const portraitUrl =
             resolvePublicImageUrl(m.image, window.location.origin, {
-              allowDataUrl: false,
-              fallbackPath: '/logo.png'
-            }) || `${window.location.origin}/logo.png`;
+              allowDataUrl: false
+            }) || '';
           const portraitAlt = buildAutoImageAlt({
             type: 'team',
             customAlt: m.imageAlt,
@@ -106,21 +104,25 @@ export const TeamPage: React.FC = () => {
             name: m.name,
             jobTitle: m.position,
             description: m.bio,
-            image: buildImageObjectSchema({
-              url: portraitUrl,
-              alt: portraitAlt,
-              name: `${m.name} — ${m.position}`,
-              caption: buildAutoImageCaption({
-                type: 'team',
-                customAlt: m.imageAlt,
-                name: m.name,
-                role: m.position,
-                department: m.department,
-                caption: m.bio
-              }),
-              pageUrl: currentTeamUrl,
-              orgName: teamOrgName
-            }),
+            ...(portraitUrl
+              ? {
+                  image: buildImageObjectSchema({
+                    url: portraitUrl,
+                    alt: portraitAlt,
+                    name: `${m.name} — ${m.position}`,
+                    caption: buildAutoImageCaption({
+                      type: 'team',
+                      customAlt: m.imageAlt,
+                      name: m.name,
+                      role: m.position,
+                      department: m.department,
+                      caption: m.bio
+                    }),
+                    pageUrl: currentTeamUrl,
+                    orgName: teamOrgName
+                  })
+                }
+              : {}),
             worksFor: {
               '@type': 'NGO',
               name: teamOrgName
@@ -128,10 +130,14 @@ export const TeamPage: React.FC = () => {
           };
         })
       },
-      {
-        '@context': 'https://schema.org',
-        ...primaryLeaderImageObject
-      }
+      ...(primaryLeaderImageObject
+        ? [
+            {
+              '@context': 'https://schema.org',
+              ...primaryLeaderImageObject
+            }
+          ]
+        : [])
     ]
   });
 
@@ -170,10 +176,18 @@ export const TeamPage: React.FC = () => {
             return (
               <article
                 key={mem.id}
+                itemScope
+                itemType="https://schema.org/Person"
                 className="h-full bg-white rounded-3xl border border-slate-200 hover:border-indigo-200 overflow-hidden shadow-xs hover:shadow-lg transition-all flex flex-col group relative"
               >
-                <div className="aspect-square bg-slate-900 overflow-hidden relative shrink-0">
+                <figure
+                  itemScope
+                  itemType="https://schema.org/ImageObject"
+                  className="aspect-square bg-slate-900 overflow-hidden relative shrink-0 m-0"
+                >
+                  <meta itemProp="name" content={`${mem.name} — ${mem.position}`} />
                   <img
+                    itemProp="contentUrl"
                     src={mem.image || '/logo.png'}
                     alt={buildAutoImageAlt({
                       type: 'team',
@@ -199,7 +213,10 @@ export const TeamPage: React.FC = () => {
                   <span className="absolute bottom-3 left-3 px-2.5 py-0.5 rounded-full bg-slate-950/80 text-amber-300 text-[11px] font-semibold backdrop-blur-xs">
                     {mem.department}
                   </span>
-                </div>
+                  <figcaption itemProp="caption" className="sr-only">
+                    {mem.name} — {mem.position} ({mem.department}) | NexGen Council
+                  </figcaption>
+                </figure>
 
                 <div className="p-6 flex-1 flex flex-col justify-between gap-4">
                   <div className="space-y-2.5">
@@ -287,10 +304,18 @@ export const TeamPage: React.FC = () => {
               return (
                 <article
                   key={mem.id}
+                  itemScope
+                  itemType="https://schema.org/Person"
                   className="h-full bg-white rounded-3xl border border-slate-200 hover:border-indigo-200 overflow-hidden shadow-xs hover:shadow-md transition-all flex flex-col group relative"
                 >
-                  <div className="aspect-square bg-slate-100 overflow-hidden relative shrink-0">
+                  <figure
+                    itemScope
+                    itemType="https://schema.org/ImageObject"
+                    className="aspect-square bg-slate-100 overflow-hidden relative shrink-0 m-0"
+                  >
+                    <meta itemProp="name" content={`${mem.name} — ${mem.position}`} />
                     <img
+                      itemProp="contentUrl"
                       src={mem.image || '/logo.png'}
                       alt={buildAutoImageAlt({
                         type: 'team',
@@ -316,7 +341,10 @@ export const TeamPage: React.FC = () => {
                     <span className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-full bg-slate-950/80 text-slate-200 text-[10px] font-semibold">
                       {mem.department}
                     </span>
-                  </div>
+                    <figcaption itemProp="caption" className="sr-only">
+                      {mem.name} — {mem.position} ({mem.department}) | NexGen Council
+                    </figcaption>
+                  </figure>
 
                   <div className="p-5 flex-1 flex flex-col justify-between gap-3">
                     <div>

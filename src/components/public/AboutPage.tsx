@@ -200,22 +200,23 @@ export const AboutPage: React.FC = () => {
         inLanguage: 'en',
         isPartOf: { '@id': `${canonicalBase}/#website` },
         about: { '@id': `${canonicalBase}/#organization` },
-        mainEntity: { '@id': `${canonicalBase}/#organization` },
-        primaryImageOfPage: buildImageObjectSchema({
-          url: `${canonicalBase}/logo.png`,
-          alt: 'NexGen Council Emblem',
-          caption: 'NexGen Women Empowerment & Youth Leadership Council Emblem',
-          pageUrl: `${canonicalBase}/about`,
-          orgName: settings?.organizationName || 'NexGen Women Empowerment & Youth Leadership Council'
-        })
+        mainEntity: { '@id': `${canonicalBase}/#organization` }
       },
       {
         '@context': 'https://schema.org',
         '@type': 'NGO',
         '@id': `${canonicalBase}/#organization`,
-        name: settings?.organizationName || 'NexGen Women Empowerment & Youth Leadership Council',
-        alternateName: ['NexGen', 'NexGen Council', 'NexGen Women Empowerment', 'NexGen Youth Leadership', 'NexGen Pakistan'],
-        url: canonicalBase,
+        name: 'NexGen Council',
+        legalName: settings?.organizationName || 'NexGen Women Empowerment & Youth Leadership Council',
+        alternateName: [
+          settings?.organizationName || 'NexGen Women Empowerment & Youth Leadership Council',
+          'NexGen',
+          'NexGen Council',
+          'NexGen Women Empowerment',
+          'NexGen Youth Leadership',
+          'NexGen Pakistan'
+        ],
+        url: `${canonicalBase}/`,
         logo: `${canonicalBase}/logo.png`,
         foundingLocation: {
           '@type': 'Place',

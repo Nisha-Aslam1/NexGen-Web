@@ -91,7 +91,7 @@ export function useDocumentSEO({
       fullCanonical = cleanPath === '/' ? `${origin}/` : `${origin}${cleanPath}`;
     }
     const defaultImage = `${origin}/banner.png`;
-    const omitImageMeta = noindex && ogImage === '';
+    const omitImageMeta = noindex || ogImage === '';
     const imageToUse = omitImageMeta
       ? ''
       : ogImage
@@ -138,7 +138,7 @@ export function useDocumentSEO({
     setMeta('name', 'description', description);
     setMeta('name', 'keywords', mergedKeywords.join(', '));
     setMeta('name', 'application-name', 'NexGen Council');
-    setMeta('name', 'apple-mobile-web-app-title', 'NexGen Council');
+    removeMeta('name', 'apple-mobile-web-app-title');
     setLink('canonical', fullCanonical);
     setLink('alternate', fullCanonical, { hreflang: 'en' });
     setLink('alternate', fullCanonical, { hreflang: 'x-default' });
@@ -146,7 +146,7 @@ export function useDocumentSEO({
     const resolvedRobots = (robotsContent || '').trim()
       ? robotsContent!.trim()
       : noindex
-        ? 'noindex, nofollow'
+        ? 'noindex, nofollow, noimageindex'
         : 'index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1';
     setMeta('name', 'robots', resolvedRobots);
 
@@ -158,13 +158,32 @@ export function useDocumentSEO({
     setMeta('property', 'og:type', ogType);
     setMeta('property', 'og:site_name', 'NexGen Council');
 
+    const isHomepage = fullCanonical === `${origin}/`;
+    const isSharedFallbackAsset =
+      imageToUse === `${origin}/banner.png` || imageToUse === `${origin}/logo.png`;
+
     if (imageToUse) {
       setMeta('property', 'og:image', imageToUse);
       if (imageToUse.startsWith('https://')) {
         setMeta('property', 'og:image:secure_url', imageToUse);
+      } else {
+        removeMeta('property', 'og:image:secure_url');
       }
       const resolvedImageAlt = (ogImageAlt || '').trim() || title;
       setMeta('property', 'og:image:alt', resolvedImageAlt);
+
+      // Only bind image_src/thumbnail/itemprop="image" when this route canonically owns the image
+      if (isHomepage || !isSharedFallbackAsset) {
+        setLink('image_src', imageToUse);
+        setMeta('name', 'image', imageToUse);
+        setMeta('name', 'thumbnail', imageToUse);
+        setMeta('itemprop', 'image', imageToUse);
+      } else {
+        removeMeta('name', 'image');
+        removeMeta('name', 'thumbnail');
+        removeMeta('itemprop', 'image');
+        document.querySelectorAll('link[rel="image_src"]').forEach(el => el.remove());
+      }
 
       // 5. Twitter / X Cards with Image
       setMeta('name', 'twitter:card', 'summary_large_image');
@@ -188,12 +207,18 @@ export function useDocumentSEO({
 
     if (publishedTime) {
       setMeta('property', 'article:published_time', publishedTime);
+    } else {
+      removeMeta('property', 'article:published_time');
     }
     if (modifiedTime) {
       setMeta('property', 'article:modified_time', modifiedTime);
+    } else {
+      removeMeta('property', 'article:modified_time');
     }
     if (author) {
       setMeta('name', 'author', author);
+    } else {
+      removeMeta('name', 'author');
     }
 
     // 6. JSON-LD Structured Data (replace both SSR & previous client scripts to keep clean single graph)

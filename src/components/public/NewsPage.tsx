@@ -7,7 +7,6 @@ import {
   Check,
   ArrowRight,
   Clock,
-  X,
   BookOpen,
   Tag
 } from 'lucide-react';
@@ -41,8 +40,6 @@ export const NewsPage: React.FC = () => {
   const [sortBy, setSortBy] = useState<'newest' | 'featured' | 'shortest'>('newest');
   const [selectedArticle, setSelectedArticle] = useState<NewsItem | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [readProgress, setReadProgress] = useState(0);
-  const readerScrollRef = useRef<HTMLDivElement | null>(null);
 
   const publishedNews = useMemo(
     () =>
@@ -108,11 +105,10 @@ export const NewsPage: React.FC = () => {
     }
   }, [selectedNewsSlug, matchedArticle]);
 
-  // Reset reader scroll & progress when switching articles
+  // Scroll to top when switching articles
   useEffect(() => {
-    setReadProgress(0);
-    if (readerScrollRef.current) {
-      readerScrollRef.current.scrollTop = 0;
+    if (effectiveArticle?.id) {
+      window.scrollTo({ top: 0 });
     }
   }, [effectiveArticle?.id]);
 
@@ -153,45 +149,49 @@ export const NewsPage: React.FC = () => {
     );
   }, [effectiveArticle, listingSeoKeywords]);
 
-  const effectiveArticleCover = resolveNewsCoverImage(effectiveArticle?.coverImage) || '/banner.png';
-  const effectiveArticleAlt = effectiveArticle
-    ? buildAutoImageAlt({
-        type: 'news',
-        customAlt: effectiveArticle.imageAlt,
-        title: effectiveArticle.title,
-        category: effectiveArticle.category
-      })
-    : 'News, Dispatches & Announcements — NexGen Council';
+  const effectiveArticleCover = effectiveArticle ? resolveNewsCoverImage(effectiveArticle.coverImage) : null;
+  const effectiveArticleAlt =
+    effectiveArticle && effectiveArticleCover
+      ? buildAutoImageAlt({
+          type: 'news',
+          customAlt: effectiveArticle.imageAlt,
+          title: effectiveArticle.title,
+          category: effectiveArticle.category
+        })
+      : listingSeoTitle;
 
   const resolvedArticleCanonical = effectiveArticle
     ? effectiveArticle.canonicalUrl?.trim() || `/news/${effectiveArticle.slug || effectiveArticle.id}`
     : '/news';
   const resolvedArticlePageUrl = `${window.location.origin}${resolvedArticleCanonical.startsWith('/') ? '' : '/'}${resolvedArticleCanonical}`;
-  const resolvedArticleImageUrl = effectiveArticle
-    ? resolvePublicImageUrl(effectiveArticleCover, window.location.origin, {
-        allowDataUrl: true,
-        fallbackPath: '/banner.png'
-      }) || `${window.location.origin}/banner.png`
-    : `${window.location.origin}/banner.png`;
-  const resolvedArticleCaption = effectiveArticle
-    ? buildAutoImageCaption({
-        type: 'news',
-        customAlt: effectiveArticle.imageAlt,
-        title: effectiveArticle.title,
-        category: effectiveArticle.category,
-        summary: effectiveArticle.summary
-      })
-    : '';
-  const resolvedArticleImageObject = effectiveArticle
-    ? buildImageObjectSchema({
-        url: resolvedArticleImageUrl,
-        alt: effectiveArticleAlt,
-        name: effectiveArticle.title,
-        caption: resolvedArticleCaption,
-        pageUrl: resolvedArticlePageUrl,
-        representativeOfPage: true
-      })
-    : null;
+  const resolvedArticleImageUrl =
+    effectiveArticle && effectiveArticleCover
+      ? resolvePublicImageUrl(effectiveArticleCover, window.location.origin, {
+          allowDataUrl: true
+        }) || ''
+      : '';
+  const hasArticleImage = Boolean(effectiveArticle && resolvedArticleImageUrl);
+  const resolvedArticleCaption =
+    effectiveArticle && hasArticleImage
+      ? buildAutoImageCaption({
+          type: 'news',
+          customAlt: effectiveArticle.imageAlt,
+          title: effectiveArticle.title,
+          category: effectiveArticle.category,
+          summary: effectiveArticle.summary
+        })
+      : '';
+  const resolvedArticleImageObject =
+    effectiveArticle && hasArticleImage
+      ? buildImageObjectSchema({
+          url: resolvedArticleImageUrl,
+          alt: effectiveArticleAlt,
+          name: effectiveArticle.title,
+          caption: resolvedArticleCaption,
+          pageUrl: resolvedArticlePageUrl,
+          representativeOfPage: true
+        })
+      : null;
 
   useDocumentSEO({
     skip: shouldSkipSeo,
@@ -203,19 +203,19 @@ export const NewsPage: React.FC = () => {
       : listingSeoDesc,
     canonicalPath: resolvedArticleCanonical,
     ogType: effectiveArticle ? 'article' : 'website',
-    ogImage: effectiveArticleCover,
-    ogImageAlt: effectiveArticleAlt,
+    ogImage: effectiveArticle ? (resolvedArticleImageUrl || '') : '/logo.png',
+    ogImageAlt: effectiveArticle ? (hasArticleImage ? effectiveArticleAlt : '') : listingSeoTitle,
     keywords: articleKeywords,
     publishedTime: effectiveArticle?.publishedAt,
     author: effectiveArticle?.author || 'NexGen Secretariat',
-    jsonLd: effectiveArticle && resolvedArticleImageObject
+    jsonLd: effectiveArticle
       ? [
           {
             '@context': 'https://schema.org',
             '@type': 'NewsArticle',
             headline: effectiveArticle.title,
             description: (effectiveArticle.seoDescription || '').trim() || effectiveArticle.summary,
-            image: [resolvedArticleImageObject],
+            ...(resolvedArticleImageObject ? { image: [resolvedArticleImageObject] } : {}),
             datePublished: effectiveArticle.publishedAt,
             dateModified: effectiveArticle.publishedAt,
             articleSection: effectiveArticle.category,
@@ -228,18 +228,17 @@ export const NewsPage: React.FC = () => {
             publisher: {
               '@type': 'NGO',
               name: 'NexGen Council',
-              logo: buildImageObjectSchema({
-                url: `${window.location.origin}/logo.png`,
-                alt: 'NexGen Council Logo',
-                pageUrl: `${window.location.origin}/news`,
-                orgName: 'NexGen Council'
-              })
+              url: window.location.origin
             }
           },
-          {
-            '@context': 'https://schema.org',
-            ...resolvedArticleImageObject
-          }
+          ...(resolvedArticleImageObject
+            ? [
+                {
+                  '@context': 'https://schema.org',
+                  ...resolvedArticleImageObject
+                }
+              ]
+            : [])
         ]
       : {
           '@context': 'https://schema.org',
@@ -249,11 +248,30 @@ export const NewsPage: React.FC = () => {
             '@type': 'ListItem',
             position: idx + 1,
             name: n.title,
-            image: resolvePublicImageUrl(n.coverImage, window.location.origin, { allowDataUrl: false }) || undefined,
             url: `${window.location.origin}/news/${n.slug || n.id}`
           }))
         }
   });
+
+  const relatedArticles = useMemo(() => {
+    if (!effectiveArticle) return [];
+    return publishedNews
+      .filter(n => n.id !== effectiveArticle.id)
+      .sort((a, b) => {
+        const aSameCat = a.category === effectiveArticle.category ? 1 : 0;
+        const bSameCat = b.category === effectiveArticle.category ? 1 : 0;
+        return bSameCat - aSameCat;
+      })
+      .slice(0, 2);
+  }, [publishedNews, effectiveArticle]);
+
+  const articleParagraphs = useMemo(() => {
+    if (!effectiveArticle) return [];
+    return (effectiveArticle.content || '')
+      .split(/\n{2,}|\r\n\r\n/)
+      .map(p => p.trim())
+      .filter(Boolean);
+  }, [effectiveArticle]);
 
   if (isNotFoundSlug) {
     return <NotFoundPage />;
@@ -262,6 +280,7 @@ export const NewsPage: React.FC = () => {
   const openArticle = (article: NewsItem) => {
     setSelectedArticle(article);
     setActivePage('news', article.slug || article.id);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const closeArticle = () => {
@@ -310,36 +329,195 @@ export const NewsPage: React.FC = () => {
     }
   };
 
-  const relatedArticles = useMemo(() => {
-    if (!selectedArticle) return [];
-    return publishedNews
-      .filter(n => n.id !== selectedArticle.id)
-      .sort((a, b) => {
-        const aSameCat = a.category === selectedArticle.category ? 1 : 0;
-        const bSameCat = b.category === selectedArticle.category ? 1 : 0;
-        return bSameCat - aSameCat;
-      })
-      .slice(0, 2);
-  }, [publishedNews, selectedArticle]);
+  const activeDetailArticle = selectedNewsSlug && matchedArticle ? matchedArticle : selectedArticle;
 
-  const handleReaderScroll = () => {
-    const el = readerScrollRef.current;
-    if (!el) return;
-    const maxScroll = el.scrollHeight - el.clientHeight;
-    if (maxScroll <= 0) {
-      setReadProgress(100);
-      return;
-    }
-    setReadProgress(Math.min(100, Math.round((el.scrollTop / maxScroll) * 100)));
-  };
+  if (activeDetailArticle) {
+    const detailCover = resolveNewsCoverImage(activeDetailArticle.coverImage);
+    const detailParagraphs = articleParagraphs.length > 0 ? articleParagraphs : [activeDetailArticle.content || ''];
 
-  const articleParagraphs = useMemo(() => {
-    if (!selectedArticle) return [];
-    return (selectedArticle.content || '')
-      .split(/\n{2,}|\r\n\r\n/)
-      .map(p => p.trim())
-      .filter(Boolean);
-  }, [selectedArticle]);
+    return (
+      <div className="pb-20">
+        <div className="bg-slate-900 text-white py-10 border-b border-slate-800">
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 space-y-5">
+            <div className="flex items-center justify-between gap-4">
+              <button
+                type="button"
+                onClick={closeArticle}
+                className="inline-flex items-center gap-2 text-xs font-semibold text-amber-300 hover:text-amber-200 transition-colors cursor-pointer"
+              >
+                <span>← Back to All News &amp; Dispatches</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleShareArticle(activeDetailArticle, 'copy')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-white/20 text-white hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Share2 className="w-3.5 h-3.5" />}
+                <span>{copiedLink ? 'Copied' : 'Copy Link'}</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
+              <span className="font-semibold text-amber-300 uppercase tracking-wider">{activeDetailArticle.category}</span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 tabular-nums">
+                <Clock className="w-3.5 h-3.5" />
+                {getReadMinutes(activeDetailArticle)} min read
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                {new Date(activeDetailArticle.publishedAt).toLocaleDateString(undefined, {
+                  month: 'long',
+                  day: 'numeric',
+                  year: 'numeric'
+                })}
+              </span>
+            </div>
+
+            <h1 className="text-2xl sm:text-4xl font-serif font-bold text-white leading-tight text-balance">
+              {activeDetailArticle.title}
+            </h1>
+
+            <p className="text-xs text-slate-300">
+              By <strong className="text-white">{activeDetailArticle.author}</strong>
+              {activeDetailArticle.authorRole ? ` (${activeDetailArticle.authorRole})` : ''}
+            </p>
+          </div>
+        </div>
+
+        <article className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 space-y-8">
+          {detailCover && (
+            <figure itemScope itemType="https://schema.org/ImageObject" className="w-full">
+              <meta itemProp="name" content={activeDetailArticle.title} />
+              <div className="rounded-2xl overflow-hidden bg-slate-950 flex items-center justify-center shadow-lg">
+                <img
+                  itemProp="contentUrl"
+                  src={detailCover}
+                  alt={buildAutoImageAlt({
+                    type: 'news',
+                    customAlt: activeDetailArticle.imageAlt,
+                    title: activeDetailArticle.title,
+                    category: activeDetailArticle.category
+                  })}
+                  title={`${activeDetailArticle.title} — NexGen Council`}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const fig = e.currentTarget.closest('figure');
+                    if (fig) fig.style.display = 'none';
+                  }}
+                  className="w-full h-auto block object-contain"
+                />
+              </div>
+              <figcaption itemProp="caption" className="text-xs font-serif italic text-slate-500 mt-2.5">
+                {activeDetailArticle.title} — Official NexGen Council Dispatch ({activeDetailArticle.category})
+              </figcaption>
+            </figure>
+          )}
+
+          <div className="space-y-5 text-slate-700 text-[15px] leading-[1.8]">
+            <p className="font-serif text-lg sm:text-xl text-slate-900 leading-relaxed">
+              {activeDetailArticle.summary}
+            </p>
+
+            <div className="border-t border-slate-200 pt-6 space-y-4">
+              {detailParagraphs.map((para, idx) => (
+                <p
+                  key={idx}
+                  className={
+                    idx === 0
+                      ? 'first-letter:text-4xl first-letter:font-serif first-letter:font-bold first-letter:float-left first-letter:mr-2.5 first-letter:leading-none first-letter:text-indigo-950 whitespace-pre-line'
+                      : 'whitespace-pre-line'
+                  }
+                >
+                  {para}
+                </p>
+              ))}
+            </div>
+          </div>
+
+          <div className="pt-6 border-t border-slate-200 space-y-4">
+            {((activeDetailArticle.tags && activeDetailArticle.tags.length > 0) ||
+              (activeDetailArticle.seoKeywords && activeDetailArticle.seoKeywords.length > 0)) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                <Tag className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span className="font-semibold text-slate-700">Topics:</span>
+                <span>
+                  {Array.from(
+                    new Set([
+                      ...(activeDetailArticle.tags || []),
+                      ...(activeDetailArticle.seoKeywords || [])
+                    ])
+                  )
+                    .slice(0, 8)
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-slate-500">Share:</span>
+                <button
+                  type="button"
+                  onClick={() => handleShareArticle(activeDetailArticle, 'whatsapp')}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  WhatsApp
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleShareArticle(activeDetailArticle, 'linkedin')}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  LinkedIn
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleShareArticle(activeDetailArticle, 'x')}
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  X / Twitter
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={closeArticle}
+                className="px-5 py-2 bg-slate-900 text-white rounded-xl text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                ← Back to All News
+              </button>
+            </div>
+          </div>
+
+          {relatedArticles.length > 0 && (
+            <div className="pt-6 border-t border-slate-200 space-y-3">
+              <h2 className="font-serif font-bold text-base text-slate-900">
+                Further Reading from the Council
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {relatedArticles.map(rel => (
+                  <button
+                    key={rel.id}
+                    type="button"
+                    onClick={() => openArticle(rel)}
+                    className="text-left p-4 rounded-2xl border border-slate-200 hover:border-indigo-300 hover:bg-slate-50/70 transition-all space-y-1.5 cursor-pointer"
+                  >
+                    <span className="text-[11px] font-semibold text-indigo-900">
+                      {rel.category} · {getReadMinutes(rel)} min read
+                    </span>
+                    <p className="font-serif font-bold text-sm text-slate-900 line-clamp-2">
+                      {rel.title}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </article>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-12 pb-20">
@@ -365,8 +543,14 @@ export const NewsPage: React.FC = () => {
           <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
             <article className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-xs grid grid-cols-1 lg:grid-cols-12 items-center">
               {featuredCover && (
-                <div className="lg:col-span-7 overflow-hidden bg-slate-100 flex items-center justify-center">
+                <figure
+                  itemScope
+                  itemType="https://schema.org/ImageObject"
+                  className="lg:col-span-7 overflow-hidden bg-slate-100 flex items-center justify-center m-0"
+                >
+                  <meta itemProp="name" content={featured.title} />
                   <img
+                    itemProp="contentUrl"
                     src={featuredCover}
                     alt={buildAutoImageAlt({
                       type: 'news',
@@ -377,12 +561,15 @@ export const NewsPage: React.FC = () => {
                     title={`${featured.title} — NexGen Council`}
                     referrerPolicy="no-referrer"
                     onError={(e) => {
-                      const container = e.currentTarget.parentElement;
+                      const container = e.currentTarget.closest('figure');
                       if (container) container.style.display = 'none';
                     }}
                     className="w-full h-auto block object-contain"
                   />
-                </div>
+                  <figcaption itemProp="caption" className="sr-only">
+                    {featured.title} — {featured.category} | NexGen Council
+                  </figcaption>
+                </figure>
               )}
 
               <div className={`${featuredCover ? 'lg:col-span-5' : 'lg:col-span-12'} p-8 sm:p-10 flex flex-col justify-between space-y-6`}>
@@ -525,8 +712,14 @@ export const NewsPage: React.FC = () => {
                 >
                   <div>
                     {itemCover && (
-                      <div className="w-full overflow-hidden bg-slate-100 relative flex items-center justify-center">
+                      <figure
+                        itemScope
+                        itemType="https://schema.org/ImageObject"
+                        className="w-full overflow-hidden bg-slate-100 relative flex items-center justify-center m-0"
+                      >
+                        <meta itemProp="name" content={item.title} />
                         <img
+                          itemProp="contentUrl"
                           src={itemCover}
                           alt={buildAutoImageAlt({
                             type: 'news',
@@ -539,12 +732,15 @@ export const NewsPage: React.FC = () => {
                           decoding="async"
                           referrerPolicy="no-referrer"
                           onError={(e) => {
-                            const container = e.currentTarget.parentElement;
+                            const container = e.currentTarget.closest('figure');
                             if (container) container.style.display = 'none';
                           }}
                           className="w-full h-auto block object-contain group-hover:scale-[1.02] transition-transform duration-500"
                         />
-                      </div>
+                        <figcaption itemProp="caption" className="sr-only">
+                          {item.title} — {item.category} | NexGen Council
+                        </figcaption>
+                      </figure>
                     )}
 
                     <div className="p-6 space-y-2.5">
@@ -591,225 +787,6 @@ export const NewsPage: React.FC = () => {
           />
         )}
       </section>
-
-      {/* Editorial Monograph Article Reader Modal */}
-      {selectedArticle && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-hidden"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="article-reader-title"
-        >
-          <div className="bg-white rounded-3xl max-w-3xl w-full shadow-2xl relative flex flex-col max-h-[92vh] overflow-hidden">
-            {/* Top Progress Bar */}
-            <div className="h-1 w-full bg-slate-100 shrink-0">
-              <div
-                className="h-full bg-indigo-900 transition-all duration-150"
-                style={{ width: `${readProgress}%` }}
-              />
-            </div>
-
-            {/* Sticky Modal Header */}
-            <div className="px-6 sm:px-8 py-4 border-b border-slate-100 flex items-center justify-between gap-4 shrink-0 bg-white">
-              <div className="flex items-center gap-2 text-xs text-slate-500 min-w-0">
-                <span className="font-semibold text-indigo-950 truncate">{selectedArticle.category}</span>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 tabular-nums shrink-0">
-                  <Clock className="w-3.5 h-3.5" />
-                  {getReadMinutes(selectedArticle)} min read
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => handleShareArticle(selectedArticle, 'copy')}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 transition-colors cursor-pointer"
-                >
-                  {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Share2 className="w-3.5 h-3.5 text-slate-500" />}
-                  <span>{copiedLink ? 'Copied' : 'Copy Link'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={closeArticle}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-                  aria-label="Close article"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Scrollable Editorial Body */}
-            <div
-              ref={readerScrollRef}
-              onScroll={handleReaderScroll}
-              className="overflow-y-auto px-6 sm:px-10 py-8 space-y-6"
-            >
-              <header className="space-y-4 max-w-2xl mx-auto">
-                <h2
-                  id="article-reader-title"
-                  className="text-2xl sm:text-4xl font-serif font-bold text-slate-900 leading-tight text-balance"
-                >
-                  {selectedArticle.title}
-                </h2>
-
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 pb-4 border-b border-slate-200">
-                  <span>
-                    By <strong className="text-slate-800">{selectedArticle.author}</strong>
-                    {selectedArticle.authorRole ? ` (${selectedArticle.authorRole})` : ''}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    {new Date(selectedArticle.publishedAt).toLocaleDateString(undefined, {
-                      month: 'long',
-                      day: 'numeric',
-                      year: 'numeric'
-                    })}
-                  </span>
-                </div>
-              </header>
-
-              {(() => {
-                const selectedCover = resolveNewsCoverImage(selectedArticle.coverImage);
-                if (!selectedCover) return null;
-                return (
-                  <figure className="w-full max-w-2xl mx-auto">
-                    <div className="rounded-2xl overflow-hidden bg-slate-950 flex items-center justify-center">
-                      <img
-                        src={selectedCover}
-                        alt={buildAutoImageAlt({
-                          type: 'news',
-                          customAlt: selectedArticle.imageAlt,
-                          title: selectedArticle.title,
-                          category: selectedArticle.category
-                        })}
-                        title={`${selectedArticle.title} — NexGen Council`}
-                        referrerPolicy="no-referrer"
-                        onError={(e) => {
-                          const fig = e.currentTarget.closest('figure');
-                          if (fig) fig.style.display = 'none';
-                        }}
-                        className="w-full h-auto block object-contain"
-                      />
-                    </div>
-                    <figcaption className="text-xs font-serif italic text-slate-500 mt-2">
-                      Official NexGen Council Dispatch — {selectedArticle.category}
-                    </figcaption>
-                  </figure>
-                );
-              })()}
-
-              <div className="max-w-2xl mx-auto space-y-5 text-slate-700 text-[15px] leading-[1.8]">
-                <p className="font-serif text-lg text-slate-900 leading-relaxed">
-                  {selectedArticle.summary}
-                </p>
-
-                <div className="border-t border-slate-100 pt-5 space-y-4">
-                  {articleParagraphs.length > 0 ? (
-                    articleParagraphs.map((para, idx) => (
-                      <p
-                        key={idx}
-                        className={
-                          idx === 0
-                            ? 'first-letter:text-4xl first-letter:font-serif first-letter:font-bold first-letter:float-left first-letter:mr-2.5 first-letter:leading-none first-letter:text-indigo-950 whitespace-pre-line'
-                            : 'whitespace-pre-line'
-                        }
-                      >
-                        {para}
-                      </p>
-                    ))
-                  ) : (
-                    <p className="whitespace-pre-line">{selectedArticle.content}</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Topics & Share Strip */}
-              <div className="max-w-2xl mx-auto pt-5 border-t border-slate-200 space-y-4">
-                {((selectedArticle.tags && selectedArticle.tags.length > 0) ||
-                  (selectedArticle.seoKeywords && selectedArticle.seoKeywords.length > 0)) && (
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
-                    <Tag className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="font-semibold text-slate-700">Topics:</span>
-                    <span>
-                      {Array.from(
-                        new Set([
-                          ...(selectedArticle.tags || []),
-                          ...(selectedArticle.seoKeywords || [])
-                        ])
-                      )
-                        .slice(0, 8)
-                        .join(' · ')}
-                    </span>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-semibold text-slate-500">Share:</span>
-                    <button
-                      type="button"
-                      onClick={() => handleShareArticle(selectedArticle, 'whatsapp')}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      WhatsApp
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleShareArticle(selectedArticle, 'linkedin')}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      LinkedIn
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleShareArticle(selectedArticle, 'x')}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      X / Twitter
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={closeArticle}
-                    className="px-5 py-2 bg-slate-900 text-white rounded-xl text-xs font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    Close Dispatch
-                  </button>
-                </div>
-              </div>
-
-              {/* Related Stories */}
-              {relatedArticles.length > 0 && (
-                <div className="max-w-2xl mx-auto pt-6 border-t border-slate-200 space-y-3">
-                  <h4 className="font-serif font-bold text-base text-slate-900">
-                    Further Reading from the Council
-                  </h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {relatedArticles.map(rel => (
-                      <button
-                        key={rel.id}
-                        type="button"
-                        onClick={() => openArticle(rel)}
-                        className="text-left p-4 rounded-2xl border border-slate-200 hover:border-indigo-300 hover:bg-slate-50/70 transition-all space-y-1.5 cursor-pointer"
-                      >
-                        <span className="text-[11px] font-semibold text-indigo-900">
-                          {rel.category} · {getReadMinutes(rel)} min read
-                        </span>
-                        <p className="font-serif font-bold text-sm text-slate-900 line-clamp-2">
-                          {rel.title}
-                        </p>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

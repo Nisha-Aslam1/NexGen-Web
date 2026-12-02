@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from './AppContext.tsx';
-import { authFetch, getInMemoryAuthToken } from '../lib/api.ts';
+import { authFetch, getInMemoryAuthToken, setInMemoryAuthToken } from '../lib/api.ts';
 import type {
   AdminChatAttachment,
   AdminChatMessage,
@@ -266,9 +266,9 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
-  const fetchRoomMessages = useCallback(async (roomId: string, before?: string) => {
+  const fetchRoomMessages = useCallback(async (roomId: string, before?: string, silent = false) => {
     if (!roomId) return;
-    setLoadingMessagesRoomId(roomId);
+    if (!silent) setLoadingMessagesRoomId(roomId);
     try {
       const qs = new URLSearchParams({ limit: '60' });
       if (before) qs.set('before', before);
@@ -289,9 +289,13 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
       setHasMoreByRoom(prev => ({ ...prev, [roomId]: Boolean(data.hasMore) }));
     } catch (err: any) {
-      addToast(err?.message || 'Unable to load room messages.', 'error');
+      if (!silent) {
+        addToast(err?.message || 'Unable to load room messages.', 'error');
+      }
     } finally {
-      setLoadingMessagesRoomId(curr => (curr === roomId ? null : curr));
+      if (!silent) {
+        setLoadingMessagesRoomId(curr => (curr === roomId ? null : curr));
+      }
     }
   }, [addToast]);
 
@@ -307,9 +311,9 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     await fetchRoomMessages(roomId, existing[0].createdAt);
   }, [fetchRoomMessages, messagesByRoom]);
 
-  const refreshBootstrap = useCallback(async () => {
+  const refreshBootstrap = useCallback(async (silent = false) => {
     if (!currentUserRef.current) return;
-    setLoadingBootstrap(true);
+    if (!silent) setLoadingBootstrap(true);
     try {
       const res = await authFetch('/api/admin/chat/bootstrap');
       if (!res.ok) return;
@@ -330,20 +334,22 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (!hasSelected && normalized.length > 0) {
         const defaultRoom = normalized.find(r => r.id === 'chat_room_general') || normalized[0];
         setActiveRoomId(defaultRoom.id);
-        fetchRoomMessages(defaultRoom.id);
+        fetchRoomMessages(defaultRoom.id, undefined, silent);
       }
     } finally {
-      setLoadingBootstrap(false);
+      if (!silent) setLoadingBootstrap(false);
     }
   }, [fetchRoomMessages]);
 
   const selectRoomRef = useRef(selectRoom);
   const markRoomReadRef = useRef(markRoomRead);
   const refreshBootstrapRef = useRef(refreshBootstrap);
+  const fetchRoomMessagesRef = useRef(fetchRoomMessages);
 
   useEffect(() => { selectRoomRef.current = selectRoom; }, [selectRoom]);
   useEffect(() => { markRoomReadRef.current = markRoomRead; }, [markRoomRead]);
   useEffect(() => { refreshBootstrapRef.current = refreshBootstrap; }, [refreshBootstrap]);
+  useEffect(() => { fetchRoomMessagesRef.current = fetchRoomMessages; }, [fetchRoomMessages]);
 
   // Mark active room as read automatically when user navigates into team-chat tab
   useEffect(() => {
@@ -402,6 +408,8 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     let cancelled = false;
     let reconnectAttempt = 0;
     let reconnectTimer: number | null = null;
+    let fallbackPollTimer: number | null = null;
+    let refreshingToken = false;
 
     refreshBootstrap();
 
@@ -473,45 +481,170 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     };
 
-    const connectWs = () => {
+    const ensureFreshToken = async (): Promise<string | null> => {
+      const existing = getInMemoryAuthToken();
+      if (existing) return existing;
+      if (refreshingToken) return null;
+      refreshingToken = true;
+      try {
+        const res = await fetch('/api/auth/session', {
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+          credentials: 'include'
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.authenticated && data?.token) {
+            setInMemoryAuthToken(data.token);
+            return String(data.token);
+          }
+        }
+      } catch {
+        // Ignore session fetch failure
+      } finally {
+        refreshingToken = false;
+      }
+      return null;
+    };
+
+    const scheduleReconnect = (delayMs: number) => {
       if (cancelled || !currentUserRef.current) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const token = getInMemoryAuthToken();
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      reconnectTimer = window.setTimeout(() => {
+        reconnectTimer = null;
+        if (!cancelled && currentUserRef.current) {
+          connectWs();
+        }
+      }, delayMs);
+    };
+
+    const connectWs = async (forceReset = false) => {
+      if (cancelled || !currentUserRef.current) return;
+
+      if (forceReset && wsRef.current) {
+        const old = wsRef.current;
+        wsRef.current = null;
+        try {
+          old.close();
+        } catch {}
+      }
+
+      if (
+        wsRef.current &&
+        (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)
+      ) {
+        return;
+      }
+
+      const token = getInMemoryAuthToken() || (await ensureFreshToken());
+      if (cancelled || !currentUserRef.current) return;
       if (!token) {
-        reconnectTimer = window.setTimeout(connectWs, 300);
+        scheduleReconnect(200);
         return;
       }
 
-      if (wsRef.current && (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)) {
+      if (
+        wsRef.current &&
+        (wsRef.current.readyState === WebSocket.OPEN || wsRef.current.readyState === WebSocket.CONNECTING)
+      ) {
         return;
       }
 
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const wsUrl = `${proto}//${window.location.host}/ws/admin-chat?token=${encodeURIComponent(token)}`;
 
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       let pingTimer: number | null = null;
+      let pongWatchdog: number | null = null;
+      let connectTimeout: number | null = null;
+
+      const clearSocketTimers = () => {
+        if (pingTimer !== null) {
+          window.clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (pongWatchdog !== null) {
+          window.clearTimeout(pongWatchdog);
+          pongWatchdog = null;
+        }
+        if (connectTimeout !== null) {
+          window.clearTimeout(connectTimeout);
+          connectTimeout = null;
+        }
+      };
+
+      const sendPingWithWatchdog = () => {
+        if (cancelled || wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
+        try {
+          ws.send(JSON.stringify({ type: 'ping' }));
+          if (pongWatchdog !== null) window.clearTimeout(pongWatchdog);
+          pongWatchdog = window.setTimeout(() => {
+            if (!cancelled && wsRef.current === ws) {
+              try {
+                ws.close();
+              } catch {}
+            }
+          }, 3000);
+        } catch {
+          try {
+            ws.close();
+          } catch {}
+        }
+      };
+
+      // Abort stalled handshake quickly (3.5s) instead of waiting 30-60s on mobile proxies
+      connectTimeout = window.setTimeout(() => {
+        if (!cancelled && wsRef.current === ws && ws.readyState === WebSocket.CONNECTING) {
+          wsRef.current = null;
+          setWsConnected(false);
+          try {
+            ws.close();
+          } catch {}
+          scheduleReconnect(50);
+        }
+      }, 3500);
 
       ws.onopen = () => {
-        if (cancelled) {
-          ws.close();
+        if (cancelled || wsRef.current !== ws) {
+          clearSocketTimers();
+          try {
+            ws.close();
+          } catch {}
           return;
         }
+        if (connectTimeout !== null) {
+          window.clearTimeout(connectTimeout);
+          connectTimeout = null;
+        }
+        const wasReconnect = reconnectAttempt > 0;
         reconnectAttempt = 0;
         setWsConnected(true);
 
-        if (pingTimer !== null) window.clearInterval(pingTimer);
-        pingTimer = window.setInterval(() => {
-          if (ws.readyState === WebSocket.OPEN) {
-            try {
-              ws.send(JSON.stringify({ type: 'ping' }));
-            } catch {}
+        if (wasReconnect) {
+          refreshBootstrapRef.current(true);
+          if (adminTabRef.current === 'team-chat' && activeRoomIdRef.current) {
+            fetchRoomMessagesRef.current(activeRoomIdRef.current, undefined, true);
           }
-        }, 15000);
+        }
+
+        if (adminTabRef.current === 'team-chat' && activeRoomIdRef.current && !document.hidden) {
+          markRoomReadRef.current(activeRoomIdRef.current);
+        }
+
+        if (pingTimer !== null) window.clearInterval(pingTimer);
+        pingTimer = window.setInterval(sendPingWithWatchdog, 10000);
       };
 
       ws.onmessage = (event) => {
+        if (cancelled || wsRef.current !== ws) return;
+        if (pongWatchdog !== null) {
+          window.clearTimeout(pongWatchdog);
+          pongWatchdog = null;
+        }
         try {
           const data = JSON.parse(event.data);
           if (!data || !data.type) return;
@@ -588,26 +721,25 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
             if (readerId && readerId !== meId && lastRead) {
               const readerUser = staffRef.current.find(s => s.id === readerId);
-              if (readerUser) {
-                setMessagesByRoom(prev => {
-                  const existing = prev[rid];
-                  if (!existing || existing.length === 0) return prev;
-                  const updatedMessages = existing.map(m => {
-                    if (m.senderId === readerId) return m;
-                    if (m.createdAt <= lastRead) {
-                      const currentSeen = m.seenBy || [];
-                      if (!currentSeen.some(sb => sb.userId === readerId)) {
-                        return {
-                          ...m,
-                          seenBy: [...currentSeen, { userId: readerId, name: readerUser.name, readAt: lastRead }]
-                        };
-                      }
+              const readerName = readerUser?.name || (typeof data.userName === 'string' && data.userName.trim()) || 'Admin';
+              setMessagesByRoom(prev => {
+                const existing = prev[rid];
+                if (!existing || existing.length === 0) return prev;
+                const updatedMessages = existing.map(m => {
+                  if (m.senderId === readerId) return m;
+                  if (m.createdAt <= lastRead) {
+                    const currentSeen = m.seenBy || [];
+                    if (!currentSeen.some(sb => sb.userId === readerId)) {
+                      return {
+                        ...m,
+                        seenBy: [...currentSeen, { userId: readerId, name: readerName, readAt: lastRead }]
+                      };
                     }
-                    return m;
-                  });
-                  return { ...prev, [rid]: updatedMessages };
+                  }
+                  return m;
                 });
-              }
+                return { ...prev, [rid]: updatedMessages };
+              });
             }
             return;
           }
@@ -722,60 +854,94 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
 
       ws.onclose = () => {
-        if (pingTimer !== null) window.clearInterval(pingTimer);
-        setWsConnected(false);
+        clearSocketTimers();
+        // CRITICAL: Ignore close events from stale sockets (e.g. StrictMode unmount or replaced connections)
+        if (wsRef.current !== ws) return;
         wsRef.current = null;
+        setWsConnected(false);
         if (cancelled || !currentUserRef.current) return;
-        // Instant reconnection with zero delay for rock-solid stability
-        reconnectTimer = window.setTimeout(() => {
-          refreshBootstrapRef.current();
-          connectWs();
-        }, 150);
+
+        reconnectAttempt += 1;
+        const delay = reconnectAttempt <= 2 ? 50 : Math.min(1500, 250 * reconnectAttempt);
+        scheduleReconnect(delay);
       };
 
       ws.onerror = () => {
+        if (wsRef.current !== ws) return;
         try {
           ws.close();
         } catch {}
-        // Instantly retry on error
-        if (!cancelled && currentUserRef.current && (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED)) {
-          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-          reconnectTimer = window.setTimeout(() => {
-            connectWs();
-          }, 100);
-        }
       };
+
+      // Attach probe helper to instance for immediate wake checks
+      (ws as unknown as { __probeAlive?: () => void }).__probeAlive = sendPingWithWatchdog;
     };
 
     connectWs();
 
-    const handleOnline = () => {
-      if (!wsRef.current || (wsRef.current.readyState !== WebSocket.OPEN && wsRef.current.readyState !== WebSocket.CONNECTING)) {
-        refreshBootstrapRef.current();
+    // Silent fallback sync every 4s ONLY while WebSocket is disconnected so messages & read receipts never stall
+    fallbackPollTimer = window.setInterval(() => {
+      if (cancelled || !currentUserRef.current) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        refreshBootstrapRef.current(true);
+        if (adminTabRef.current === 'team-chat' && activeRoomIdRef.current) {
+          fetchRoomMessagesRef.current(activeRoomIdRef.current, undefined, true);
+        }
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          connectWs();
+        }
+      }
+    }, 4000);
+
+    const handleWakeOrOnline = () => {
+      if (cancelled || !currentUserRef.current) return;
+      const ws = wsRef.current;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        refreshBootstrapRef.current(true);
+        if (adminTabRef.current === 'team-chat' && activeRoomIdRef.current) {
+          fetchRoomMessagesRef.current(activeRoomIdRef.current, undefined, true);
+          if (!document.hidden) {
+            markRoomReadRef.current(activeRoomIdRef.current);
+          }
+        }
         connectWs();
+      } else if (ws.readyState === WebSocket.OPEN) {
+        // Verify socket isn't a dead mobile zombie socket and sync missed receipts/reads
+        const probe = (ws as unknown as { __probeAlive?: () => void }).__probeAlive;
+        if (probe) probe();
+        if (adminTabRef.current === 'team-chat' && activeRoomIdRef.current && !document.hidden) {
+          markRoomReadRef.current(activeRoomIdRef.current);
+          fetchRoomMessagesRef.current(activeRoomIdRef.current, undefined, true);
+        }
       }
     };
 
-    const handleFocus = () => {
-      if (!wsRef.current || (wsRef.current.readyState !== WebSocket.OPEN && wsRef.current.readyState !== WebSocket.CONNECTING)) {
-        refreshBootstrapRef.current();
-        connectWs();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleWakeOrOnline();
       }
     };
 
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleWakeOrOnline);
+    window.addEventListener('focus', handleWakeOrOnline);
+    window.addEventListener('pageshow', handleWakeOrOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       cancelled = true;
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleWakeOrOnline);
+      window.removeEventListener('focus', handleWakeOrOnline);
+      window.removeEventListener('pageshow', handleWakeOrOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (fallbackPollTimer !== null) window.clearInterval(fallbackPollTimer);
       if (wsRef.current) {
-        try {
-          wsRef.current.close();
-        } catch {}
+        const old = wsRef.current;
         wsRef.current = null;
+        try {
+          old.close();
+        } catch {}
       }
       setWsConnected(false);
     };

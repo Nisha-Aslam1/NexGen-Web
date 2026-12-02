@@ -7791,6 +7791,7 @@ app.post('/api/admin/chat/rooms/:roomId/read', requireAuth(ALL_STAFF_ROLES), (re
       type: 'chat:room_read',
       roomId,
       userId: session.userId,
+      userName: session.name,
       lastReadAt: readState.lastReadAt
     });
     res.json({ success: true, readState });
@@ -8182,7 +8183,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: { server: httpServer }
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer }
       },
       appType: 'custom',
     });
@@ -8213,6 +8214,9 @@ async function startServer() {
           typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined
         );
         const statusCode = metadata.title.includes('404') ? 404 : 200;
+        if (metadata.noindex) {
+          res.setHeader('X-Robots-Tag', metadata.robotsContent || 'noindex, nofollow, noimageindex');
+        }
         res.status(statusCode).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(html);
       } catch (e: any) {
         vite.ssrFixStacktrace(e);
@@ -8265,6 +8269,9 @@ async function startServer() {
           typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : undefined
         );
         const statusCode = metadata.title.includes('404') ? 404 : 200;
+        if (metadata.noindex) {
+          res.setHeader('X-Robots-Tag', metadata.robotsContent || 'noindex, nofollow, noimageindex');
+        }
         res.status(statusCode).set({
           'Content-Type': 'text/html; charset=utf-8',
           'Cache-Control': 'no-store, no-cache, must-revalidate'
@@ -8404,9 +8411,9 @@ async function startServer() {
 
     ws.on('message', (raw) => {
       try {
+        wsAliveMap.set(ws, true);
         const data = JSON.parse(raw.toString());
         if (data?.type === 'ping' || data?.type === 'heartbeat') {
-          wsAliveMap.set(ws, true);
           safeWsSend(ws, { type: 'pong' });
           return;
         }
@@ -8446,18 +8453,19 @@ async function startServer() {
   const wsHeartbeatTimer = setInterval(() => {
     for (const clientSet of [supportWss.clients, adminChatWss.clients]) {
       for (const ws of clientSet) {
-        if (ws.readyState !== WebSocket.OPEN) {
+        if (ws.readyState !== WebSocket.OPEN || wsAliveMap.get(ws) === false) {
           try {
             ws.terminate();
           } catch {}
           continue;
         }
+        wsAliveMap.set(ws, false);
         try {
           ws.ping();
         } catch {}
       }
     }
-  }, 20000).unref();
+  }, 25000).unref();
 
   supportWss.on('close', () => clearInterval(wsHeartbeatTimer));
   adminChatWss.on('close', () => clearInterval(wsHeartbeatTimer));

@@ -107,15 +107,19 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     '@context': 'https://schema.org',
     '@type': 'NGO',
     '@id': `${siteUrl}/#organization`,
-    name: orgName,
-    alternateName: [
-      'NexGen',
-      'NexGen Council',
-      'NexGen Women Empowerment',
-      'NexGen Youth Leadership',
-      'NexGen Empowerment Council',
-      'NexGen Pakistan'
-    ],
+    name: shortBrand,
+    legalName: orgName,
+    alternateName: Array.from(
+      new Set([
+        orgName,
+        'NexGen',
+        'NexGen Council',
+        'NexGen Women Empowerment',
+        'NexGen Youth Leadership',
+        'NexGen Empowerment Council',
+        'NexGen Pakistan'
+      ])
+    ),
     url: `${siteUrl}/`,
     logo: buildImageObjectSchema({
       url: `${siteUrl}/logo.png`,
@@ -171,8 +175,8 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     '@context': 'https://schema.org',
     '@type': 'WebSite',
     '@id': `${siteUrl}/#website`,
-    name: 'NexGen Council',
-    alternateName: 'NexGen',
+    name: shortBrand,
+    alternateName: Array.from(new Set(['NexGen', orgName])),
     url: `${siteUrl}/`,
     description: defaultDescription,
     publisher: {
@@ -247,12 +251,6 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
 
   // Handle Home
   if (cleanPath === '/' || cleanPath === '/home') {
-    const homePrograms = (typeof db.getPrograms === 'function' ? db.getPrograms(true) : []).slice(0, 6);
-    const homeTeam = (typeof db.getTeam === 'function' ? db.getTeam(true) : []).slice(0, 6);
-    const homeNews = (typeof db.getNews === 'function' ? db.getNews(true) : [])
-      .filter(n => Boolean((n.coverImage || '').trim()))
-      .slice(0, 4);
-
     const homeImages = dedupeImages([
       {
         url: '/banner.png',
@@ -263,38 +261,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         url: '/logo.png',
         alt: 'NexGen Women Empowerment & Youth Leadership Council Official Crest Logo',
         title: 'NexGen Council Official Logo'
-      },
-      ...homePrograms.map(p => ({
-        url: p.coverImage,
-        alt: buildAutoImageAlt({
-          type: 'program',
-          customAlt: p.imageAlt,
-          title: p.title,
-          category: p.category
-        }),
-        title: p.title
-      })),
-      ...homeTeam.map(m => ({
-        url: m.image,
-        alt: buildAutoImageAlt({
-          type: 'team',
-          customAlt: m.imageAlt,
-          name: m.name,
-          role: m.position,
-          department: m.department
-        }),
-        title: `${m.name} — ${m.position}`
-      })),
-      ...homeNews.map(n => ({
-        url: n.coverImage || '',
-        alt: buildAutoImageAlt({
-          type: 'news',
-          customAlt: n.imageAlt,
-          title: n.title,
-          category: n.category
-        }),
-        title: n.title
-      }))
+      }
     ]);
 
     const homePageSchema = {
@@ -343,7 +310,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         'youth mentorship program'
       ],
       noscriptImages: homeImages,
-      jsonLd: [orgSchema, websiteSchema, homePageSchema, faqSchema]
+      jsonLd: [websiteSchema, orgSchema, homePageSchema, faqSchema]
     };
   }
 
@@ -362,15 +329,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       inLanguage: 'en',
       isPartOf: { '@id': `${siteUrl}/#website` },
       about: { '@id': `${siteUrl}/#organization` },
-      mainEntity: { '@id': `${siteUrl}/#organization` },
-      primaryImageOfPage: buildImageObjectSchema({
-        url: defaultLogo,
-        alt: `${aboutTitle} — ${orgName}`,
-        caption: aboutDesc,
-        pageUrl: `${siteUrl}/about`,
-        orgName,
-        representativeOfPage: true
-      })
+      mainEntity: { '@id': `${siteUrl}/#organization` }
     };
     const aboutFaqSchema = {
       '@context': 'https://schema.org',
@@ -411,19 +370,6 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       ]
     };
 
-    const aboutImages = dedupeImages([
-      {
-        url: '/banner.png',
-        alt: 'About NexGen Women Empowerment & Youth Leadership Council — Mission & Institutional Charter Banner',
-        title: 'About NexGen Council Banner'
-      },
-      {
-        url: '/logo.png',
-        alt: 'NexGen Women Empowerment & Youth Leadership Council Official Crest',
-        title: 'NexGen Council Logo'
-      }
-    ]);
-
     return {
       title: aboutTitle,
       description: aboutDesc,
@@ -441,7 +387,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         'youth leadership academy Pakistan',
         'Minahil Imran Awan NexGen'
       ],
-      noscriptImages: aboutImages,
+      noscriptImages: [],
       jsonLd: [
         orgSchema,
         aboutPageSchema,
@@ -456,25 +402,6 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
 
   // Handle Programs Listing
   if (cleanPath === '/programs') {
-    const publishedPrograms = typeof db.getPrograms === 'function' ? db.getPrograms(true) : [];
-    const programImages = dedupeImages([
-      ...publishedPrograms.map(p => ({
-        url: p.coverImage,
-        alt: buildAutoImageAlt({
-          type: 'program',
-          customAlt: p.imageAlt,
-          title: p.title,
-          category: p.category
-        }),
-        title: p.title
-      })),
-      {
-        url: '/banner.png',
-        alt: 'NexGen Council Leadership Programs & Fellowship Cohorts',
-        title: 'NexGen Council Programs Banner'
-      }
-    ]);
-
     const programsCollectionSchema = {
       '@context': 'https://schema.org',
       '@type': 'CollectionPage',
@@ -482,22 +409,8 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       url: `${siteUrl}/programs`,
       name: `Leadership Programs & Cohorts | ${shortBrand}`,
       description:
-        'Explore NexGen Council training cohorts, 30-Day Leadership Development Series, Women in Tech fellowships, and grassroots community entrepreneurship programs.',
-      associatedMedia: programImages.map((img, idx) =>
-        buildImageObjectSchema({
-          url: img.url,
-          alt: img.alt,
-          name: img.title,
-          caption: img.alt,
-          pageUrl: `${siteUrl}/programs`,
-          orgName,
-          representativeOfPage: idx === 0
-        })
-      )
+        'Explore NexGen Council training cohorts, 30-Day Leadership Development Series, Women in Tech fellowships, and grassroots community entrepreneurship programs.'
     };
-
-    const firstProgramImg = programImages[0]?.url || defaultLogo;
-    const firstProgramAlt = programImages[0]?.alt || `Leadership Programs & Cohorts | ${shortBrand}`;
 
     return {
       title: `Leadership Programs & Cohorts | ${shortBrand}`,
@@ -505,10 +418,10 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         'Explore NexGen Council training cohorts, 30-Day Leadership Development Series, Women in Tech fellowships, and grassroots community entrepreneurship programs.',
       canonicalUrl: `${siteUrl}/programs`,
       ogType: 'website',
-      ogImage: firstProgramImg,
-      ogImageAlt: firstProgramAlt,
+      ogImage: defaultLogo,
+      ogImageAlt: `Leadership Programs & Cohorts | ${shortBrand}`,
       keywords: [...CORE_NEXGEN_KEYWORDS, 'NexGen programs', '30-Day Leadership Series', 'women in tech fellowship'],
-      noscriptImages: programImages,
+      noscriptImages: [],
       jsonLd: [
         orgSchema,
         programsCollectionSchema,
@@ -527,10 +440,11 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
 
     if (program && program.status === 'Published') {
       const progSlug = program.slug || program.id;
-      const progImage = resolvePublicImageUrl(program.coverImage, siteUrl, {
-        allowDataUrl: false,
-        fallbackPath: '/banner.png'
-      }) || defaultLogo;
+      const rawProgImg = (program.coverImage || '').trim();
+      const progImage = rawProgImg
+        ? resolvePublicImageUrl(rawProgImg, siteUrl, { allowDataUrl: false }) || ''
+        : '';
+      const hasProgImage = Boolean(progImage);
       const progAlt = buildAutoImageAlt({
         type: 'program',
         customAlt: program.imageAlt,
@@ -544,7 +458,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         category: program.category,
         summary: program.shortDescription
       });
-      const courseSchema = {
+      const courseSchema: Record<string, any> = {
         '@context': 'https://schema.org',
         '@type': 'Course',
         name: program.title,
@@ -554,15 +468,19 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
           name: orgName,
           sameAs: siteUrl
         },
-        image: buildImageObjectSchema({
-          url: progImage,
-          alt: progAlt,
-          name: program.title,
-          caption: progCaption,
-          pageUrl: `${siteUrl}/programs/${progSlug}`,
-          orgName,
-          representativeOfPage: true
-        }),
+        ...(hasProgImage
+          ? {
+              image: buildImageObjectSchema({
+                url: progImage,
+                alt: progAlt,
+                name: program.title,
+                caption: progCaption,
+                pageUrl: `${siteUrl}/programs/${progSlug}`,
+                orgName,
+                representativeOfPage: true
+              })
+            }
+          : {}),
         hasCourseInstance: {
           '@type': 'CourseInstance',
           courseMode: 'Blended',
@@ -577,9 +495,9 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         canonicalUrl: `${siteUrl}/programs/${progSlug}`,
         ogType: 'website',
         ogImage: progImage,
-        ogImageAlt: progAlt,
+        ogImageAlt: hasProgImage ? progAlt : '',
         keywords: [...CORE_NEXGEN_KEYWORDS, program.title, program.category, 'NexGen leadership cohort'],
-        noscriptImages: [{ url: progImage, alt: progAlt, title: program.title }],
+        noscriptImages: hasProgImage ? [{ url: progImage, alt: progAlt, title: program.title }] : [],
         jsonLd: [
           orgSchema,
           courseSchema,
@@ -595,26 +513,6 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
 
   // Handle Events Listing
   if (cleanPath === '/events' || cleanPath === '/upcoming-events') {
-    const visibleEvents = (typeof db.getEvents === 'function' ? db.getEvents() : []).filter(e => e.status !== 'Draft');
-    const eventImages = dedupeImages([
-      ...visibleEvents.map(e => ({
-        url: e.coverImage || e.image || '',
-        alt: buildAutoImageAlt({
-          type: 'event',
-          customAlt: e.imageAlt,
-          title: e.title,
-          category: e.category,
-          location: e.location
-        }),
-        title: e.title
-      })),
-      {
-        url: '/banner.png',
-        alt: 'NexGen Council Youth Leadership Summits & Community Events',
-        title: 'NexGen Council Events Banner'
-      }
-    ]);
-
     const eventsCollectionSchema = {
       '@context': 'https://schema.org',
       '@type': 'CollectionPage',
@@ -622,18 +520,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       url: `${siteUrl}/events`,
       name: `Events & Leadership Summits | ${shortBrand}`,
       description:
-        'Attend upcoming youth leadership summits, policy symposiums, community outreach workshops, and networking conferences hosted by NexGen Council.',
-      associatedMedia: eventImages.map((img, idx) =>
-        buildImageObjectSchema({
-          url: img.url,
-          alt: img.alt,
-          name: img.title,
-          caption: img.alt,
-          pageUrl: `${siteUrl}/events`,
-          orgName,
-          representativeOfPage: idx === 0
-        })
-      )
+        'Attend upcoming youth leadership summits, policy symposiums, community outreach workshops, and networking conferences hosted by NexGen Council.'
     };
 
     return {
@@ -642,10 +529,10 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         'Attend upcoming youth leadership summits, policy symposiums, community outreach workshops, and networking conferences hosted by NexGen Council.',
       canonicalUrl: `${siteUrl}/events`,
       ogType: 'website',
-      ogImage: eventImages[0]?.url || defaultLogo,
-      ogImageAlt: eventImages[0]?.alt || 'NexGen Council Youth Leadership Summits & Community Events',
+      ogImage: defaultLogo,
+      ogImageAlt: 'NexGen Council Youth Leadership Summits & Community Events',
       keywords: [...CORE_NEXGEN_KEYWORDS, 'NexGen events', 'youth leadership summit', 'women empowerment conference'],
-      noscriptImages: eventImages,
+      noscriptImages: [],
       jsonLd: [
         orgSchema,
         eventsCollectionSchema,
@@ -663,11 +550,11 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     const event = db.getEventBySlug(slug);
 
     if (event && event.status !== 'Draft') {
-      const rawImg = event.coverImage || event.image || '/banner.png';
-      const eventImage = resolvePublicImageUrl(rawImg, siteUrl, {
-        allowDataUrl: false,
-        fallbackPath: '/banner.png'
-      }) || defaultLogo;
+      const rawImg = (event.coverImage || event.image || '').trim();
+      const eventImage = rawImg
+        ? resolvePublicImageUrl(rawImg, siteUrl, { allowDataUrl: false }) || ''
+        : '';
+      const hasEventImage = Boolean(eventImage);
       const eventAlt = buildAutoImageAlt({
         type: 'event',
         customAlt: event.imageAlt,
@@ -676,7 +563,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         location: event.location
       });
       const eventSlug = event.slug || event.id;
-      const eventSchema = {
+      const eventSchema: Record<string, any> = {
         '@context': 'https://schema.org',
         '@type': 'Event',
         name: event.title,
@@ -693,17 +580,21 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
             streetAddress: event.location
           }
         },
-        image: [
-          buildImageObjectSchema({
-            url: eventImage,
-            alt: eventAlt,
-            name: event.title,
-            caption: eventAlt,
-            pageUrl: `${siteUrl}/events/${eventSlug}`,
-            orgName,
-            representativeOfPage: true
-          })
-        ],
+        ...(hasEventImage
+          ? {
+              image: [
+                buildImageObjectSchema({
+                  url: eventImage,
+                  alt: eventAlt,
+                  name: event.title,
+                  caption: eventAlt,
+                  pageUrl: `${siteUrl}/events/${eventSlug}`,
+                  orgName,
+                  representativeOfPage: true
+                })
+              ]
+            }
+          : {}),
         organizer: {
           '@type': 'Organization',
           name: orgName,
@@ -717,9 +608,9 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         canonicalUrl: `${siteUrl}/events/${eventSlug}`,
         ogType: 'website',
         ogImage: eventImage,
-        ogImageAlt: eventAlt,
+        ogImageAlt: hasEventImage ? eventAlt : '',
         keywords: [...CORE_NEXGEN_KEYWORDS, event.title, event.category, event.location],
-        noscriptImages: [{ url: eventImage, alt: eventAlt, title: event.title }],
+        noscriptImages: hasEventImage ? [{ url: eventImage, alt: eventAlt, title: event.title }] : [],
         jsonLd: [
           orgSchema,
           eventSchema,
@@ -740,26 +631,6 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       (settings.newsSeoDescription || '').trim() ||
       'Stay informed with the latest dispatches, policy research, changemaker spotlights, and official announcements from NexGen Council.';
     const customNewsKeywords = Array.isArray(settings.newsSeoKeywords) ? settings.newsSeoKeywords : [];
-    const publishedNews = (typeof db.getNews === 'function' ? db.getNews(true) : []).filter(
-      n => Boolean((n.coverImage || '').trim())
-    );
-    const newsImages = dedupeImages([
-      ...publishedNews.map(n => ({
-        url: n.coverImage || '',
-        alt: buildAutoImageAlt({
-          type: 'news',
-          customAlt: n.imageAlt,
-          title: n.title,
-          category: n.category
-        }),
-        title: n.title
-      })),
-      {
-        url: '/banner.png',
-        alt: 'NexGen Council Newsroom & Official Dispatches',
-        title: 'NexGen Council News Banner'
-      }
-    ]);
 
     const newsCollectionSchema = {
       '@context': 'https://schema.org',
@@ -767,18 +638,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       '@id': `${siteUrl}/news#webpage`,
       url: `${siteUrl}/news`,
       name: newsListingTitle,
-      description: newsListingDesc,
-      associatedMedia: newsImages.map((img, idx) =>
-        buildImageObjectSchema({
-          url: img.url,
-          alt: img.alt,
-          name: img.title,
-          caption: img.alt,
-          pageUrl: `${siteUrl}/news`,
-          orgName,
-          representativeOfPage: idx === 0
-        })
-      )
+      description: newsListingDesc
     };
 
     return {
@@ -786,8 +646,8 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       description: newsListingDesc,
       canonicalUrl: `${siteUrl}/news`,
       ogType: 'website',
-      ogImage: newsImages[0]?.url || defaultLogo,
-      ogImageAlt: newsImages[0]?.alt || newsListingTitle,
+      ogImage: defaultLogo,
+      ogImageAlt: newsListingTitle,
       keywords: [
         ...customNewsKeywords,
         ...CORE_NEXGEN_KEYWORDS,
@@ -795,7 +655,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         'NexGen announcements',
         'youth policy updates'
       ],
-      noscriptImages: newsImages,
+      noscriptImages: [],
       jsonLd: [
         orgSchema,
         newsCollectionSchema,
@@ -815,9 +675,10 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     if (article && article.status === 'Published') {
       const articleSlug = article.slug || article.id;
       const rawCover = (article.coverImage || '').trim();
-      const hasCoverImage = Boolean(rawCover);
-      const articleImage =
-        resolvePublicImageUrl(rawCover, siteUrl, { allowDataUrl: false, fallbackPath: '/banner.png' }) || defaultLogo;
+      const resolvedCover = rawCover
+        ? resolvePublicImageUrl(rawCover, siteUrl, { allowDataUrl: false }) || ''
+        : '';
+      const hasCoverImage = Boolean(resolvedCover);
       const articleImageAlt = hasCoverImage
         ? buildAutoImageAlt({
             type: 'news',
@@ -825,7 +686,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
             title: article.title,
             category: article.category
           })
-        : `${article.title} | NexGen Council`;
+        : '';
       const articleSeoTitle = (article.seoTitle || '').trim() || `${article.title} | ${shortBrand}`;
       const articleSeoDesc = ((article.seoDescription || '').trim() || article.summary || '').slice(0, 160);
       const articleCustomKeywords = Array.isArray(article.seoKeywords) ? article.seoKeywords : [];
@@ -847,35 +708,41 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         ].filter(Boolean))
       );
 
-      const articlePrimaryImageObject = {
-        '@context': 'https://schema.org',
-        ...buildImageObjectSchema({
-          url: articleImage,
-          alt: articleImageAlt,
-          name: article.title,
-          caption: articleSeoDesc || articleImageAlt,
-          pageUrl: resolvedCanonical,
-          orgName,
-          representativeOfPage: true
-        })
-      };
+      const articlePrimaryImageObject = hasCoverImage
+        ? {
+            '@context': 'https://schema.org',
+            ...buildImageObjectSchema({
+              url: resolvedCover,
+              alt: articleImageAlt,
+              name: article.title,
+              caption: articleSeoDesc || articleImageAlt,
+              pageUrl: resolvedCanonical,
+              orgName,
+              representativeOfPage: true
+            })
+          }
+        : null;
 
-      const articleSchema = {
+      const articleSchema: Record<string, any> = {
         '@context': 'https://schema.org',
         '@type': 'NewsArticle',
         headline: article.title,
         description: articleSeoDesc,
-        image: [
-          buildImageObjectSchema({
-            url: articleImage,
-            alt: articleImageAlt,
-            name: article.title,
-            caption: articleSeoDesc || articleImageAlt,
-            pageUrl: resolvedCanonical,
-            orgName,
-            representativeOfPage: true
-          })
-        ],
+        ...(hasCoverImage
+          ? {
+              image: [
+                buildImageObjectSchema({
+                  url: resolvedCover,
+                  alt: articleImageAlt,
+                  name: article.title,
+                  caption: articleSeoDesc || articleImageAlt,
+                  pageUrl: resolvedCanonical,
+                  orgName,
+                  representativeOfPage: true
+                })
+              ]
+            }
+          : {}),
         datePublished: article.publishedAt,
         dateModified: article.publishedAt,
         articleSection: article.category,
@@ -902,17 +769,17 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         description: articleSeoDesc,
         canonicalUrl: resolvedCanonical,
         ogType: 'article',
-        ogImage: articleImage,
+        ogImage: resolvedCover,
         ogImageAlt: articleImageAlt,
         keywords: mergedArticleKeywords,
         publishedTime: article.publishedAt,
         modifiedTime: article.publishedAt,
         author: article.author,
-        noscriptImages: hasCoverImage ? [{ url: articleImage, alt: articleImageAlt, title: article.title }] : [],
+        noscriptImages: hasCoverImage ? [{ url: resolvedCover, alt: articleImageAlt, title: article.title }] : [],
         jsonLd: [
           orgSchema,
           articleSchema,
-          articlePrimaryImageObject,
+          ...(articlePrimaryImageObject ? [articlePrimaryImageObject] : []),
           createBreadcrumbs([
             { name: 'Home', url: `${siteUrl}/` },
             { name: 'News', url: `${siteUrl}/news` },
@@ -934,13 +801,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       ogImage: defaultLogo,
       ogImageAlt: 'Volunteer With NexGen Women Empowerment & Youth Leadership Council',
       keywords: [...CORE_NEXGEN_KEYWORDS, 'join NexGen Council', 'NexGen volunteer registration', 'youth volunteer Pakistan'],
-      noscriptImages: [
-        {
-          url: `${siteUrl}/banner.png`,
-          alt: 'Join NexGen Council Volunteer & Youth Leadership Network',
-          title: 'NexGen Volunteer Enrollment'
-        }
-      ],
+      noscriptImages: [],
       jsonLd: [
         orgSchema,
         createBreadcrumbs([
@@ -968,13 +829,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         'youth leadership membership Pakistan',
         'women empowerment council member'
       ],
-      noscriptImages: [
-        {
-          url: `${siteUrl}/banner.png`,
-          alt: 'Apply for Official NexGen Council Membership',
-          title: 'NexGen Council Membership Portal'
-        }
-      ],
+      noscriptImages: [],
       jsonLd: [
         orgSchema,
         createBreadcrumbs([
@@ -985,7 +840,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     };
   }
 
-  // Handle Track Application (Utility lookup page — isolated from unrelated images & marked noindex, follow)
+  // Handle Track Application (Utility lookup page — strictly isolated from images & marked noindex, follow, noimageindex)
   if (cleanPath === '/track' || cleanPath === '/track-application') {
     return {
       title: `Track Application Status | ${shortBrand}`,
@@ -996,27 +851,23 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       ogImage: '',
       ogImageAlt: '',
       noindex: true,
-      robotsContent: 'noindex, follow',
+      robotsContent: 'noindex, follow, noimageindex',
       keywords: ['NexGen application status', 'track volunteer application'],
       noscriptImages: [],
-      jsonLd: [
-        orgSchema,
-        createBreadcrumbs([
-          { name: 'Home', url: `${siteUrl}/` },
-          { name: 'Track Application', url: `${siteUrl}/track` }
-        ])
-      ]
+      jsonLd: []
     };
   }
 
-  // Handle Leadership / Team
+  // Handle Leadership / Team (canonicalized cleanly to /team)
   if (cleanPath === '/team' || cleanPath === '/leadership') {
-    const resolvedTeamPath = cleanPath === '/leadership' ? '/leadership' : '/team';
-    const resolvedTeamUrl = `${siteUrl}${resolvedTeamPath}`;
+    const resolvedTeamUrl = `${siteUrl}/team`;
     const activeTeam = typeof db.getTeam === 'function' ? db.getTeam(true) : [];
-    const teamImages = dedupeImages([
-      ...activeTeam.map(m => ({
-        url: m.image || '/logo.png',
+    const teamWithPortraits = activeTeam.filter(m =>
+      Boolean(resolvePublicImageUrl(m.image, siteUrl, { allowDataUrl: false }))
+    );
+    const teamImages = dedupeImages(
+      teamWithPortraits.map(m => ({
+        url: m.image,
         alt: buildAutoImageAlt({
           type: 'team',
           customAlt: m.imageAlt,
@@ -1025,18 +876,13 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
           department: m.department
         }),
         title: `${m.name} — ${m.position}`
-      })),
-      {
-        url: '/banner.png',
-        alt: 'NexGen Council Executive Leadership & Board of Directors',
-        title: 'NexGen Council Executive Leadership'
-      }
-    ]);
+      }))
+    );
 
-    const leadMember = activeTeam[0];
+    const leadMember = teamWithPortraits[0];
     const leadPortraitUrl = leadMember
-      ? resolvePublicImageUrl(leadMember.image, siteUrl, { allowDataUrl: false, fallbackPath: '/logo.png' }) || defaultLogo
-      : teamImages[0]?.url || defaultLogo;
+      ? resolvePublicImageUrl(leadMember.image, siteUrl, { allowDataUrl: false }) || ''
+      : '';
     const leadPortraitAlt = leadMember
       ? buildAutoImageAlt({
           type: 'team',
@@ -1060,20 +906,22 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         })
       : leadPortraitAlt;
 
-    const leadershipPrimaryImageObject = {
-      '@context': 'https://schema.org',
-      ...buildImageObjectSchema({
-        url: leadPortraitUrl,
-        alt: leadPortraitAlt,
-        name: leadPortraitName,
-        caption: leadPortraitCaption,
-        pageUrl: resolvedTeamUrl,
-        orgName,
-        representativeOfPage: true
-      })
-    };
+    const leadershipPrimaryImageObject = leadPortraitUrl
+      ? {
+          '@context': 'https://schema.org',
+          ...buildImageObjectSchema({
+            url: leadPortraitUrl,
+            alt: leadPortraitAlt,
+            name: leadPortraitName,
+            caption: leadPortraitCaption,
+            pageUrl: resolvedTeamUrl,
+            orgName,
+            representativeOfPage: true
+          })
+        }
+      : null;
 
-    const teamPageSchema = {
+    const teamPageSchema: Record<string, any> = {
       '@context': 'https://schema.org',
       '@type': 'ProfilePage',
       '@id': `${resolvedTeamUrl}#webpage`,
@@ -1081,18 +929,21 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       name: `Executive Leadership & Board | ${shortBrand}`,
       description:
         'Meet the founder, board of directors, council executives, and program coordinators leading NexGen Women Empowerment & Youth Leadership Council.',
-      primaryImageOfPage: buildImageObjectSchema({
-        url: leadPortraitUrl,
-        alt: leadPortraitAlt,
-        name: leadPortraitName,
-        caption: leadPortraitCaption,
-        pageUrl: resolvedTeamUrl,
-        orgName,
-        representativeOfPage: true
-      }),
+      ...(leadPortraitUrl
+        ? {
+            primaryImageOfPage: buildImageObjectSchema({
+              url: leadPortraitUrl,
+              alt: leadPortraitAlt,
+              name: leadPortraitName,
+              caption: leadPortraitCaption,
+              pageUrl: resolvedTeamUrl,
+              orgName,
+              representativeOfPage: true
+            })
+          }
+        : {}),
       mainEntity: activeTeam.map(m => {
-        const portraitUrl =
-          resolvePublicImageUrl(m.image, siteUrl, { allowDataUrl: false, fallbackPath: '/logo.png' }) || defaultLogo;
+        const portraitUrl = resolvePublicImageUrl(m.image, siteUrl, { allowDataUrl: false });
         const portraitAlt = buildAutoImageAlt({
           type: 'team',
           customAlt: m.imageAlt,
@@ -1106,14 +957,18 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
           jobTitle: m.position,
           description: m.bio,
           worksFor: { '@id': `${siteUrl}/#organization` },
-          image: buildImageObjectSchema({
-            url: portraitUrl,
-            alt: portraitAlt,
-            name: `${m.name} — ${m.position}`,
-            caption: m.bio || portraitAlt,
-            pageUrl: resolvedTeamUrl,
-            orgName
-          })
+          ...(portraitUrl
+            ? {
+                image: buildImageObjectSchema({
+                  url: portraitUrl,
+                  alt: portraitAlt,
+                  name: `${m.name} — ${m.position}`,
+                  caption: m.bio || portraitAlt,
+                  pageUrl: resolvedTeamUrl,
+                  orgName
+                })
+              }
+            : {})
         };
       }),
       associatedMedia: teamImages.map((img, idx) =>
@@ -1142,7 +997,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       jsonLd: [
         orgSchema,
         teamPageSchema,
-        leadershipPrimaryImageObject,
+        ...(leadershipPrimaryImageObject ? [leadershipPrimaryImageObject] : []),
         createBreadcrumbs([
           { name: 'Home', url: `${siteUrl}/` },
           { name: 'Leadership & Executive Board', url: resolvedTeamUrl }
@@ -1241,13 +1096,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       ogImage: defaultLogo,
       ogImageAlt: 'Contact NexGen Women Empowerment & Youth Leadership Council Secretariat',
       keywords: [...CORE_NEXGEN_KEYWORDS, 'contact NexGen Council', 'NexGen secretariat'],
-      noscriptImages: [
-        {
-          url: `${siteUrl}/banner.png`,
-          alt: 'NexGen Council Central Secretariat & Partnerships Desk',
-          title: 'Contact NexGen Council'
-        }
-      ],
+      noscriptImages: [],
       jsonLd: [
         orgSchema,
         createBreadcrumbs([
@@ -1403,15 +1252,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       description: siteFaqDesc,
       inLanguage: 'en',
       isPartOf: { '@id': `${siteUrl}/#website` },
-      about: { '@id': `${siteUrl}/#organization` },
-      primaryImageOfPage: buildImageObjectSchema({
-        url: defaultLogo,
-        alt: 'NexGen Council Official FAQ — Membership, Programs & Donations',
-        caption: siteFaqDesc,
-        pageUrl: `${siteUrl}/faq`,
-        orgName,
-        representativeOfPage: true
-      })
+      about: { '@id': `${siteUrl}/#organization` }
     };
 
     const liveFaqs = db.getFaqs(true);
@@ -1450,13 +1291,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         'NexGen Pakistan Sialkot NGO',
         'youth leadership mentorship FAQ'
       ],
-      noscriptImages: [
-        {
-          url: `${siteUrl}/banner.png`,
-          alt: 'NexGen Council Official Frequently Asked Questions Banner',
-          title: 'NexGen Council FAQ'
-        }
-      ],
+      noscriptImages: [],
       jsonLd: [
         orgSchema,
         faqWebPageSchema,
@@ -1480,14 +1315,6 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     const termsDesc =
       'Official terms of service, image licensing guidelines, and copyright policy for NexGen Women Empowerment & Youth Leadership Council assets, photos, and publications.';
     const termsUrl = `${siteUrl}/terms`;
-    const termsImage = buildImageObjectSchema({
-      url: `${siteUrl}/banner.png`,
-      alt: 'NexGen Council Terms and Media Licensing Policy',
-      caption: termsDesc,
-      pageUrl: termsUrl,
-      orgName,
-      representativeOfPage: true
-    });
 
     const termsWebPageSchema = {
       '@context': 'https://schema.org',
@@ -1499,7 +1326,6 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       inLanguage: 'en',
       isPartOf: { '@id': `${siteUrl}/#website` },
       about: { '@id': `${siteUrl}/#organization` },
-      primaryImageOfPage: termsImage,
       license: `${termsUrl}#media-licensing`
     };
 
@@ -1518,6 +1344,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         'editorial usage terms',
         'licensable images metadata'
       ],
+      noscriptImages: [],
       jsonLd: [
         orgSchema,
         websiteSchema,
@@ -1545,8 +1372,11 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       description: 'Private invite-only video conference session hosted on NexGen Council.',
       canonicalUrl: `${siteUrl}${cleanPath}`,
       ogType: 'website',
-      ogImage: defaultLogo,
-      noindex: true
+      ogImage: '',
+      noindex: true,
+      robotsContent: 'noindex, nofollow, noimageindex',
+      noscriptImages: [],
+      jsonLd: []
     };
   }
 
@@ -1562,8 +1392,11 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       description: 'Secured administrative management portal for NexGen Council authorized personnel.',
       canonicalUrl: `${siteUrl}/admin`,
       ogType: 'website',
-      ogImage: defaultLogo,
-      noindex: true
+      ogImage: '',
+      noindex: true,
+      robotsContent: 'noindex, nofollow, noimageindex',
+      noscriptImages: [],
+      jsonLd: []
     };
   }
 
@@ -1573,8 +1406,11 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     description: 'The requested page could not be located on the NexGen Council official portal.',
     canonicalUrl: `${siteUrl}${cleanPath}`,
     ogType: 'website',
-    ogImage: defaultLogo,
-    noindex: true
+    ogImage: '',
+    noindex: true,
+    robotsContent: 'noindex, nofollow, noimageindex',
+    noscriptImages: [],
+    jsonLd: []
   };
 }
 
@@ -1632,124 +1468,57 @@ export function generateSitemapXml(siteUrl: string): string {
           url: '/banner.png',
           title: 'NexGen Women Empowerment & Youth Leadership Banner',
           caption: 'Empowering Women. Inspiring Youth. Transforming Communities.'
-        },
-        ...publishedPrograms.slice(0, 6).map(p => ({
-          url: p.coverImage,
-          title: buildAutoImageAlt({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category }),
-          caption: buildAutoImageCaption({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category, summary: p.shortDescription })
-        })),
-        ...teamMembers.slice(0, 6).map(m => ({
-          url: m.image,
-          title: buildAutoImageAlt({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department }),
-          caption: buildAutoImageCaption({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department, caption: m.bio })
-        })),
-        ...publishedNews.filter(n => Boolean((n.coverImage || '').trim())).slice(0, 4).map(n => ({
-          url: n.coverImage || '',
-          title: buildAutoImageAlt({ type: 'news', customAlt: n.imageAlt, title: n.title, category: n.category }),
-          caption: buildAutoImageCaption({ type: 'news', customAlt: n.imageAlt, title: n.title, category: n.category, summary: n.summary })
-        }))
+        }
       ]
     },
     {
       url: `${siteUrl}/about`,
       priority: '0.9',
       changefreq: 'weekly',
-      lastmod: currentDate,
-      images: [
-        {
-          url: '/banner.png',
-          title: 'About NexGen Council — Women Empowerment & Youth Leadership',
-          caption: 'NexGen Women Empowerment & Youth Leadership Council mission, charter, and milestones'
-        },
-        {
-          url: '/logo.png',
-          title: 'NexGen Council Official Crest',
-          caption: 'Institutional emblem of NexGen Women Empowerment & Youth Leadership Council'
-        }
-      ]
+      lastmod: currentDate
     },
     {
       url: `${siteUrl}/programs`,
       priority: '0.9',
       changefreq: 'weekly',
-      lastmod: currentDate,
-      images: publishedPrograms.map(p => ({
-        url: p.coverImage,
-        title: buildAutoImageAlt({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category }),
-        caption: buildAutoImageCaption({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category, summary: p.shortDescription })
-      }))
+      lastmod: currentDate
     },
     {
       url: `${siteUrl}/events`,
       priority: '0.9',
       changefreq: 'weekly',
-      lastmod: currentDate,
-      images: visibleEvents.map(e => ({
-        url: e.coverImage || e.image || '',
-        title: buildAutoImageAlt({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location }),
-        caption: buildAutoImageCaption({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location, summary: e.description })
-      }))
+      lastmod: currentDate
     },
     {
       url: `${siteUrl}/news`,
       priority: '0.9',
       changefreq: 'weekly',
-      lastmod: currentDate,
-      images: publishedNews
-        .filter(n => Boolean((n.coverImage || '').trim()))
-        .map(n => ({
-          url: n.coverImage || '',
-          title: buildAutoImageAlt({ type: 'news', customAlt: n.imageAlt, title: n.title, category: n.category }),
-          caption: buildAutoImageCaption({ type: 'news', customAlt: n.imageAlt, title: n.title, category: n.category, summary: n.summary })
-        }))
+      lastmod: currentDate
     },
     {
       url: `${siteUrl}/volunteer`,
       priority: '0.9',
       changefreq: 'monthly',
-      lastmod: currentDate,
-      images: [
-        {
-          url: '/banner.png',
-          title: 'Volunteer With NexGen Women Empowerment & Youth Leadership Council',
-          caption: 'Official NexGen Council volunteer and fellowship registration portal'
-        }
-      ]
+      lastmod: currentDate
     },
     {
       url: `${siteUrl}/membership`,
       priority: '0.9',
       changefreq: 'monthly',
-      lastmod: currentDate,
-      images: [
-        {
-          url: '/banner.png',
-          title: 'Apply for Official Membership — NexGen Council',
-          caption: 'Official NexGen Council membership application and induction portal'
-        }
-      ]
-    },
-    {
-      url: `${siteUrl}/leadership`,
-      priority: '0.8',
-      changefreq: 'monthly',
-      lastmod: currentDate,
-      images: teamMembers.map(m => ({
-        url: m.image || '/logo.png',
-        title: buildAutoImageAlt({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department }),
-        caption: buildAutoImageCaption({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department, caption: m.bio })
-      }))
+      lastmod: currentDate
     },
     {
       url: `${siteUrl}/team`,
-      priority: '0.7',
+      priority: '0.8',
       changefreq: 'monthly',
       lastmod: currentDate,
-      images: teamMembers.map(m => ({
-        url: m.image || '/logo.png',
-        title: buildAutoImageAlt({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department }),
-        caption: buildAutoImageCaption({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department, caption: m.bio })
-      }))
+      images: teamMembers
+        .filter(m => Boolean(resolvePublicImageUrl(m.image, siteUrl, { allowDataUrl: false })))
+        .map(m => ({
+          url: m.image,
+          title: buildAutoImageAlt({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department }),
+          caption: buildAutoImageCaption({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department, caption: m.bio })
+        }))
     },
     {
       url: `${siteUrl}/gallery`,
@@ -1766,14 +1535,7 @@ export function generateSitemapXml(siteUrl: string): string {
       url: `${siteUrl}/contact`,
       priority: '0.8',
       changefreq: 'monthly',
-      lastmod: currentDate,
-      images: [
-        {
-          url: '/banner.png',
-          title: 'Contact NexGen Council Secretariat',
-          caption: 'Reach the NexGen Council central secretariat for institutional partnerships and inquiries'
-        }
-      ]
+      lastmod: currentDate
     },
     {
       url: `${siteUrl}/donate`,
@@ -1802,27 +1564,13 @@ export function generateSitemapXml(siteUrl: string): string {
       url: `${siteUrl}/faq`,
       priority: '0.9',
       changefreq: 'weekly',
-      lastmod: currentDate,
-      images: [
-        {
-          url: '/banner.png',
-          title: 'NexGen Council Frequently Asked Questions',
-          caption: 'Official answers about NexGen Council membership, programs, Member ID cards, and donations'
-        }
-      ]
+      lastmod: currentDate
     },
     {
       url: `${siteUrl}/terms`,
       priority: '0.8',
       changefreq: 'monthly',
-      lastmod: currentDate,
-      images: [
-        {
-          url: '/banner.png',
-          title: 'NexGen Council Terms of Service & Media Licensing Policy',
-          caption: 'Official media licensing, copyright, and organizational terms of service'
-        }
-      ]
+      lastmod: currentDate
     }
   ];
 
@@ -1952,20 +1700,14 @@ export function generateImageSitemapXml(siteUrl: string): string {
       ]
     },
     {
-      url: `${siteUrl}/leadership`,
-      images: teamMembers.map(m => ({
-        url: m.image || '/logo.png',
-        title: buildAutoImageAlt({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department }),
-        caption: buildAutoImageCaption({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department, caption: m.bio })
-      }))
-    },
-    {
       url: `${siteUrl}/team`,
-      images: teamMembers.map(m => ({
-        url: m.image || '/logo.png',
-        title: buildAutoImageAlt({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department }),
-        caption: buildAutoImageCaption({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department, caption: m.bio })
-      }))
+      images: teamMembers
+        .filter(m => Boolean(resolvePublicImageUrl(m.image, siteUrl, { allowDataUrl: false })))
+        .map(m => ({
+          url: m.image,
+          title: buildAutoImageAlt({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department }),
+          caption: buildAutoImageCaption({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department, caption: m.bio })
+        }))
     },
     {
       url: `${siteUrl}/gallery`,
@@ -1976,34 +1718,24 @@ export function generateImageSitemapXml(siteUrl: string): string {
       }))
     },
     {
-      url: `${siteUrl}/events`,
-      images: visibleEvents
-        .filter(e => Boolean((e.coverImage || e.image || '').trim()))
-        .map(e => ({
-          url: e.coverImage || e.image || '',
-          title: buildAutoImageAlt({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location }),
-          caption: buildAutoImageCaption({ type: 'event', customAlt: e.imageAlt, title: e.title, category: e.category, location: e.location, summary: e.description })
-        }))
-    },
-    {
-      url: `${siteUrl}/programs`,
-      images: publishedPrograms
-        .filter(p => Boolean((p.coverImage || '').trim()))
-        .map(p => ({
-          url: p.coverImage,
-          title: buildAutoImageAlt({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category }),
-          caption: buildAutoImageCaption({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category, summary: p.shortDescription })
-        }))
-    },
-    {
-      url: `${siteUrl}/news`,
-      images: publishedNews
-        .filter(n => Boolean((n.coverImage || '').trim()))
-        .map(n => ({
-          url: n.coverImage || '',
-          title: buildAutoImageAlt({ type: 'news', customAlt: n.imageAlt, title: n.title, category: n.category }),
-          caption: buildAutoImageCaption({ type: 'news', customAlt: n.imageAlt, title: n.title, category: n.category, summary: n.summary })
-        }))
+      url: `${siteUrl}/donate`,
+      images: [
+        {
+          url: '/assets/aistudio/2535e6a6-f29c-44fd-8f0c-05946ee38cac_8942ae05.jpg',
+          title: 'NexGen Council Official Donation Drive — Your Donation Can Change Lives',
+          caption: 'Official NexGen Council donation appeal across Education, Healthcare, Community Support, and Women & Youth Empowerment'
+        },
+        {
+          url: '/assets/donation-qr-easypaisa.png',
+          title: 'Scan to Donate Easypaisa Raast QR Code — NexGen Council Merchant Till 992191268',
+          caption: 'Official Easypaisa Digital Bank & Raast Merchant QR code for NexGen Council donations'
+        },
+        {
+          url: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.04.33_PM_ae4e7388.jpeg',
+          title: 'Official Easypaisa & Raast QR Payment Card — Merchant Till 992191268',
+          caption: 'Official Easypaisa & Raast merchant payment card for verified NexGen Council contributions'
+        }
+      ]
     },
     ...publishedNews
       .filter(n => Boolean((n.coverImage || '').trim()))
@@ -2204,6 +1936,7 @@ export function injectSeoIntoHtml(
     `<link rel="alternate" hreflang="en" href="${safeCanonical}" />`,
     `<link rel="alternate" hreflang="x-default" href="${safeCanonical}" />`,
     `<meta name="robots" content="${escapeHtml(resolvedRobots)}" />`,
+    `<meta name="application-name" content="NexGen Council" />`,
     `<meta property="og:locale" content="en_US" />`,
     `<meta property="og:site_name" content="NexGen Council" />`,
     `<meta property="og:title" content="${safeTitle}" />`,
@@ -2215,12 +1948,20 @@ export function injectSeoIntoHtml(
     `<meta name="twitter:description" content="${safeDesc}" />`
   ];
 
+  const isHomepage = meta.canonicalUrl === `${siteUrl}/`;
+  const isSharedFallback =
+    safeOgImage === `${siteUrl}/banner.png` || safeOgImage === `${siteUrl}/logo.png`;
+
   if (hasOgImage && safeOgImage) {
+    if (isHomepage || !isSharedFallback) {
+      tags.push(
+        `<link rel="image_src" href="${safeOgImage}" />`,
+        `<meta name="image" content="${safeOgImage}" />`,
+        `<meta itemprop="image" content="${safeOgImage}" />`,
+        `<meta name="thumbnail" content="${safeOgImage}" />`
+      );
+    }
     tags.push(
-      `<link rel="image_src" href="${safeOgImage}" />`,
-      `<meta name="image" content="${safeOgImage}" />`,
-      `<meta itemprop="image" content="${safeOgImage}" />`,
-      `<meta name="thumbnail" content="${safeOgImage}" />`,
       `<meta property="og:image" content="${safeOgImage}" />`,
       `<meta property="og:image:secure_url" content="${safeOgImage}" />`,
       `<meta property="og:image:alt" content="${safeOgImageAlt}" />`,
@@ -2353,7 +2094,7 @@ export function injectSeoIntoHtml(
       .join('');
 
     const noscriptSemantic = !meta.noindex
-      ? `\n    <noscript><main style="font-family:system-ui,sans-serif;max-width:960px;margin:0 auto;padding:24px;"><h1>${safeTitle}</h1><p>${safeDesc}</p><nav aria-label="NexGen Council Navigation"><a href="${cleanBase}/">Home</a> | <a href="${cleanBase}/about">About NexGen</a> | <a href="${cleanBase}/programs">Leadership Programs</a> | <a href="${cleanBase}/events">Events</a> | <a href="${cleanBase}/news">News</a> | <a href="${cleanBase}/leadership">Executive Leadership</a> | <a href="${cleanBase}/gallery">Gallery</a> | <a href="${cleanBase}/donate">Donate</a> | <a href="${cleanBase}/faq">FAQ</a> | <a href="${cleanBase}/volunteer">Volunteer</a> | <a href="${cleanBase}/membership">Membership</a> | <a href="${cleanBase}/contact">Contact</a></nav>${noscriptImageHtml ? `<section aria-label="Page Images">${noscriptImageHtml}</section>` : ''}</main></noscript>`
+      ? `\n    <noscript><main style="font-family:system-ui,sans-serif;max-width:960px;margin:0 auto;padding:24px;"><h1>${safeTitle}</h1><p>${safeDesc}</p><nav aria-label="NexGen Council Navigation"><a href="${cleanBase}/">Home</a> | <a href="${cleanBase}/about">About NexGen</a> | <a href="${cleanBase}/programs">Leadership Programs</a> | <a href="${cleanBase}/events">Events</a> | <a href="${cleanBase}/news">News</a> | <a href="${cleanBase}/team">Executive Leadership</a> | <a href="${cleanBase}/gallery">Gallery</a> | <a href="${cleanBase}/donate">Donate</a> | <a href="${cleanBase}/faq">FAQ</a> | <a href="${cleanBase}/volunteer">Volunteer</a> | <a href="${cleanBase}/membership">Membership</a> | <a href="${cleanBase}/contact">Contact</a></nav>${noscriptImageHtml ? `<section aria-label="Page Images">${noscriptImageHtml}</section>` : ''}</main></noscript>`
       : '';
 
     if (noscriptSemantic) {

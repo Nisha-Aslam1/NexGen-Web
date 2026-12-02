@@ -24,9 +24,7 @@ import { Program, EventItem, TeamMember } from '../../types.ts';
 import { useDocumentSEO } from '../../lib/seo.ts';
 import {
   buildAutoImageAlt,
-  buildAutoImageCaption,
-  buildImageObjectSchema,
-  resolvePublicImageUrl
+  buildImageObjectSchema
 } from '../../lib/imageSeo.ts';
 import { LeaderProfileModal } from './LeaderProfileModal.tsx';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
@@ -61,49 +59,7 @@ export const HomePage: React.FC = () => {
       pageUrl: `${canonicalBase}/`,
       orgName: homeOrgName,
       representativeOfPage: true
-    }),
-    ...featuredPrograms
-      .map(p => {
-        const url = resolvePublicImageUrl(p.coverImage, canonicalBase, { allowDataUrl: false });
-        if (!url) return null;
-        return buildImageObjectSchema({
-          url,
-          alt: buildAutoImageAlt({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category }),
-          name: p.title,
-          caption: buildAutoImageCaption({ type: 'program', customAlt: p.imageAlt, title: p.title, category: p.category, summary: p.shortDescription }),
-          pageUrl: `${canonicalBase}/programs/${p.slug || p.id}`,
-          orgName: homeOrgName
-        });
-      })
-      .filter(Boolean),
-    ...leadershipPreview
-      .map(m => {
-        const url = resolvePublicImageUrl(m.image, canonicalBase, { allowDataUrl: false });
-        if (!url) return null;
-        return buildImageObjectSchema({
-          url,
-          alt: buildAutoImageAlt({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department }),
-          name: `${m.name} — ${m.position}`,
-          caption: buildAutoImageCaption({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department, caption: m.bio }),
-          pageUrl: `${canonicalBase}/team`,
-          orgName: homeOrgName
-        });
-      })
-      .filter(Boolean),
-    ...latestNews
-      .map(n => {
-        const url = resolvePublicImageUrl(n.coverImage, canonicalBase, { allowDataUrl: false });
-        if (!url) return null;
-        return buildImageObjectSchema({
-          url,
-          alt: buildAutoImageAlt({ type: 'news', customAlt: n.imageAlt, title: n.title, category: n.category }),
-          name: n.title,
-          caption: buildAutoImageCaption({ type: 'news', customAlt: n.imageAlt, title: n.title, category: n.category, summary: n.summary }),
-          pageUrl: `${canonicalBase}/news/${n.slug || n.id}`,
-          orgName: homeOrgName
-        });
-      })
-      .filter(Boolean)
+    })
   ];
 
   useDocumentSEO({
@@ -127,21 +83,42 @@ export const HomePage: React.FC = () => {
     jsonLd: [
       {
         '@context': 'https://schema.org',
+        '@type': 'WebSite',
+        '@id': `${canonicalBase}/#website`,
+        name: 'NexGen Council',
+        alternateName: Array.from(new Set(['NexGen', homeOrgName])),
+        url: `${canonicalBase}/`,
+        inLanguage: 'en',
+        publisher: {
+          '@id': `${canonicalBase}/#organization`
+        },
+        potentialAction: {
+          '@type': 'SearchAction',
+          target: `${canonicalBase}/programs?q={search_term_string}`,
+          'query-input': 'required name=search_term_string'
+        }
+      },
+      {
+        '@context': 'https://schema.org',
         '@type': 'NGO',
         '@id': `${canonicalBase}/#organization`,
-        name: homeOrgName,
-        alternateName: [
-          'NexGen',
-          'NexGen Council',
-          'NexGen Women Empowerment',
-          'NexGen Youth Leadership',
-          'NexGen Empowerment Council',
-          'NexGen Pakistan'
-        ],
+        name: 'NexGen Council',
+        legalName: homeOrgName,
+        alternateName: Array.from(
+          new Set([
+            homeOrgName,
+            'NexGen',
+            'NexGen Council',
+            'NexGen Women Empowerment',
+            'NexGen Youth Leadership',
+            'NexGen Empowerment Council',
+            'NexGen Pakistan'
+          ])
+        ),
         url: `${canonicalBase}/`,
         logo: buildImageObjectSchema({
           url: `${canonicalBase}/logo.png`,
-          alt: `${homeOrgName} Official Logo`,
+          alt: 'NexGen Council Official Logo',
           pageUrl: `${canonicalBase}/`,
           orgName: homeOrgName
         }),
@@ -170,23 +147,6 @@ export const HomePage: React.FC = () => {
           settings?.socialLinks?.facebook,
           settings?.socialLinks?.twitter
         ].filter(Boolean)
-      },
-      {
-        '@context': 'https://schema.org',
-        '@type': 'WebSite',
-        '@id': `${canonicalBase}/#website`,
-        name: 'NexGen Council',
-        alternateName: 'NexGen',
-        url: `${canonicalBase}/`,
-        inLanguage: 'en',
-        publisher: {
-          '@id': `${canonicalBase}/#organization`
-        },
-        potentialAction: {
-          '@type': 'SearchAction',
-          target: `${canonicalBase}/programs?q={search_term_string}`,
-          'query-input': 'required name=search_term_string'
-        }
       },
       {
         '@context': 'https://schema.org',
@@ -518,34 +478,51 @@ export const HomePage: React.FC = () => {
             items={featuredPrograms}
             getKey={prg => prg.id}
             gapClass="gap-8"
-            renderItem={prg => (
-              <div className="bg-white rounded-3xl overflow-hidden border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-300 flex flex-col group">
-                <div className="relative w-full overflow-hidden bg-slate-100 flex items-center justify-center">
-                  <img
-                    src={prg.coverImage || '/banner.png'}
-                    alt={buildAutoImageAlt({
-                      type: 'program',
-                      customAlt: prg.imageAlt,
-                      title: prg.title,
-                      category: prg.category
-                    })}
-                    title={`${prg.title} — NexGen Council`}
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    onError={(e) => {
-                      const el = e.currentTarget;
-                      if (!el.dataset.fallbackApplied) {
-                        el.dataset.fallbackApplied = '1';
-                        el.src = '/banner.png';
-                      }
-                    }}
-                    className="w-full h-auto block object-contain group-hover:scale-[1.02] transition-transform duration-500"
-                  />
-                  <span className="absolute top-4 left-4 px-3 py-1 bg-white/90 backdrop-blur-md rounded-full text-[11px] font-bold text-indigo-950 uppercase tracking-wider shadow-sm">
-                    {prg.category}
-                  </span>
-                </div>
+            renderItem={prg => {
+              const rawProgImg = (prg.coverImage || '').trim();
+              const progCover = rawProgImg ? (rawProgImg.startsWith('uploads/') ? `/${rawProgImg}` : rawProgImg) : null;
+              return (
+              <article className="bg-white rounded-3xl overflow-hidden border border-slate-200 shadow-sm hover:shadow-xl transition-all duration-300 flex flex-col group">
+                {progCover ? (
+                  <figure
+                    itemScope
+                    itemType="https://schema.org/ImageObject"
+                    className="relative w-full overflow-hidden bg-slate-100 flex items-center justify-center m-0"
+                  >
+                    <meta itemProp="name" content={prg.title} />
+                    <img
+                      itemProp="contentUrl"
+                      src={progCover}
+                      alt={buildAutoImageAlt({
+                        type: 'program',
+                        customAlt: prg.imageAlt,
+                        title: prg.title,
+                        category: prg.category
+                      })}
+                      title={`${prg.title} — NexGen Council`}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const container = e.currentTarget.closest('figure');
+                        if (container) container.style.display = 'none';
+                      }}
+                      className="w-full h-auto block object-contain group-hover:scale-[1.02] transition-transform duration-500"
+                    />
+                    <span className="absolute top-4 left-4 px-3 py-1 bg-white/90 backdrop-blur-md rounded-full text-[11px] font-bold text-indigo-950 uppercase tracking-wider shadow-sm">
+                      {prg.category}
+                    </span>
+                    <figcaption itemProp="caption" className="sr-only">
+                      {prg.title} — {prg.category} | NexGen Council
+                    </figcaption>
+                  </figure>
+                ) : (
+                  <div className="px-6 pt-5">
+                    <span className="inline-block px-3 py-1 bg-indigo-50 rounded-full text-[11px] font-bold text-indigo-950 uppercase tracking-wider">
+                      {prg.category}
+                    </span>
+                  </div>
+                )}
 
                 <div className="p-6 flex flex-col space-y-4">
                   <div className="space-y-2">
@@ -575,8 +552,9 @@ export const HomePage: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              </div>
-            )}
+              </article>
+              );
+            }}
           />
         </div>
       </section>
@@ -613,13 +591,17 @@ export const HomePage: React.FC = () => {
             const rawEvtImg = (evt.coverImage || evt.image || '').trim();
             const evtCover = rawEvtImg ? (rawEvtImg.startsWith('uploads/') ? `/${rawEvtImg}` : rawEvtImg) : null;
             return (
-              <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col">
+              <article className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md transition-all flex flex-col">
                 {evtCover && (
-                  <div
+                  <figure
+                    itemScope
+                    itemType="https://schema.org/ImageObject"
                     onClick={() => setSelectedEvent(evt)}
-                    className="w-full overflow-hidden bg-slate-100 relative flex items-center justify-center cursor-pointer group"
+                    className="w-full overflow-hidden bg-slate-100 relative flex items-center justify-center cursor-pointer group m-0"
                   >
+                    <meta itemProp="name" content={evt.title} />
                     <img
+                      itemProp="contentUrl"
                       src={evtCover}
                       alt={buildAutoImageAlt({
                         type: 'event',
@@ -633,12 +615,15 @@ export const HomePage: React.FC = () => {
                       decoding="async"
                       referrerPolicy="no-referrer"
                       onError={(e) => {
-                        const container = e.currentTarget.parentElement;
+                        const container = e.currentTarget.closest('figure');
                         if (container) container.style.display = 'none';
                       }}
                       className="w-full h-auto block object-contain group-hover:scale-[1.02] transition-transform duration-500"
                     />
-                  </div>
+                    <figcaption itemProp="caption" className="sr-only">
+                      {evt.title} — {evt.category} | NexGen Council
+                    </figcaption>
+                  </figure>
                 )}
                 <div className="p-6 flex flex-col space-y-4">
                   <div className="space-y-3">
@@ -694,7 +679,7 @@ export const HomePage: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              </div>
+              </article>
             );
           }}
         />
@@ -764,8 +749,14 @@ export const HomePage: React.FC = () => {
               key={mem.id}
               className="h-full bg-white rounded-3xl border border-slate-200 hover:border-indigo-200 overflow-hidden shadow-sm hover:shadow-md transition-all group flex flex-col relative"
             >
-              <div className="aspect-square bg-slate-100 overflow-hidden relative shrink-0">
+              <figure
+                itemScope
+                itemType="https://schema.org/ImageObject"
+                className="aspect-square bg-slate-100 overflow-hidden relative shrink-0 m-0"
+              >
+                <meta itemProp="name" content={`${mem.name} — ${mem.position}`} />
                 <img
+                  itemProp="contentUrl"
                   src={mem.image || '/logo.png'}
                   alt={buildAutoImageAlt({
                     type: 'team',
@@ -790,7 +781,10 @@ export const HomePage: React.FC = () => {
                   }}
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                 />
-              </div>
+                <figcaption itemProp="caption" className="sr-only">
+                  {mem.name} — {mem.position} | NexGen Council
+                </figcaption>
+              </figure>
               <div className="p-5 flex-1 flex flex-col justify-between gap-3">
                 <div>
                   <h4 className="font-serif font-bold text-base text-slate-900 line-clamp-1 group-hover:text-indigo-950 transition-colors">
@@ -852,11 +846,17 @@ export const HomePage: React.FC = () => {
               const rawCover = (item.coverImage || '').trim();
               const coverSrc = rawCover ? (rawCover.startsWith('uploads/') ? `/${rawCover}` : rawCover) : null;
               return (
-              <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-lg transition-all flex flex-col">
+              <article className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-lg transition-all flex flex-col">
                 <div>
                   {coverSrc && (
-                    <div className="w-full overflow-hidden bg-slate-100 relative flex items-center justify-center">
+                    <figure
+                      itemScope
+                      itemType="https://schema.org/ImageObject"
+                      className="w-full overflow-hidden bg-slate-100 relative flex items-center justify-center m-0"
+                    >
+                      <meta itemProp="name" content={item.title} />
                       <img
+                        itemProp="contentUrl"
                         src={coverSrc}
                         alt={buildAutoImageAlt({
                           type: 'news',
@@ -869,7 +869,7 @@ export const HomePage: React.FC = () => {
                         decoding="async"
                         referrerPolicy="no-referrer"
                         onError={(e) => {
-                          const container = e.currentTarget.parentElement;
+                          const container = e.currentTarget.closest('figure');
                           if (container) container.style.display = 'none';
                         }}
                         className="w-full h-auto block object-contain"
@@ -877,7 +877,10 @@ export const HomePage: React.FC = () => {
                       <span className="absolute bottom-3 left-3 px-2.5 py-0.5 rounded-full bg-slate-950/80 text-white text-[11px] font-semibold">
                         {item.category}
                       </span>
-                    </div>
+                      <figcaption itemProp="caption" className="sr-only">
+                        {item.title} — {item.category} | NexGen Council
+                      </figcaption>
+                    </figure>
                   )}
                   <div className="p-6 space-y-2">
                     {!coverSrc && (
@@ -907,7 +910,7 @@ export const HomePage: React.FC = () => {
                     Read Full Story →
                   </button>
                 </div>
-              </div>
+              </article>
               );
             }}
           />
@@ -999,29 +1002,28 @@ export const HomePage: React.FC = () => {
 
             {/* Scrollable Body */}
             <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-5 space-y-5 overscroll-contain">
-              <div className="rounded-2xl overflow-hidden bg-slate-100">
-                <img
-                  src={selectedProgram.coverImage || '/banner.png'}
-                  alt={buildAutoImageAlt({
-                    type: 'program',
-                    customAlt: selectedProgram.imageAlt,
-                    title: selectedProgram.title,
-                    category: selectedProgram.category
-                  })}
-                  title={`${selectedProgram.title} — NexGen Council`}
-                  loading="lazy"
-                  decoding="async"
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    const el = e.currentTarget;
-                    if (!el.dataset.fallbackApplied) {
-                      el.dataset.fallbackApplied = '1';
-                      el.src = '/banner.png';
-                    }
-                  }}
-                  className="w-full h-auto block object-contain"
-                />
-              </div>
+              {selectedProgram.coverImage && (
+                <div className="rounded-2xl overflow-hidden bg-slate-100">
+                  <img
+                    src={selectedProgram.coverImage}
+                    alt={buildAutoImageAlt({
+                      type: 'program',
+                      customAlt: selectedProgram.imageAlt,
+                      title: selectedProgram.title,
+                      category: selectedProgram.category
+                    })}
+                    title={`${selectedProgram.title} — NexGen Council`}
+                    loading="lazy"
+                    decoding="async"
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const container = e.currentTarget.parentElement;
+                      if (container) container.style.display = 'none';
+                    }}
+                    className="w-full h-auto block object-contain"
+                  />
+                </div>
+              )}
 
               <div className="text-sm text-slate-700 leading-relaxed space-y-3">
                 <p className="whitespace-pre-line break-words">{selectedProgram.fullDescription}</p>

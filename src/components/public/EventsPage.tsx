@@ -10,8 +10,7 @@ import {
   CheckCircle2,
   Copy,
   Check,
-  FileText,
-  X
+  FileText
 } from 'lucide-react';
 import { EventItem, EventFormField } from '../../types.ts';
 import { resolveEventRegistrationForm } from '../../lib/eventFormDefaults.ts';
@@ -105,21 +104,29 @@ export const EventsPage: React.FC = () => {
   const isNotFoundSlug = Boolean(selectedEventSlug && !isLoadingPublicData && !matchedEvent);
   const shouldSkipSeo = Boolean(selectedEventSlug && (isLoadingPublicData || !matchedEvent));
 
-  const effectiveEventRawImg = effectiveEvent?.coverImage || effectiveEvent?.image || '/banner.png';
+  const rawEffectiveImg = (effectiveEvent?.coverImage || effectiveEvent?.image || '').trim();
+  const normalizedEffectiveImg = rawEffectiveImg
+    ? rawEffectiveImg.startsWith('uploads/')
+      ? `/${rawEffectiveImg}`
+      : rawEffectiveImg
+    : '';
   const effectiveEventImage =
-    resolvePublicImageUrl(effectiveEventRawImg, window.location.origin, {
-      allowDataUrl: true,
-      fallbackPath: '/banner.png'
-    }) || '/banner.png';
-  const effectiveEventAlt = effectiveEvent
-    ? buildAutoImageAlt({
-        type: 'event',
-        customAlt: effectiveEvent.imageAlt,
-        title: effectiveEvent.title,
-        category: effectiveEvent.category,
-        location: effectiveEvent.location
-      })
-    : 'Upcoming Events, Summits & Workshops — NexGen Council';
+    effectiveEvent && normalizedEffectiveImg
+      ? resolvePublicImageUrl(normalizedEffectiveImg, window.location.origin, {
+          allowDataUrl: true
+        }) || ''
+      : '';
+  const hasEffectiveEventImage = Boolean(effectiveEvent && effectiveEventImage);
+  const effectiveEventAlt =
+    effectiveEvent && hasEffectiveEventImage
+      ? buildAutoImageAlt({
+          type: 'event',
+          customAlt: effectiveEvent.imageAlt,
+          title: effectiveEvent.title,
+          category: effectiveEvent.category,
+          location: effectiveEvent.location
+        })
+      : 'Upcoming Events, Summits & Workshops — NexGen Council';
 
   useDocumentSEO({
     skip: shouldSkipSeo,
@@ -131,8 +138,8 @@ export const EventsPage: React.FC = () => {
       : 'Join NexGen Council for upcoming youth leadership summits, policy debates, and women empowerment community symposiums.',
     canonicalPath: effectiveEvent ? `/events/${effectiveEvent.slug || effectiveEvent.id}` : '/events',
     ogType: 'website',
-    ogImage: effectiveEventImage,
-    ogImageAlt: effectiveEventAlt,
+    ogImage: effectiveEvent ? effectiveEventImage : '/logo.png',
+    ogImageAlt: effectiveEvent ? (hasEffectiveEventImage ? effectiveEventAlt : '') : effectiveEventAlt,
     jsonLd: effectiveEvent
       ? {
           '@context': 'https://schema.org',
@@ -145,23 +152,27 @@ export const EventsPage: React.FC = () => {
             ? 'https://schema.org/OnlineEventAttendanceMode'
             : 'https://schema.org/OfflineEventAttendanceMode',
           maximumAttendeeCapacity: effectiveEvent.capacity || undefined,
-          image: [
-            buildImageObjectSchema({
-              url: effectiveEventImage,
-              alt: effectiveEventAlt,
-              name: effectiveEvent.title,
-              caption: buildAutoImageCaption({
-                type: 'event',
-                customAlt: effectiveEvent.imageAlt,
-                title: effectiveEvent.title,
-                category: effectiveEvent.category,
-                location: effectiveEvent.location,
-                summary: effectiveEvent.description
-              }),
-              pageUrl: `${window.location.origin}/events/${effectiveEvent.slug || effectiveEvent.id}`,
-              representativeOfPage: true
-            })
-          ],
+          ...(hasEffectiveEventImage
+            ? {
+                image: [
+                  buildImageObjectSchema({
+                    url: effectiveEventImage,
+                    alt: effectiveEventAlt,
+                    name: effectiveEvent.title,
+                    caption: buildAutoImageCaption({
+                      type: 'event',
+                      customAlt: effectiveEvent.imageAlt,
+                      title: effectiveEvent.title,
+                      category: effectiveEvent.category,
+                      location: effectiveEvent.location,
+                      summary: effectiveEvent.description
+                    }),
+                    pageUrl: `${window.location.origin}/events/${effectiveEvent.slug || effectiveEvent.id}`,
+                    representativeOfPage: true
+                  })
+                ]
+              }
+            : {}),
           location: {
             '@type': 'Place',
             name: effectiveEvent.location,
@@ -184,7 +195,6 @@ export const EventsPage: React.FC = () => {
             '@type': 'ListItem',
             position: idx + 1,
             name: e.title,
-            image: resolvePublicImageUrl(e.coverImage || e.image, window.location.origin, { allowDataUrl: false }) || undefined,
             url: `${window.location.origin}/events/${e.slug || e.id}`
           }))
         }
@@ -222,6 +232,9 @@ export const EventsPage: React.FC = () => {
     setSelectedEvent(evt);
     setActivePage('events', evt.slug || evt.id);
     initFormStateForEvent(evt);
+    if (!focusRegistration) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const closeEventModal = () => {
@@ -230,6 +243,7 @@ export const EventsPage: React.FC = () => {
     setSelectedEvent(null);
     setActivePage('events', null);
     setRsvpResult(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const updateAnswer = (fieldId: string, val: string | string[] | boolean) => {
@@ -489,9 +503,202 @@ export const EventsPage: React.FC = () => {
     );
   };
 
-  const selectedCap = Number(selectedEvent?.capacity || 0);
-  const selectedReg = Number(selectedEvent?.registeredCount || 0);
+  const selectedCap = Number(effectiveEvent?.capacity || 0);
+  const selectedReg = Number(effectiveEvent?.registeredCount || 0);
   const selectedIsFull = selectedCap > 0 && selectedReg >= selectedCap;
+
+  if (effectiveEvent) {
+    const rawDetailImg = (effectiveEvent.coverImage || effectiveEvent.image || '').trim();
+    const detailImg = rawDetailImg ? (rawDetailImg.startsWith('uploads/') ? `/${rawDetailImg}` : rawDetailImg) : null;
+
+    return (
+      <div className="pb-20">
+        <section className="bg-slate-900 text-white py-12 border-b border-slate-800">
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 space-y-4">
+            <button
+              type="button"
+              onClick={closeEventModal}
+              className="inline-flex items-center gap-2 text-xs font-semibold text-amber-300 hover:text-amber-200 transition-colors cursor-pointer"
+            >
+              <span>← Back to Events Calendar</span>
+            </button>
+            <p className="text-xs font-semibold text-amber-300 uppercase tracking-wider">
+              {effectiveEvent.category} · {effectiveEvent.status}
+            </p>
+            <h1 className="text-2xl sm:text-4xl font-serif font-bold text-white leading-tight text-balance">
+              {effectiveEvent.title}
+            </h1>
+          </div>
+        </section>
+
+        <article className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 space-y-6">
+          {detailImg && (
+            <figure itemScope itemType="https://schema.org/ImageObject" className="w-full">
+              <meta itemProp="name" content={effectiveEvent.title} />
+              <div className="rounded-2xl overflow-hidden bg-slate-100 flex items-center justify-center shadow-md">
+                <img
+                  itemProp="contentUrl"
+                  src={detailImg}
+                  alt={buildAutoImageAlt({
+                    type: 'event',
+                    customAlt: effectiveEvent.imageAlt,
+                    title: effectiveEvent.title,
+                    category: effectiveEvent.category,
+                    location: effectiveEvent.location
+                  })}
+                  title={`${effectiveEvent.title} — NexGen Council`}
+                  loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onLoad={() => {
+                    if (jumpedAtRef.current && Date.now() - jumpedAtRef.current < 1500) {
+                      registrationSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                  }}
+                  onError={(e) => {
+                    const container = e.currentTarget.closest('figure');
+                    if (container) container.style.display = 'none';
+                  }}
+                  className="w-full h-auto block object-contain"
+                />
+              </div>
+              <figcaption itemProp="caption" className="text-xs font-serif italic text-slate-500 mt-2">
+                {effectiveEvent.title} — {effectiveEvent.category} ({effectiveEvent.location}) | NexGen Council
+              </figcaption>
+            </figure>
+          )}
+
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-xs space-y-6">
+            <div className="space-y-2.5 text-xs text-slate-600 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-indigo-900 shrink-0" />
+                <span>Date: <strong>{effectiveEvent.date}</strong></span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Clock className="w-4 h-4 text-indigo-900 shrink-0" />
+                <span>Time: <strong>{effectiveEvent.time}</strong></span>
+              </div>
+              <div className="flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-indigo-900 shrink-0" />
+                <span>Location: <strong>{effectiveEvent.location}</strong></span>
+              </div>
+              {effectiveEvent.showCapacity !== false && (
+                <div className="pt-1 border-t border-slate-200">
+                  {renderCapacityBlock(effectiveEvent)}
+                </div>
+              )}
+            </div>
+
+            <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line break-words">
+              {effectiveEvent.description}
+            </p>
+
+            {/* Dynamic Admin-Designed Registration Form or Confirmation */}
+            {effectiveEvent.status === 'Upcoming' && (() => {
+              const activeForm = resolveEventRegistrationForm(effectiveEvent);
+              if (activeForm.enabled === false) {
+                return (
+                  <div ref={registrationSectionRef} className="border-t border-slate-200 pt-5 scroll-mt-4">
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-slate-700 text-xs text-center space-y-1">
+                      <p className="font-semibold text-sm text-slate-900">Registration Closed Online</p>
+                      <p>Online registration for this gathering is currently paused by the event organizer.</p>
+                    </div>
+                  </div>
+                );
+              }
+
+              return (
+                <div ref={registrationSectionRef} className="border-t border-slate-200 pt-5 scroll-mt-4">
+                  {rsvpResult ? (
+                    <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs space-y-3 text-center">
+                      <CheckCircle2 className="w-7 h-7 text-emerald-600 mx-auto" />
+                      <div className="space-y-1">
+                        <p className="font-bold text-sm">
+                          {rsvpResult.status === 'waitlisted' ? 'Added to Priority Waitlist' : 'Delegate Registration Confirmed'}
+                        </p>
+                        <p className="text-emerald-900/90 leading-relaxed max-w-md mx-auto">
+                          {rsvpResult.message}
+                        </p>
+                      </div>
+                      {rsvpResult.code && (
+                        <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-emerald-200 text-slate-900 shadow-xs">
+                          <span className="text-[11px] text-slate-500">Pass Code:</span>
+                          <code className="font-mono font-bold text-xs tracking-wide">{rsvpResult.code}</code>
+                          <button
+                            type="button"
+                            onClick={() => copyRegistrationCode(rsvpResult.code!)}
+                            className="p-1 rounded-md hover:bg-slate-100 text-slate-600 cursor-pointer"
+                            title="Copy pass code"
+                          >
+                            {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : selectedIsFull && !effectiveEvent.waitlistEnabled ? (
+                    <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs text-center space-y-1">
+                      <p className="font-semibold text-sm">Delegate Capacity Reached</p>
+                      <p>All {selectedCap} seats for this session are currently filled.</p>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleRsvpSubmit} className="space-y-4">
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <FileText className="w-4 h-4 text-indigo-800 shrink-0" />
+                          <h2 className="text-base font-serif font-bold text-slate-900">
+                            {selectedIsFull && effectiveEvent.waitlistEnabled
+                              ? 'Session Full — Join Priority Waitlist'
+                              : activeForm.formTitle || 'Delegate Registration Form'}
+                          </h2>
+                        </div>
+                        {activeForm.formSubtitle && (
+                          <p className="text-[11px] text-slate-500 leading-relaxed">
+                            {activeForm.formSubtitle}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        {activeForm.fields.map(field => renderDynamicField(field))}
+                      </div>
+
+                      {activeForm.requireTermsAgreement && (
+                        <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={termsAccepted}
+                            onChange={e => setTermsAccepted(e.target.checked)}
+                            className="mt-0.5 w-4 h-4 rounded text-indigo-950"
+                          />
+                          <span className="text-[11px] text-slate-700 leading-snug">
+                            {activeForm.termsText ||
+                              'I confirm the details provided are accurate and agree to abide by the NexGen Council event guidelines.'}
+                            <span className="text-rose-600 ml-0.5">*</span>
+                          </span>
+                        </label>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={submittingRsvp}
+                        className="w-full py-2.5 bg-indigo-950 hover:bg-indigo-900 text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer shadow-xs disabled:opacity-50"
+                      >
+                        {submittingRsvp
+                          ? 'Recording Registration...'
+                          : selectedIsFull && effectiveEvent.waitlistEnabled
+                          ? 'Join Event Waitlist'
+                          : activeForm.submitButtonLabel || 'Confirm Delegate Registration'}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        </article>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-12 pb-20">
@@ -569,13 +776,17 @@ export const EventsPage: React.FC = () => {
               const evtCover = rawImg ? (rawImg.startsWith('uploads/') ? `/${rawImg}` : rawImg) : null;
 
               return (
-                <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs hover:shadow-lg transition-all flex flex-col">
+                <article className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs hover:shadow-lg transition-all flex flex-col">
                   {evtCover && (
-                    <div
+                    <figure
+                      itemScope
+                      itemType="https://schema.org/ImageObject"
                       onClick={() => openEventModal(evt)}
-                      className="w-full overflow-hidden bg-slate-100 relative flex items-center justify-center cursor-pointer group"
+                      className="w-full overflow-hidden bg-slate-100 relative flex items-center justify-center cursor-pointer group m-0"
                     >
+                      <meta itemProp="name" content={evt.title} />
                       <img
+                        itemProp="contentUrl"
                         src={evtCover}
                         alt={buildAutoImageAlt({
                           type: 'event',
@@ -589,12 +800,15 @@ export const EventsPage: React.FC = () => {
                         decoding="async"
                         referrerPolicy="no-referrer"
                         onError={(e) => {
-                          const container = e.currentTarget.parentElement;
+                          const container = e.currentTarget.closest('figure');
                           if (container) container.style.display = 'none';
                         }}
                         className="w-full h-auto block object-contain group-hover:scale-[1.02] transition-transform duration-500"
                       />
-                    </div>
+                      <figcaption itemProp="caption" className="sr-only">
+                        {evt.title} — {evt.category} | NexGen Council
+                      </figcaption>
+                    </figure>
                   )}
 
                   <div className="p-6 flex flex-col space-y-4">
@@ -650,222 +864,12 @@ export const EventsPage: React.FC = () => {
                       )}
                     </div>
                   </div>
-                </div>
+                </article>
               );
             }}
           />
         )}
       </section>
-
-      {/* Event Details & RSVP Modal */}
-      {selectedEvent && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-hidden"
-          onClick={closeEventModal}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="events-page-modal-title"
-        >
-          <div
-            className="bg-white rounded-3xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl relative animate-in fade-in zoom-in-95"
-            onClick={e => e.stopPropagation()}
-          >
-            {/* Sticky Header */}
-            <div className="px-6 sm:px-8 pt-6 pb-4 border-b border-slate-100 flex items-start justify-between gap-4 shrink-0 bg-white">
-              <div className="space-y-1 min-w-0">
-                <p className="text-xs font-semibold text-amber-700 uppercase tracking-wider">
-                  {selectedEvent.category} · {selectedEvent.status}
-                </p>
-                <h3 id="events-page-modal-title" className="text-xl sm:text-2xl font-serif font-bold text-slate-900 leading-snug">
-                  {selectedEvent.title}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={closeEventModal}
-                className="text-slate-500 hover:text-slate-900 hover:bg-slate-100 p-2 rounded-full cursor-pointer shrink-0 transition-colors"
-                aria-label="Close modal"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Scrollable Body */}
-            <div className="flex-1 overflow-y-auto px-6 sm:px-8 py-5 space-y-5 overscroll-contain">
-              {(() => {
-                const rawModalImg = (selectedEvent.coverImage || selectedEvent.image || '').trim();
-                const modalImg = rawModalImg ? (rawModalImg.startsWith('uploads/') ? `/${rawModalImg}` : rawModalImg) : null;
-                if (!modalImg) return null;
-                return (
-                  <div className="rounded-2xl overflow-hidden bg-slate-100 flex items-center justify-center">
-                    <img
-                      src={modalImg}
-                      alt={buildAutoImageAlt({
-                        type: 'event',
-                        customAlt: selectedEvent.imageAlt,
-                        title: selectedEvent.title,
-                        category: selectedEvent.category,
-                        location: selectedEvent.location
-                      })}
-                      title={`${selectedEvent.title} — NexGen Council`}
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                      onLoad={() => {
-                        if (jumpedAtRef.current && Date.now() - jumpedAtRef.current < 1500) {
-                          registrationSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                        }
-                      }}
-                      onError={(e) => {
-                        const container = e.currentTarget.parentElement;
-                        if (container) container.style.display = 'none';
-                      }}
-                      className="w-full h-auto block object-contain"
-                    />
-                  </div>
-                );
-              })()}
-
-              <div className="space-y-2.5 text-xs text-slate-600 bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                <div className="flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-indigo-900 shrink-0" />
-                  <span>Date: <strong>{selectedEvent.date}</strong></span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Clock className="w-4 h-4 text-indigo-900 shrink-0" />
-                  <span>Time: <strong>{selectedEvent.time}</strong></span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-indigo-900 shrink-0" />
-                  <span>Location: <strong>{selectedEvent.location}</strong></span>
-                </div>
-                {selectedEvent.showCapacity !== false && (
-                  <div className="pt-1 border-t border-slate-200">
-                    {renderCapacityBlock(selectedEvent)}
-                  </div>
-                )}
-              </div>
-
-              <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line break-words">
-                {selectedEvent.description}
-              </p>
-
-              {/* Dynamic Admin-Designed Registration Form or Confirmation */}
-              {selectedEvent.status === 'Upcoming' && (() => {
-                const activeForm = resolveEventRegistrationForm(selectedEvent);
-                if (activeForm.enabled === false) {
-                  return (
-                    <div ref={registrationSectionRef} className="border-t border-slate-200 pt-4 scroll-mt-4">
-                      <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-slate-700 text-xs text-center space-y-1">
-                        <p className="font-semibold text-sm text-slate-900">Registration Closed Online</p>
-                        <p>Online registration for this gathering is currently paused by the event organizer.</p>
-                      </div>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div ref={registrationSectionRef} className="border-t border-slate-200 pt-4 scroll-mt-4">
-                    {rsvpResult ? (
-                      <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs space-y-3 text-center">
-                        <CheckCircle2 className="w-7 h-7 text-emerald-600 mx-auto" />
-                        <div className="space-y-1">
-                          <p className="font-bold text-sm">
-                            {rsvpResult.status === 'waitlisted' ? 'Added to Priority Waitlist' : 'Delegate Registration Confirmed'}
-                          </p>
-                          <p className="text-emerald-900/90 leading-relaxed max-w-md mx-auto">
-                            {rsvpResult.message}
-                          </p>
-                        </div>
-                        {rsvpResult.code && (
-                          <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-emerald-200 text-slate-900 shadow-xs">
-                            <span className="text-[11px] text-slate-500">Pass Code:</span>
-                            <code className="font-mono font-bold text-xs tracking-wide">{rsvpResult.code}</code>
-                            <button
-                              type="button"
-                              onClick={() => copyRegistrationCode(rsvpResult.code!)}
-                              className="p-1 rounded-md hover:bg-slate-100 text-slate-600 cursor-pointer"
-                              title="Copy pass code"
-                            >
-                              {copiedCode ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    ) : selectedIsFull && !selectedEvent.waitlistEnabled ? (
-                      <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs text-center space-y-1">
-                        <p className="font-semibold text-sm">Delegate Capacity Reached</p>
-                        <p>All {selectedCap} seats for this session are currently filled.</p>
-                      </div>
-                    ) : (
-                      <form onSubmit={handleRsvpSubmit} className="space-y-4">
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <FileText className="w-4 h-4 text-indigo-800 shrink-0" />
-                            <h4 className="text-sm font-serif font-bold text-slate-900">
-                              {selectedIsFull && selectedEvent.waitlistEnabled
-                                ? 'Session Full — Join Priority Waitlist'
-                                : activeForm.formTitle || 'Delegate Registration Form'}
-                            </h4>
-                          </div>
-                          {activeForm.formSubtitle && (
-                            <p className="text-[11px] text-slate-500 leading-relaxed">
-                              {activeForm.formSubtitle}
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                          {activeForm.fields.map(field => renderDynamicField(field))}
-                        </div>
-
-                        {activeForm.requireTermsAgreement && (
-                          <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={termsAccepted}
-                              onChange={e => setTermsAccepted(e.target.checked)}
-                              className="mt-0.5 w-4 h-4 rounded text-indigo-950"
-                            />
-                            <span className="text-[11px] text-slate-700 leading-snug">
-                              {activeForm.termsText ||
-                                'I confirm the details provided are accurate and agree to abide by the NexGen Council event guidelines.'}
-                              <span className="text-rose-600 ml-0.5">*</span>
-                            </span>
-                          </label>
-                        )}
-
-                        <button
-                          type="submit"
-                          disabled={submittingRsvp}
-                          className="w-full py-2.5 bg-indigo-950 hover:bg-indigo-900 text-white rounded-xl text-xs font-semibold transition-colors cursor-pointer shadow-xs disabled:opacity-50"
-                        >
-                          {submittingRsvp
-                            ? 'Recording Registration...'
-                            : selectedIsFull && selectedEvent.waitlistEnabled
-                            ? 'Join Event Waitlist'
-                            : activeForm.submitButtonLabel || 'Confirm Delegate Registration'}
-                        </button>
-                      </form>
-                    )}
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Sticky Footer */}
-            <div className="px-6 sm:px-8 py-4 border-t border-slate-100 flex items-center justify-end shrink-0 bg-slate-50/70">
-              <button
-                type="button"
-                onClick={closeEventModal}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-200/70 rounded-lg cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
