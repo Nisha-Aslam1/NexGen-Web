@@ -34,6 +34,11 @@ export type ActivePage =
   | 'donate'
   | 'faq'
   | 'terms'
+  | 'privacy'
+  | 'cookies'
+  | 'safeguarding'
+  | 'donation-policy'
+  | 'disclaimer'
   | 'admin-login'
   | 'admin'
   | 'room'
@@ -181,6 +186,11 @@ export function parsePathname(pathname: string, hash?: string): {
   if (clean === '/donate' || clean === '/donation' || clean === '/support-us') return { page: 'donate' };
   if (clean === '/faq' || clean === '/faqs' || clean === '/help') return { page: 'faq' };
   if (clean === '/terms' || clean === '/terms-and-conditions' || clean === '/license' || clean === '/terms-of-service') return { page: 'terms' };
+  if (clean === '/privacy' || clean === '/privacy-policy' || clean === '/data-protection') return { page: 'privacy' };
+  if (clean === '/cookies' || clean === '/cookie-policy') return { page: 'cookies' };
+  if (clean === '/safeguarding' || clean === '/safeguarding-policy' || clean === '/code-of-conduct' || clean === '/protection-policy') return { page: 'safeguarding' };
+  if (clean === '/donation-policy' || clean === '/refund-policy' || clean === '/donations-policy' || clean === '/payment-policy') return { page: 'donation-policy' };
+  if (clean === '/disclaimer' || clean === '/legal' || clean === '/legal-disclaimer' || clean === '/governance-notice') return { page: 'disclaimer' };
   if (clean === '/admin-login' || clean === '/login') return { page: 'admin-login' };
   if (clean === '/admin/meetings') return { page: 'admin', adminTab: 'meetings' };
   if (clean === '/admin/memberships') return { page: 'admin', adminTab: 'memberships' };
@@ -224,6 +234,11 @@ export function getPathForPage(
   if (page === 'donate') return '/donate';
   if (page === 'faq') return '/faq';
   if (page === 'terms') return '/terms';
+  if (page === 'privacy') return '/privacy';
+  if (page === 'cookies') return '/cookies';
+  if (page === 'safeguarding') return '/safeguarding';
+  if (page === 'donation-policy') return '/donation-policy';
+  if (page === 'disclaimer') return '/disclaimer';
   if (page === 'admin-login') return '/admin-login';
   if (page === 'admin') return '/admin';
   if (page === 'meetings') return '/meetings';

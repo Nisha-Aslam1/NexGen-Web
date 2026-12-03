@@ -1405,6 +1405,206 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     };
   }
 
+  // Handle Privacy Policy
+  if (cleanPath === '/privacy' || cleanPath === '/privacy-policy' || cleanPath === '/data-protection') {
+    const privacyTitle = `Privacy Policy & Data Protection | ${orgName}`;
+    const privacyDesc =
+      'Official Privacy Policy detailing personal data collection, verification credentials, donor confidentiality, and member privacy protections at NexGen Council.';
+    const privacyUrl = `${siteUrl}/privacy`;
+    return {
+      title: privacyTitle,
+      description: privacyDesc,
+      canonicalUrl: privacyUrl,
+      ogType: 'website',
+      ogImage: `${siteUrl}/banner.png`,
+      ogImageAlt: 'NexGen Council Privacy Policy',
+      keywords: [...CORE_NEXGEN_KEYWORDS, 'NexGen privacy policy', 'NGO data protection', 'donor privacy'],
+      noscriptImages: [],
+      jsonLd: [
+        orgSchema,
+        websiteSchema,
+        {
+          '@context': 'https://schema.org',
+          '@type': 'WebPage',
+          '@id': `${privacyUrl}#webpage`,
+          url: privacyUrl,
+          name: privacyTitle,
+          description: privacyDesc,
+          inLanguage: 'en',
+          isPartOf: { '@id': `${siteUrl}/#website` },
+          about: { '@id': `${siteUrl}/#organization` }
+        },
+        createBreadcrumbs([
+          { name: 'Home', url: `${siteUrl}/` },
+          { name: 'Privacy Policy', url: privacyUrl }
+        ])
+      ]
+    };
+  }
+
+  // Handle Safeguarding & Code of Conduct
+  if (
+    cleanPath === '/safeguarding' ||
+    cleanPath === '/safeguarding-policy' ||
+    cleanPath === '/code-of-conduct' ||
+    cleanPath === '/protection-policy'
+  ) {
+    const safeTitle = `Safeguarding, Women & Youth Protection Policy | ${orgName}`;
+    const safeDesc =
+      'Zero-tolerance safeguarding charter, ethical code of conduct, online meeting protection, and confidential reporting pathways at NexGen Council.';
+    const safeUrl = `${siteUrl}/safeguarding`;
+    return {
+      title: safeTitle,
+      description: safeDesc,
+      canonicalUrl: safeUrl,
+      ogType: 'website',
+      ogImage: `${siteUrl}/banner.png`,
+      ogImageAlt: 'NexGen Council Safeguarding Policy',
+      keywords: [...CORE_NEXGEN_KEYWORDS, 'NGO safeguarding policy', 'youth protection', 'women safety charter'],
+      noscriptImages: [],
+      jsonLd: [
+        orgSchema,
+        websiteSchema,
+        {
+          '@context': 'https://schema.org',
+          '@type': 'WebPage',
+          '@id': `${safeUrl}#webpage`,
+          url: safeUrl,
+          name: safeTitle,
+          description: safeDesc,
+          inLanguage: 'en',
+          isPartOf: { '@id': `${siteUrl}/#website` },
+          about: { '@id': `${siteUrl}/#organization` }
+        },
+        createBreadcrumbs([
+          { name: 'Home', url: `${siteUrl}/` },
+          { name: 'Safeguarding Policy', url: safeUrl }
+        ])
+      ]
+    };
+  }
+
+  // Handle Donation & Refund Policy
+  if (
+    cleanPath === '/donation-policy' ||
+    cleanPath === '/refund-policy' ||
+    cleanPath === '/donations-policy' ||
+    cleanPath === '/payment-policy'
+  ) {
+    const donPolicyTitle = `Donation, Membership Fee & Refund Policy | ${orgName}`;
+    const donPolicyDesc =
+      'Transparent financial guidelines, verified payment channels, receipt verification, and 7-day refund policy for donations and membership fees at NexGen Council.';
+    const donPolicyUrl = `${siteUrl}/donation-policy`;
+    return {
+      title: donPolicyTitle,
+      description: donPolicyDesc,
+      canonicalUrl: donPolicyUrl,
+      ogType: 'website',
+      ogImage: `${siteUrl}/banner.png`,
+      ogImageAlt: 'NexGen Council Donation and Refund Policy',
+      keywords: [...CORE_NEXGEN_KEYWORDS, 'NGO donation policy', 'refund policy', 'verified payment channels'],
+      noscriptImages: [],
+      jsonLd: [
+        orgSchema,
+        websiteSchema,
+        {
+          '@context': 'https://schema.org',
+          '@type': 'WebPage',
+          '@id': `${donPolicyUrl}#webpage`,
+          url: donPolicyUrl,
+          name: donPolicyTitle,
+          description: donPolicyDesc,
+          inLanguage: 'en',
+          isPartOf: { '@id': `${siteUrl}/#website` },
+          about: { '@id': `${siteUrl}/#organization` }
+        },
+        createBreadcrumbs([
+          { name: 'Home', url: `${siteUrl}/` },
+          { name: 'Donation & Refund Policy', url: donPolicyUrl }
+        ])
+      ]
+    };
+  }
+
+  // Handle Cookie Policy
+  if (cleanPath === '/cookies' || cleanPath === '/cookie-policy') {
+    const cookieTitle = `Cookie & Browser Storage Policy | ${orgName}`;
+    const cookieDesc =
+      'Explanation of essential security cookies, local session preferences, and privacy-preserving analytics used on NexGen Council.';
+    const cookieUrl = `${siteUrl}/cookies`;
+    return {
+      title: cookieTitle,
+      description: cookieDesc,
+      canonicalUrl: cookieUrl,
+      ogType: 'website',
+      ogImage: `${siteUrl}/banner.png`,
+      ogImageAlt: 'NexGen Council Cookie Policy',
+      keywords: [...CORE_NEXGEN_KEYWORDS, 'cookie policy', 'browser storage'],
+      noscriptImages: [],
+      jsonLd: [
+        orgSchema,
+        websiteSchema,
+        {
+          '@context': 'https://schema.org',
+          '@type': 'WebPage',
+          '@id': `${cookieUrl}#webpage`,
+          url: cookieUrl,
+          name: cookieTitle,
+          description: cookieDesc,
+          inLanguage: 'en',
+          isPartOf: { '@id': `${siteUrl}/#website` },
+          about: { '@id': `${siteUrl}/#organization` }
+        },
+        createBreadcrumbs([
+          { name: 'Home', url: `${siteUrl}/` },
+          { name: 'Cookie Policy', url: cookieUrl }
+        ])
+      ]
+    };
+  }
+
+  // Handle Verification & Legal Disclaimer
+  if (
+    cleanPath === '/disclaimer' ||
+    cleanPath === '/legal' ||
+    cleanPath === '/legal-disclaimer' ||
+    cleanPath === '/governance-notice'
+  ) {
+    const discTitle = `Verification Policy & Legal Disclaimer | ${orgName}`;
+    const discDesc =
+      'Official credential authenticity standards, non-partisan civil charter notice, and external links disclaimer for NexGen Council.';
+    const discUrl = `${siteUrl}/disclaimer`;
+    return {
+      title: discTitle,
+      description: discDesc,
+      canonicalUrl: discUrl,
+      ogType: 'website',
+      ogImage: `${siteUrl}/banner.png`,
+      ogImageAlt: 'NexGen Council Legal Disclaimer',
+      keywords: [...CORE_NEXGEN_KEYWORDS, 'legal disclaimer', 'certificate verification policy', 'civil charter'],
+      noscriptImages: [],
+      jsonLd: [
+        orgSchema,
+        websiteSchema,
+        {
+          '@context': 'https://schema.org',
+          '@type': 'WebPage',
+          '@id': `${discUrl}#webpage`,
+          url: discUrl,
+          name: discTitle,
+          description: discDesc,
+          inLanguage: 'en',
+          isPartOf: { '@id': `${siteUrl}/#website` },
+          about: { '@id': `${siteUrl}/#organization` }
+        },
+        createBreadcrumbs([
+          { name: 'Home', url: `${siteUrl}/` },
+          { name: 'Verification & Disclaimer', url: discUrl }
+        ])
+      ]
+    };
+  }
+
   // Handle Meeting Room / Conferencing (/meeting/:slug, /room/:code) - STRICTLY PRIVATE / NOINDEX
   if (
     cleanPath.startsWith('/meeting/') ||
@@ -1617,6 +1817,36 @@ export function generateSitemapXml(siteUrl: string): string {
     {
       url: `${siteUrl}/terms`,
       priority: '0.8',
+      changefreq: 'monthly',
+      lastmod: currentDate
+    },
+    {
+      url: `${siteUrl}/privacy`,
+      priority: '0.7',
+      changefreq: 'monthly',
+      lastmod: currentDate
+    },
+    {
+      url: `${siteUrl}/safeguarding`,
+      priority: '0.7',
+      changefreq: 'monthly',
+      lastmod: currentDate
+    },
+    {
+      url: `${siteUrl}/donation-policy`,
+      priority: '0.7',
+      changefreq: 'monthly',
+      lastmod: currentDate
+    },
+    {
+      url: `${siteUrl}/cookies`,
+      priority: '0.6',
+      changefreq: 'monthly',
+      lastmod: currentDate
+    },
+    {
+      url: `${siteUrl}/disclaimer`,
+      priority: '0.7',
       changefreq: 'monthly',
       lastmod: currentDate
     }
@@ -1891,6 +2121,12 @@ Allow: /contact
 Allow: /donate
 Allow: /faq
 Allow: /faqs
+Allow: /terms
+Allow: /privacy
+Allow: /safeguarding
+Allow: /donation-policy
+Allow: /cookies
+Allow: /disclaimer
 Allow: /assets/
 Allow: /uploads/
 Allow: /*.jpg

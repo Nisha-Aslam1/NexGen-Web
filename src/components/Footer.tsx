@@ -74,6 +74,8 @@ export const Footer: React.FC = () => {
     { label: 'News & Announcements', page: 'news' },
     { label: 'Council Video Meetings', page: 'meetings' },
     { label: 'Help & FAQs', page: 'faq' },
+    { label: 'Privacy Policy', page: 'privacy' },
+    { label: 'Safeguarding Policy', page: 'safeguarding' },
     { label: 'Terms & Media Licensing', page: 'terms' }
   ];
 
@@ -374,10 +376,50 @@ export const Footer: React.FC = () => {
             <span aria-hidden="true" className="hidden sm:inline text-slate-700">·</span>
             <button
               type="button"
+              onClick={() => navigate('privacy')}
+              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
+            >
+              Privacy Policy
+            </button>
+            <span aria-hidden="true" className="text-slate-700">·</span>
+            <button
+              type="button"
               onClick={() => navigate('terms')}
               className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
             >
-              Terms &amp; Media Licensing
+              Terms &amp; Licensing
+            </button>
+            <span aria-hidden="true" className="text-slate-700">·</span>
+            <button
+              type="button"
+              onClick={() => navigate('safeguarding')}
+              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
+            >
+              Safeguarding
+            </button>
+            <span aria-hidden="true" className="text-slate-700">·</span>
+            <button
+              type="button"
+              onClick={() => navigate('donation-policy')}
+              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
+            >
+              Donation &amp; Refund Policy
+            </button>
+            <span aria-hidden="true" className="text-slate-700">·</span>
+            <button
+              type="button"
+              onClick={() => navigate('cookies')}
+              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
+            >
+              Cookie Policy
+            </button>
+            <span aria-hidden="true" className="text-slate-700">·</span>
+            <button
+              type="button"
+              onClick={() => navigate('disclaimer')}
+              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
+            >
+              Legal Disclaimer
             </button>
           </div>
 

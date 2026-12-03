@@ -21,6 +21,11 @@ const ContactPage = lazy(() => import('./components/public/ContactPage.tsx').the
 const DonatePage = lazy(() => import('./components/public/DonatePage.tsx').then(m => ({ default: m.DonatePage })));
 const FaqPage = lazy(() => import('./components/public/FaqPage.tsx').then(m => ({ default: m.FaqPage })));
 const TermsPage = lazy(() => import('./components/public/TermsPage.tsx').then(m => ({ default: m.TermsPage })));
+const PrivacyPolicyPage = lazy(() => import('./components/public/PrivacyPolicyPage.tsx').then(m => ({ default: m.PrivacyPolicyPage })));
+const CookiePolicyPage = lazy(() => import('./components/public/CookiePolicyPage.tsx').then(m => ({ default: m.CookiePolicyPage })));
+const SafeguardingPage = lazy(() => import('./components/public/SafeguardingPage.tsx').then(m => ({ default: m.SafeguardingPage })));
+const DonationPolicyPage = lazy(() => import('./components/public/DonationPolicyPage.tsx').then(m => ({ default: m.DonationPolicyPage })));
+const DisclaimerPage = lazy(() => import('./components/public/DisclaimerPage.tsx').then(m => ({ default: m.DisclaimerPage })));
 const VolunteerForm = lazy(() => import('./components/public/VolunteerForm.tsx').then(m => ({ default: m.VolunteerForm })));
 const MembershipForm = lazy(() => import('./components/public/MembershipForm.tsx').then(m => ({ default: m.MembershipForm })));
 const TrackApplication = lazy(() => import('./components/public/TrackApplication.tsx').then(m => ({ default: m.TrackApplication })));
@@ -191,6 +196,11 @@ const AppContent: React.FC = () => {
           {activePage === 'donate' && <DonatePage />}
           {activePage === 'faq' && <FaqPage />}
           {activePage === 'terms' && <TermsPage />}
+          {activePage === 'privacy' && <PrivacyPolicyPage />}
+          {activePage === 'cookies' && <CookiePolicyPage />}
+          {activePage === 'safeguarding' && <SafeguardingPage />}
+          {activePage === 'donation-policy' && <DonationPolicyPage />}
+          {activePage === 'disclaimer' && <DisclaimerPage />}
           {(activePage === 'volunteer' || activePage === 'volunteer-apply') && <VolunteerForm />}
           {(activePage === 'membership' || activePage === 'membership-apply') && <MembershipForm />}
           {(activePage === 'track' || activePage === 'track-application') && <TrackApplication />}

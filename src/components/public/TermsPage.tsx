@@ -15,6 +15,7 @@ import {
   Globe2,
   AlertCircle
 } from 'lucide-react';
+import { LegalNavStrip } from './LegalNavStrip.tsx';
 
 export const TermsPage: React.FC = () => {
   const { setActivePage, settings } = useApp();
@@ -96,6 +97,8 @@ export const TermsPage: React.FC = () => {
             Effective Date: January 1, 2026 · Last Verified: November 27, 2026
           </p>
         </div>
+
+        <LegalNavStrip activeLegalPage="terms" />
 
         {/* Quick Jump Navigation */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-white rounded-2xl border border-slate-200/80 shadow-xs text-xs font-semibold">
