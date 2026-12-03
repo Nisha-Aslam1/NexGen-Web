@@ -206,6 +206,28 @@ export const SupportWidget: React.FC = () => {
     } catch {}
   }, [chatMode]);
 
+  useEffect(() => {
+    const handleOpenSupport = (ev: Event) => {
+      const customEv = ev as CustomEvent<{ mode?: 'ai' | 'human' | 'ticket' }>;
+      const requestedMode = customEv.detail?.mode;
+      setIsOpen(true);
+      setAiError(null);
+      if (requestedMode === 'ticket') {
+        setActiveTab('ticket');
+        setTicketView('submit');
+      } else if (requestedMode === 'human') {
+        setActiveTab('ai');
+        if (chatMode !== 'human') {
+          setShowHandoffCard(true);
+        }
+      } else {
+        setActiveTab('ai');
+      }
+    };
+    window.addEventListener('nexgen:open-support', handleOpenSupport);
+    return () => window.removeEventListener('nexgen:open-support', handleOpenSupport);
+  }, [chatMode]);
+
   // Direct Human Helpdesk Ticket State
   const [ticketView, setTicketView] = useState<'submit' | 'lookup'>('submit');
   const [formData, setFormData] = useState({

@@ -10,7 +10,8 @@ import {
   Clock,
   ArrowRight,
   BookOpen,
-  Sparkles
+  Sparkles,
+  Lock
 } from 'lucide-react';
 import { Program } from '../../types.ts';
 import { NotFoundPage } from './NotFoundPage.tsx';
@@ -23,6 +24,7 @@ import {
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
 import { FormattedText } from '../shared/FormattedText.tsx';
 import { ProgramApplicationModal } from './ProgramApplicationModal.tsx';
+import { getProgramApplicationAvailability } from '../../lib/programFormDefaults.ts';
 
 export const ProgramsPage: React.FC = () => {
   const { programs, setActivePage, selectedProgramSlug, isLoadingPublicData } = useApp();
@@ -267,22 +269,64 @@ export const ProgramsPage: React.FC = () => {
               )}
             </div>
 
-            <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={closeProgramDetail}
-                className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
-              >
-                ← Back to Programs
-              </button>
-              <button
-                type="button"
-                onClick={() => setApplyingProgram(effectiveProgram)}
-                className="px-5 py-2.5 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors shadow-md cursor-pointer"
-              >
-                Apply for this Cohort
-              </button>
-            </div>
+            {(() => {
+              const avail = getProgramApplicationAvailability(effectiveProgram);
+              return (
+                <>
+                  {!avail.isOpen && avail.note && (
+                    <div
+                      className={`p-3.5 rounded-2xl border text-xs flex items-center gap-2 ${
+                        avail.isComingSoon
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : 'bg-slate-100 border-slate-200 text-slate-700'
+                      }`}
+                    >
+                      {avail.isComingSoon ? (
+                        <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                      ) : (
+                        <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+                      )}
+                      <span>{avail.note}</span>
+                    </div>
+                  )}
+
+                  <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={closeProgramDetail}
+                      className="px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                    >
+                      ← Back to Programs
+                    </button>
+                    {avail.isComingSoon ? (
+                      <span
+                        title={avail.note}
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold select-none"
+                      >
+                        <Clock className="w-3.5 h-3.5 text-amber-600" />
+                        <span>{avail.detailButtonLabel}</span>
+                      </span>
+                    ) : avail.isClosed ? (
+                      <span
+                        title={avail.note}
+                        className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-slate-100 text-slate-500 border border-slate-200 rounded-xl text-xs font-semibold select-none"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-slate-400" />
+                        <span>{avail.detailButtonLabel}</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setApplyingProgram(effectiveProgram)}
+                        className="px-5 py-2.5 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors shadow-md cursor-pointer"
+                      >
+                        {avail.detailButtonLabel}
+                      </button>
+                    )}
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </article>
 
@@ -434,7 +478,7 @@ export const ProgramsPage: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="pt-2 flex items-center justify-between">
+                  <div className="pt-2 flex items-center justify-between gap-2">
                     <button
                       onClick={() => {
                         setActiveModalProgram(prg);
@@ -445,12 +489,39 @@ export const ProgramsPage: React.FC = () => {
                     >
                       Curriculum &amp; Details →
                     </button>
-                    <button
-                      onClick={() => setApplyingProgram(prg)}
-                      className="px-3.5 py-2 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors cursor-pointer shadow-xs"
-                    >
-                      Enroll / Apply
-                    </button>
+                    {(() => {
+                      const avail = getProgramApplicationAvailability(prg);
+                      if (avail.isComingSoon) {
+                        return (
+                          <span
+                            title={avail.note}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold select-none"
+                          >
+                            <Clock className="w-3.5 h-3.5 text-amber-600" />
+                            <span>{avail.buttonLabel}</span>
+                          </span>
+                        );
+                      }
+                      if (avail.isClosed) {
+                        return (
+                          <span
+                            title={avail.note}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-100 text-slate-500 border border-slate-200 rounded-xl text-xs font-semibold select-none"
+                          >
+                            <Lock className="w-3.5 h-3.5 text-slate-400" />
+                            <span>{avail.buttonLabel}</span>
+                          </span>
+                        );
+                      }
+                      return (
+                        <button
+                          onClick={() => setApplyingProgram(prg)}
+                          className="px-3.5 py-2 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors cursor-pointer shadow-xs"
+                        >
+                          {avail.buttonLabel}
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
               </article>

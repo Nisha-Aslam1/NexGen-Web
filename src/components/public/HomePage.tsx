@@ -18,7 +18,9 @@ import {
   Layers,
   Compass,
   Maximize2,
-  X
+  X,
+  Headphones,
+  Lock
 } from 'lucide-react';
 import { Program, EventItem, TeamMember } from '../../types.ts';
 import { useDocumentSEO } from '../../lib/seo.ts';
@@ -30,13 +32,20 @@ import { LeaderProfileModal } from './LeaderProfileModal.tsx';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
 import { FormattedText } from '../shared/FormattedText.tsx';
 import { stripRichTextToPlain } from '../../lib/richText.ts';
+import { getProgramApplicationAvailability } from '../../lib/programFormDefaults.ts';
+import { ProgramApplicationModal } from './ProgramApplicationModal.tsx';
 
 export const HomePage: React.FC = () => {
   const { setActivePage, settings, programs, events, news, team } = useApp();
   const [selectedProgram, setSelectedProgram] = useState<Program | null>(null);
+  const [applyingProgram, setApplyingProgram] = useState<Program | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<EventItem | null>(null);
   const [selectedMember, setSelectedMember] = useState<TeamMember | null>(null);
   const [showPosterModal, setShowPosterModal] = useState(false);
+
+  const openHumanSupport = () => {
+    window.dispatchEvent(new CustomEvent('nexgen:open-support', { detail: { mode: 'human' } }));
+  };
 
   const canonicalBase =
     window.location.hostname === 'nexgencouncil.bond' || window.location.hostname === 'www.nexgencouncil.bond'
@@ -254,6 +263,15 @@ export const HomePage: React.FC = () => {
                 >
                   <span>Explore Programs</span>
                   <ArrowRight className="w-4 h-4 text-slate-500" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openHumanSupport}
+                  className="w-full sm:w-auto px-5 py-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-semibold text-sm rounded-xl shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
+                >
+                  <Headphones className="w-4 h-4 text-emerald-700" />
+                  <span>Get Help · Human Agent</span>
                 </button>
               </div>
 
@@ -536,22 +554,46 @@ export const HomePage: React.FC = () => {
                     </p>
                   </div>
 
-                  <div className="pt-4 border-t border-slate-100 flex items-center justify-between">
+                  <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-2">
                     <button
                       onClick={() => setSelectedProgram(prg)}
                       className="text-xs font-semibold text-indigo-950 hover:underline cursor-pointer"
                     >
                       View Curriculum →
                     </button>
-                    <button
-                      onClick={() => {
-                        setActivePage('volunteer');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      }}
-                      className="px-3 py-1.5 bg-indigo-950 text-white text-xs font-semibold rounded-lg hover:bg-indigo-900 transition-colors cursor-pointer"
-                    >
-                      Apply Now
-                    </button>
+                    {(() => {
+                      const avail = getProgramApplicationAvailability(prg);
+                      if (avail.isComingSoon) {
+                        return (
+                          <span
+                            title={avail.note}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold rounded-lg select-none"
+                          >
+                            <Clock className="w-3.5 h-3.5 text-amber-600" />
+                            <span>{avail.buttonLabel}</span>
+                          </span>
+                        );
+                      }
+                      if (avail.isClosed) {
+                        return (
+                          <span
+                            title={avail.note}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-slate-100 text-slate-500 border border-slate-200 text-xs font-semibold rounded-lg select-none"
+                          >
+                            <Lock className="w-3.5 h-3.5 text-slate-400" />
+                            <span>{avail.buttonLabel}</span>
+                          </span>
+                        );
+                      }
+                      return (
+                        <button
+                          onClick={() => setApplyingProgram(prg)}
+                          className="px-3 py-1.5 bg-indigo-950 text-white text-xs font-semibold rounded-lg hover:bg-indigo-900 transition-colors cursor-pointer"
+                        >
+                          {avail.buttonLabel}
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
               </article>
@@ -951,6 +993,14 @@ export const HomePage: React.FC = () => {
                 <span>Submit Volunteer Application</span>
               </button>
               <button
+                type="button"
+                onClick={openHumanSupport}
+                className="w-full sm:w-auto px-6 py-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm rounded-xl transition-all shadow-lg cursor-pointer flex items-center justify-center gap-2"
+              >
+                <Headphones className="w-4 h-4 text-slate-950" />
+                <span>Get Help · Human Agent</span>
+              </button>
+              <button
                 onClick={() => {
                   setActivePage('contact');
                   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1035,7 +1085,9 @@ export const HomePage: React.FC = () => {
               )}
 
               <div className="text-sm text-slate-700 leading-relaxed space-y-3">
-                <p className="whitespace-pre-line break-words">{selectedProgram.fullDescription}</p>
+                <div className="prose prose-slate max-w-none">
+                  <FormattedText content={selectedProgram.fullDescription} />
+                </div>
 
                 {selectedProgram.curriculumHighlights && selectedProgram.curriculumHighlights.length > 0 && (
                   <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 mt-4">
@@ -1064,17 +1116,44 @@ export const HomePage: React.FC = () => {
               >
                 Close
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedProgram(null);
-                  setActivePage('volunteer');
-                  window.scrollTo({ top: 0, behavior: 'smooth' });
-                }}
-                className="px-5 py-2.5 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors shadow-md cursor-pointer"
-              >
-                Apply for this Cohort
-              </button>
+              {(() => {
+                const avail = getProgramApplicationAvailability(selectedProgram);
+                if (avail.isComingSoon) {
+                  return (
+                    <span
+                      title={avail.note}
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-xl text-xs font-semibold select-none"
+                    >
+                      <Clock className="w-3.5 h-3.5 text-amber-600" />
+                      <span>{avail.detailButtonLabel}</span>
+                    </span>
+                  );
+                }
+                if (avail.isClosed) {
+                  return (
+                    <span
+                      title={avail.note}
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-slate-100 text-slate-500 border border-slate-200 rounded-xl text-xs font-semibold select-none"
+                    >
+                      <Lock className="w-3.5 h-3.5 text-slate-400" />
+                      <span>{avail.detailButtonLabel}</span>
+                    </span>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prgToApply = selectedProgram;
+                      setSelectedProgram(null);
+                      setApplyingProgram(prgToApply);
+                    }}
+                    className="px-5 py-2.5 bg-indigo-950 text-white rounded-xl text-xs font-semibold hover:bg-indigo-900 transition-colors shadow-md cursor-pointer"
+                  >
+                    {avail.detailButtonLabel}
+                  </button>
+                );
+              })()}
             </div>
           </div>
         </div>
@@ -1255,6 +1334,12 @@ export const HomePage: React.FC = () => {
         member={selectedMember}
         onClose={() => setSelectedMember(null)}
       />
+      {applyingProgram && (
+        <ProgramApplicationModal
+          program={applyingProgram}
+          onClose={() => setApplyingProgram(null)}
+        />
+      )}
     </div>
   );
 };

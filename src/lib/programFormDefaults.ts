@@ -253,3 +253,53 @@ export function resolveProgramRegistrationForm(
   }
   return cloneProgramFormConfig(DEFAULT_PROGRAM_REGISTRATION_FORM);
 }
+
+export function getProgramApplicationAvailability(
+  program?: Partial<Program> | null
+): {
+  mode: 'open' | 'coming_soon' | 'closed';
+  isOpen: boolean;
+  isComingSoon: boolean;
+  isClosed: boolean;
+  buttonLabel: string;
+  detailButtonLabel: string;
+  note: string;
+} {
+  const customLabel = (program?.applyButtonText || '').trim();
+  const customNote = (program?.applicationStatusNote || '').trim();
+  const rawStatus = program?.applicationStatus;
+
+  if (rawStatus === 'coming_soon') {
+    return {
+      mode: 'coming_soon',
+      isOpen: false,
+      isComingSoon: true,
+      isClosed: false,
+      buttonLabel: customLabel || 'Coming Soon',
+      detailButtonLabel: customLabel || 'Coming Soon',
+      note: customNote || 'Applications for this cohort are opening soon. Check back shortly!'
+    };
+  }
+
+  if (rawStatus === 'closed' || program?.registrationForm?.enabled === false) {
+    return {
+      mode: 'closed',
+      isOpen: false,
+      isComingSoon: false,
+      isClosed: true,
+      buttonLabel: customLabel || 'Applications Closed',
+      detailButtonLabel: customLabel || 'Applications Closed',
+      note: customNote || 'Applications for this program cohort are currently closed.'
+    };
+  }
+
+  return {
+    mode: 'open',
+    isOpen: true,
+    isComingSoon: false,
+    isClosed: false,
+    buttonLabel: customLabel || 'Enroll / Apply',
+    detailButtonLabel: customLabel || 'Apply for this Cohort',
+    note: customNote
+  };
+}

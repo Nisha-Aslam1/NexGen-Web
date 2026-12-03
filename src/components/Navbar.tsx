@@ -165,8 +165,6 @@ export const Navbar: React.FC = () => {
             <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 shrink-0">
               {navItems.map(item => {
                 const isActive = activePage === item.page || (item.page === 'membership' && activePage === 'membership-apply');
-                const isDonate = item.page === 'donate';
-                const isMembership = item.page === 'membership';
                 const responsiveVisibility = item.compactOverflow ? 'hidden xl:inline-flex' : 'inline-flex';
                 return (
                   <button
@@ -175,11 +173,7 @@ export const Navbar: React.FC = () => {
                     className={`${responsiveVisibility} items-center px-2 py-1.5 rounded-lg text-[12.5px] xl:text-[13px] font-medium tracking-tight transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                       isActive
                         ? 'bg-slate-100 text-indigo-950 font-semibold shadow-2xs'
-                        : isDonate
-                          ? 'text-emerald-800 hover:text-emerald-950 hover:bg-emerald-50 font-semibold'
-                          : isMembership
-                            ? 'text-indigo-800 hover:text-indigo-950 hover:bg-indigo-50 font-semibold'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
                     }`}
                   >
                     {item.label}

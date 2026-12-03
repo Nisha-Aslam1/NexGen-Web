@@ -3566,6 +3566,18 @@ class Database {
     if (out.registrationForm !== undefined) {
       out.registrationForm = this.sanitizeRegistrationFormConfig(out.registrationForm);
     }
+    if (out.applicationStatus !== undefined) {
+      out.applicationStatus =
+        out.applicationStatus === 'coming_soon' || out.applicationStatus === 'closed'
+          ? out.applicationStatus
+          : 'open';
+    }
+    if (typeof out.applyButtonText === 'string') {
+      out.applyButtonText = out.applyButtonText.trim().slice(0, 60);
+    }
+    if (typeof out.applicationStatusNote === 'string') {
+      out.applicationStatusNote = out.applicationStatusNote.trim().slice(0, 240);
+    }
     if (out.capacity !== undefined) {
       out.capacity = Math.max(0, Math.floor(Number(out.capacity) || 0));
     }
@@ -3640,7 +3652,7 @@ class Database {
       fieldLabels: Record<string, string>;
     }
   ): {
-    status: 'ok' | 'waitlisted' | 'full' | 'not_found' | 'duplicate';
+    status: 'ok' | 'waitlisted' | 'full' | 'not_found' | 'duplicate' | 'coming_soon' | 'closed';
     program?: Program;
     registration?: ProgramRegistration;
   } {
@@ -3652,6 +3664,12 @@ class Database {
     if (idx === -1) return { status: 'not_found' };
 
     const prg = this.data.programs[idx];
+    if (prg.applicationStatus === 'coming_soon') {
+      return { status: 'coming_soon', program: prg };
+    }
+    if (prg.applicationStatus === 'closed' || prg.registrationForm?.enabled === false) {
+      return { status: 'closed', program: prg };
+    }
     const cleanEmail = payload.email.trim().toLowerCase();
 
     const duplicate = (this.data.programRegistrations || []).find(

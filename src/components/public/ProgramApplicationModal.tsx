@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
-import { X, CheckCircle2, Sparkles, AlertCircle } from 'lucide-react';
+import { X, CheckCircle2, AlertCircle, Clock, Lock } from 'lucide-react';
 import { Program } from '../../types.ts';
-import { resolveProgramRegistrationForm } from '../../lib/programFormDefaults.ts';
+import {
+  resolveProgramRegistrationForm,
+  getProgramApplicationAvailability
+} from '../../lib/programFormDefaults.ts';
 import { FormattedText } from '../shared/FormattedText.tsx';
 
 interface ProgramApplicationModalProps {
@@ -14,6 +17,7 @@ export const ProgramApplicationModal: React.FC<ProgramApplicationModalProps> = (
   onClose
 }) => {
   const config = resolveProgramRegistrationForm(program);
+  const availability = getProgramApplicationAvailability(program);
   const [formData, setFormData] = useState<Record<string, any>>({});
   const [agreedToTerms, setAgreedToTerms] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -104,7 +108,38 @@ export const ProgramApplicationModal: React.FC<ProgramApplicationModalProps> = (
           </button>
         </div>
 
-        {successResult ? (
+        {!availability.isOpen ? (
+          <div className="space-y-5 text-center py-6">
+            <div
+              className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto border ${
+                availability.isComingSoon
+                  ? 'bg-amber-50 text-amber-600 border-amber-200'
+                  : 'bg-slate-100 text-slate-500 border-slate-200'
+              }`}
+            >
+              {availability.isComingSoon ? (
+                <Clock className="w-8 h-8" />
+              ) : (
+                <Lock className="w-8 h-8" />
+              )}
+            </div>
+            <div className="space-y-2">
+              <h4 className="font-serif font-bold text-xl text-slate-900">
+                {availability.buttonLabel}
+              </h4>
+              <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
+                {availability.note}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full py-3 bg-indigo-950 text-white rounded-xl font-bold text-xs uppercase tracking-wider hover:bg-indigo-900 transition shadow-sm cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+        ) : successResult ? (
           <div className="space-y-6 text-center py-6">
             <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto border border-emerald-200">
               <CheckCircle2 className="w-8 h-8" />

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import {
   Program,
+  ProgramApplicationStatus,
   EventFormField,
   EventFormFieldType,
   EventRegistrationFormConfig
@@ -78,6 +79,13 @@ export const ProgramFormDesignerModal: React.FC<ProgramFormDesignerModalProps> =
   const { addToast } = useApp();
   const [config, setConfig] = useState<EventRegistrationFormConfig>(() =>
     cloneProgramFormConfig(resolveProgramRegistrationForm(program))
+  );
+  const [applicationStatus, setApplicationStatus] = useState<ProgramApplicationStatus>(
+    () => program.applicationStatus || (program.registrationForm?.enabled === false ? 'closed' : 'open')
+  );
+  const [applyButtonText, setApplyButtonText] = useState<string>(() => program.applyButtonText || '');
+  const [applicationStatusNote, setApplicationStatusNote] = useState<string>(
+    () => program.applicationStatusNote || ''
   );
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(
     () => resolveProgramRegistrationForm(program).fields[0]?.id || null
@@ -145,7 +153,13 @@ export const ProgramFormDesignerModal: React.FC<ProgramFormDesignerModalProps> =
       setSaving(true);
       const updatedProgram = {
         ...program,
-        registrationForm: config
+        applicationStatus,
+        applyButtonText: applyButtonText.trim() || undefined,
+        applicationStatusNote: applicationStatusNote.trim() || undefined,
+        registrationForm: {
+          ...config,
+          enabled: applicationStatus === 'open' ? config.enabled : false
+        }
       };
       const res = await authFetch(`/api/programs/${program.id}`, {
         method: 'PUT',
@@ -285,20 +299,91 @@ export const ProgramFormDesignerModal: React.FC<ProgramFormDesignerModalProps> =
           <div className={`lg:col-span-7 flex flex-col bg-white overflow-y-auto p-6 space-y-6 ${mobilePane === 'preview' ? 'hidden lg:flex' : 'flex'}`}>
             {/* Presets & Enable Toggle */}
             <div className="p-4 bg-indigo-50/60 rounded-2xl border border-indigo-100 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between flex-wrap gap-2">
                 <span className="text-xs font-bold text-indigo-950 uppercase tracking-wide flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4 text-indigo-600" /> Form Presets &amp; Status
+                  <Sparkles className="w-4 h-4 text-indigo-600" /> Form Presets &amp; Apply Button Status
                 </span>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={config.enabled}
-                    onChange={e => updateConfig({ enabled: e.target.checked })}
+                    checked={config.enabled && applicationStatus === 'open'}
+                    onChange={e => {
+                      const checked = e.target.checked;
+                      updateConfig({ enabled: checked });
+                      setApplicationStatus(checked ? 'open' : 'closed');
+                    }}
                     className="w-4 h-4 rounded text-indigo-950"
                   />
                   <span className="text-xs font-bold text-slate-800">Enrollment Form Active</span>
                 </label>
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Public Apply Button Status
+                  </label>
+                  <select
+                    value={applicationStatus}
+                    onChange={e => {
+                      const nextMode = e.target.value as ProgramApplicationStatus;
+                      setApplicationStatus(nextMode);
+                      updateConfig({ enabled: nextMode === 'open' });
+                      if (nextMode === 'coming_soon' && !applyButtonText.trim()) {
+                        setApplyButtonText('Coming Soon');
+                      } else if (nextMode === 'closed' && !applyButtonText.trim()) {
+                        setApplyButtonText('Applications Closed');
+                      } else if (
+                        nextMode === 'open' &&
+                        (applyButtonText.trim() === 'Coming Soon' ||
+                          applyButtonText.trim() === 'Applications Closed')
+                      ) {
+                        setApplyButtonText('');
+                      }
+                    }}
+                    className="w-full px-3 py-1.5 bg-white border border-indigo-200 rounded-xl text-xs font-semibold text-slate-800"
+                  >
+                    <option value="open">Open (Apply Active)</option>
+                    <option value="coming_soon">Coming Soon (Disabled Badge)</option>
+                    <option value="closed">Applications Closed (Disabled)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Card Apply Button Label
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={applyButtonText}
+                    onChange={e => setApplyButtonText(e.target.value)}
+                    placeholder={
+                      applicationStatus === 'coming_soon'
+                        ? 'Coming Soon'
+                        : applicationStatus === 'closed'
+                          ? 'Applications Closed'
+                          : 'e.g. Enroll / Apply'
+                    }
+                    className="w-full px-3 py-1.5 bg-white border border-indigo-200 rounded-xl text-xs font-medium text-slate-800"
+                  />
+                </div>
+              </div>
+
+              {applicationStatus !== 'open' && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Coming Soon / Closed Notice (optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={applicationStatusNote}
+                    onChange={e => setApplicationStatusNote(e.target.value)}
+                    placeholder="e.g. Applications for next cohort open November 2026."
+                    className="w-full px-3 py-1.5 bg-white border border-indigo-200 rounded-xl text-xs text-slate-800"
+                  />
+                </div>
+              )}
 
               <div className="flex flex-wrap gap-2 pt-1">
                 {PROGRAM_FORM_PRESETS.map(preset => (

@@ -222,6 +222,8 @@ export interface IdCardRecord {
   updatedAt?: string;
 }
 
+export type ProgramApplicationStatus = 'open' | 'coming_soon' | 'closed';
+
 export interface Program {
   id: string;
   title: string;
@@ -235,6 +237,9 @@ export interface Program {
   endDate?: string;
   featured: boolean;
   status: 'Published' | 'Draft' | 'Archived';
+  applicationStatus?: ProgramApplicationStatus;
+  applyButtonText?: string;
+  applicationStatusNote?: string;
   targetAudience?: string;
   curriculumHighlights?: string[];
   capacity?: number;

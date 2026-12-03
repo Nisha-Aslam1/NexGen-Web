@@ -3796,6 +3796,18 @@ app.post('/api/programs', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDI
     endDate: body.endDate,
     featured: Boolean(body.featured),
     status: body.status || 'Published',
+    applicationStatus:
+      body.applicationStatus === 'coming_soon' || body.applicationStatus === 'closed'
+        ? body.applicationStatus
+        : 'open',
+    applyButtonText:
+      typeof body.applyButtonText === 'string' && body.applyButtonText.trim()
+        ? body.applyButtonText.trim().slice(0, 60)
+        : undefined,
+    applicationStatusNote:
+      typeof body.applicationStatusNote === 'string' && body.applicationStatusNote.trim()
+        ? body.applicationStatusNote.trim().slice(0, 240)
+        : undefined,
     targetAudience: body.targetAudience,
     curriculumHighlights: Array.isArray(body.curriculumHighlights) ? body.curriculumHighlights : []
   });
@@ -8535,6 +8547,20 @@ app.post('/api/programs/:id/register', (req, res) => {
     fieldLabels: {}
   });
 
+  if (result.status === 'coming_soon') {
+    return res.status(400).json({
+      error:
+        program.applicationStatusNote ||
+        'Applications for this program cohort are coming soon and not open yet.'
+    });
+  }
+  if (result.status === 'closed') {
+    return res.status(400).json({
+      error:
+        program.applicationStatusNote ||
+        'Applications for this program cohort are currently closed.'
+    });
+  }
   if (result.status === 'full') {
     return res.status(400).json({ error: 'This program cohort is currently full.' });
   }
