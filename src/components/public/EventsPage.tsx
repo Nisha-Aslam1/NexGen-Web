@@ -157,15 +157,22 @@ export const EventsPage: React.FC = () => {
 
   const effectiveEventPlainDesc = effectiveEvent ? stripRichTextToPlain(effectiveEvent.description) : '';
 
+  const isDirectEventFormRoute =
+    typeof window !== 'undefined' && /\/(form|register)$/i.test(window.location.pathname.replace(/\/+$/, ''));
+
   useDocumentSEO({
     skip: shouldSkipSeo,
     title: effectiveEvent
-      ? `${effectiveEvent.title} | Events Calendar | NexGen Council`
+      ? isDirectEventFormRoute
+        ? `Register: ${effectiveEvent.title} | NexGen Council`
+        : `${effectiveEvent.title} | Events Calendar | NexGen Council`
       : 'Upcoming Events, Summits & Workshops | NexGen Council',
     description: effectiveEvent
-      ? `${effectiveEventPlainDesc} Organized by NexGen Council in ${effectiveEvent.location}.`
+      ? `${effectiveEventPlainDesc || effectiveEvent.title} Organized by NexGen Council in ${effectiveEvent.location}.`
       : 'Join NexGen Council for upcoming youth leadership summits, policy debates, and women empowerment community symposiums.',
-    canonicalPath: effectiveEvent ? `/events/${effectiveEvent.slug || effectiveEvent.id}` : '/events',
+    canonicalPath: effectiveEvent
+      ? `/events/${effectiveEvent.slug || effectiveEvent.id}${isDirectEventFormRoute ? '/form' : ''}`
+      : '/events',
     ogType: 'website',
     ogImage: effectiveEvent ? effectiveEventImage : '/logo.png',
     ogImageAlt: effectiveEvent ? (hasEffectiveEventImage ? effectiveEventAlt : '') : effectiveEventAlt,
@@ -191,7 +198,7 @@ export const EventsPage: React.FC = () => {
             '@context': 'https://schema.org',
             '@type': 'Event',
             name: effectiveEvent.title,
-            description: effectiveEventPlainDesc,
+            description: effectiveEventPlainDesc || effectiveEvent.title,
             startDate: schemaEventDate,
             endDate: schemaEventDate,
             eventStatus: 'https://schema.org/EventScheduled',
@@ -220,14 +227,20 @@ export const EventsPage: React.FC = () => {
                   ]
                 }
               : {}),
-            location: {
-              '@type': 'Place',
-              name: effectiveEvent.location,
-              address: {
-                '@type': 'PostalAddress',
-                addressLocality: effectiveEvent.location
-              }
-            },
+            location: effectiveEvent.isVirtual
+              ? {
+                  '@type': 'VirtualLocation',
+                  name: effectiveEvent.location || 'Online',
+                  url: evtUrl
+                }
+              : {
+                  '@type': 'Place',
+                  name: effectiveEvent.location,
+                  address: {
+                    '@type': 'PostalAddress',
+                    addressLocality: effectiveEvent.location
+                  }
+                },
             performer: {
               '@type': 'PerformingGroup',
               name: 'NexGen Council'

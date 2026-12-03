@@ -8744,7 +8744,86 @@ async function startServer() {
     }
   }));
 
-  // Short Link Redirect Route
+  // 1. Host, protocol, trailing-slash, and legacy alias 301 canonicalization (runs before short-link & SSR handlers)
+  const aliasRedirects: Record<string, string> = {
+    '/home': '/',
+    '/index.html': '/',
+    '/index.htm': '/',
+    '/default.html': '/',
+    '/about-us': '/about',
+    '/upcoming-events': '/events',
+    '/news-and-updates': '/news',
+    '/volunteer-with-us': '/volunteer',
+    '/volunteer-apply': '/volunteer',
+    '/membership-apply': '/membership',
+    '/join-membership': '/membership',
+    '/donation': '/donate',
+    '/support-us': '/donate',
+    '/leadership': '/team',
+    '/faqs': '/faq',
+    '/help': '/faq',
+    '/track-application': '/track',
+    '/contact-us': '/contact',
+    '/terms-and-conditions': '/terms',
+    '/license': '/terms',
+    '/terms-of-service': '/terms',
+    '/privacy-policy': '/privacy',
+    '/data-protection': '/privacy',
+    '/safeguarding-policy': '/safeguarding',
+    '/code-of-conduct': '/safeguarding',
+    '/protection-policy': '/safeguarding',
+    '/refund-policy': '/donation-policy',
+    '/donations-policy': '/donation-policy',
+    '/payment-policy': '/donation-policy',
+    '/cookie-policy': '/cookies',
+    '/legal': '/disclaimer',
+    '/legal-disclaimer': '/disclaimer',
+    '/governance-notice': '/disclaimer'
+  };
+
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+    const isHtmlIndexAlias = req.path.toLowerCase() === '/index.html' || req.path.toLowerCase() === '/index.htm' || req.path.toLowerCase() === '/default.html';
+    if (
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/uploads/') ||
+      req.path.startsWith('/assets/') ||
+      req.path.startsWith('/server-assets/') ||
+      (req.path.includes('.') && !isHtmlIndexAlias)
+    ) {
+      return next();
+    }
+
+    const hostHeader = ((req.headers['x-forwarded-host'] as string) || req.headers.host || '').split(',')[0].trim();
+    const hostname = hostHeader.split(':')[0].toLowerCase();
+    const proto = ((req.headers['x-forwarded-proto'] as string) || (req.secure ? 'https' : 'http')).split(',')[0].trim().toLowerCase();
+    const queryIdx = req.originalUrl.indexOf('?');
+    const querySuffix = queryIdx !== -1 ? req.originalUrl.slice(queryIdx) : '';
+
+    // Redirect www.nexgencouncil.bond (or http on production domain) -> https://nexgencouncil.bond
+    if (hostname === 'www.nexgencouncil.bond' || (hostname === 'nexgencouncil.bond' && proto === 'http')) {
+      const cleanPath = req.path.length > 1 ? req.path.replace(/\/+$/, '') : '/';
+      const mapped = aliasRedirects[cleanPath.toLowerCase()] || cleanPath;
+      return res.redirect(301, `https://nexgencouncil.bond${mapped}${querySuffix}`);
+    }
+
+    // Strip trailing slash on non-root page URLs (e.g., /programs/foo/ -> /programs/foo)
+    if (req.path.length > 1 && req.path.endsWith('/')) {
+      const stripped = req.path.replace(/\/+$/, '');
+      const mapped = aliasRedirects[stripped.toLowerCase()] || stripped;
+      return res.redirect(301, `${mapped}${querySuffix}`);
+    }
+
+    // 301 Redirect legacy & alias URLs to their single canonical route
+    const lowerPath = req.path.toLowerCase();
+    if (aliasRedirects[lowerPath]) {
+      return res.redirect(301, `${aliasRedirects[lowerPath]}${querySuffix}`);
+    }
+
+    next();
+  });
+
+  // 2. Short Link Redirect Route
   app.get('/:code', (req, res, next) => {
     const rawCode = req.params.code || '';
     const cleanCode = rawCode.trim().toLowerCase();
@@ -8755,6 +8834,7 @@ async function startServer() {
     if (!link || link.status !== 'Active') {
       return next();
     }
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
     if (link.expiresAt && new Date(link.expiresAt).getTime() < Date.now()) {
       return res.status(410).send('This short link has expired.');
     }
@@ -8779,45 +8859,81 @@ async function startServer() {
     return res.redirect(302, target);
   });
 
-  // Canonical URL normalization & 301 redirects for search engine crawlers
+  // 3. Canonicalize mixed-case page routes, /register aliases, and ID-to-slug dynamic URLs (301)
   app.use((req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
-    if (req.path.startsWith('/api/') || req.path.startsWith('/uploads/') || (req.path.includes('.') && !req.path.endsWith('.html'))) {
+    if (
+      req.path.startsWith('/api/') ||
+      req.path.startsWith('/uploads/') ||
+      req.path.startsWith('/assets/') ||
+      req.path.startsWith('/server-assets/') ||
+      req.path.includes('.')
+    ) {
       return next();
     }
 
-    const hostHeader = ((req.headers['x-forwarded-host'] as string) || req.headers.host || '').split(',')[0].trim();
-    const hostname = hostHeader.split(':')[0].toLowerCase();
-    const proto = ((req.headers['x-forwarded-proto'] as string) || (req.secure ? 'https' : 'http')).split(',')[0].trim().toLowerCase();
     const queryIdx = req.originalUrl.indexOf('?');
     const querySuffix = queryIdx !== -1 ? req.originalUrl.slice(queryIdx) : '';
+    const rawPath = req.path;
+    const lowerPath = rawPath.toLowerCase();
 
-    // 1. Redirect www.nexgencouncil.bond (or http on production domain) -> https://nexgencouncil.bond
-    if (hostname === 'www.nexgencouncil.bond' || (hostname === 'nexgencouncil.bond' && proto === 'http')) {
-      const cleanPath = req.path.length > 1 ? req.path.replace(/\/+$/, '') : '/';
-      return res.redirect(301, `https://nexgencouncil.bond${cleanPath}${querySuffix}`);
+    // Redirect /programs/:slug/register -> /programs/:slug/form and /events/:slug/register -> /events/:slug/form
+    if (/^\/programs\/[^/]+\/register$/i.test(rawPath)) {
+      const target = rawPath.slice(0, -'/register'.length).toLowerCase() + '/form';
+      return res.redirect(301, `${target}${querySuffix}`);
+    }
+    if (/^\/events\/[^/]+\/register$/i.test(rawPath)) {
+      const target = rawPath.slice(0, -'/register'.length).toLowerCase() + '/form';
+      return res.redirect(301, `${target}${querySuffix}`);
     }
 
-    // 2. Strip trailing slash on non-root page URLs (e.g., /programs/foo/ -> /programs/foo)
-    if (req.path.length > 1 && req.path.endsWith('/')) {
-      const stripped = req.path.replace(/\/+$/, '');
-      return res.redirect(301, `${stripped}${querySuffix}`);
-    }
-
-    // 3. 301 Redirect legacy alias URLs to their single canonical route
-    const aliasRedirects: Record<string, string> = {
-      '/home': '/',
-      '/about-us': '/about',
-      '/upcoming-events': '/events',
-      '/news-and-updates': '/news',
-      '/volunteer-with-us': '/volunteer',
-      '/volunteer-apply': '/volunteer',
-      '/track-application': '/track',
-      '/contact-us': '/contact'
+    const safeDecodeSegment = (s: string): string => {
+      try {
+        return decodeURIComponent(s);
+      } catch {
+        return s;
+      }
     };
-    const lowerPath = req.path.toLowerCase();
-    if (aliasRedirects[lowerPath]) {
-      return res.redirect(301, `${aliasRedirects[lowerPath]}${querySuffix}`);
+
+    // Redirect ID-based dynamic URLs to their canonical slug URL when a distinct slug exists
+    if (lowerPath.startsWith('/programs/')) {
+      const rest = lowerPath.slice('/programs/'.length);
+      const isForm = rest.endsWith('/form');
+      const seg = isForm ? rest.slice(0, -'/form'.length) : rest;
+      if (seg && !seg.includes('/')) {
+        const prog = db.getProgramBySlug(safeDecodeSegment(seg));
+        if (prog && prog.status === 'Published' && prog.slug && prog.slug.toLowerCase() !== seg.toLowerCase()) {
+          return res.redirect(301, `/programs/${prog.slug}${isForm ? '/form' : ''}${querySuffix}`);
+        }
+      }
+    } else if (lowerPath.startsWith('/events/')) {
+      const rest = lowerPath.slice('/events/'.length);
+      const isForm = rest.endsWith('/form');
+      const seg = isForm ? rest.slice(0, -'/form'.length) : rest;
+      if (seg && !seg.includes('/')) {
+        const evt = db.getEventBySlug(safeDecodeSegment(seg));
+        if (evt && evt.status !== 'Draft' && evt.slug && evt.slug.toLowerCase() !== seg.toLowerCase()) {
+          return res.redirect(301, `/events/${evt.slug}${isForm ? '/form' : ''}${querySuffix}`);
+        }
+      }
+    } else if (lowerPath.startsWith('/news/')) {
+      const seg = lowerPath.slice('/news/'.length);
+      if (seg && !seg.includes('/')) {
+        const art = db.getNewsBySlug(safeDecodeSegment(seg));
+        if (art && art.status === 'Published' && art.slug && art.slug.toLowerCase() !== seg.toLowerCase()) {
+          return res.redirect(301, `/news/${art.slug}${querySuffix}`);
+        }
+      }
+    }
+
+    // Lowercase known mixed-case non-meeting page routes (avoid touching /meeting/:CASE_CODE)
+    if (
+      rawPath !== lowerPath &&
+      !lowerPath.startsWith('/meeting') &&
+      !lowerPath.startsWith('/room') &&
+      !lowerPath.startsWith('/meet')
+    ) {
+      return res.redirect(301, `${lowerPath}${querySuffix}`);
     }
 
     next();

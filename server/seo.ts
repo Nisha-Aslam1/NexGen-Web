@@ -598,7 +598,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         '@context': 'https://schema.org',
         '@type': 'Event',
         name: event.title,
-        description: plainEventDescription,
+        description: plainEventDescription || `${event.title} organized by ${shortBrand}.`,
         startDate: schemaEventDate,
         endDate: schemaEventDate,
         eventStatus: 'https://schema.org/EventScheduled',
@@ -606,14 +606,20 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
           ? 'https://schema.org/OnlineEventAttendanceMode'
           : 'https://schema.org/OfflineEventAttendanceMode',
         maximumAttendeeCapacity: eventCap > 0 ? eventCap : undefined,
-        location: {
-          '@type': 'Place',
-          name: event.location,
-          address: {
-            '@type': 'PostalAddress',
-            addressLocality: event.location
-          }
-        },
+        location: event.isVirtual
+          ? {
+              '@type': 'VirtualLocation',
+              name: event.location || 'Online',
+              url: eventUrl
+            }
+          : {
+              '@type': 'Place',
+              name: event.location,
+              address: {
+                '@type': 'PostalAddress',
+                addressLocality: event.location
+              }
+            },
         ...(hasEventImage
           ? {
               image: [
@@ -652,7 +658,7 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
         title: isDirectEventForm
           ? `Register: ${event.title} | ${shortBrand}`
           : `${event.title} | ${shortBrand}`,
-        description: plainEventDescription.slice(0, 160),
+        description: (plainEventDescription || `${event.title} organized by ${shortBrand} in ${event.location}.`).slice(0, 160),
         canonicalUrl: `${siteUrl}/events/${eventSlug}${isDirectEventForm ? '/form' : ''}`,
         ogType: 'website',
         ogImage: eventImage,
@@ -739,12 +745,13 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       const articleSeoDesc = ((article.seoDescription || '').trim() || article.summary || '').slice(0, 160);
       const articleCustomKeywords = Array.isArray(article.seoKeywords) ? article.seoKeywords : [];
       const articleTags = Array.isArray(article.tags) ? article.tags : [];
-      const resolvedCanonical =
+      const resolvedCanonical = (
         article.canonicalUrl && article.canonicalUrl.trim()
           ? article.canonicalUrl.startsWith('http')
-            ? article.canonicalUrl
-            : `${siteUrl}${article.canonicalUrl.startsWith('/') ? '' : '/'}${article.canonicalUrl}`
-          : `${siteUrl}/news/${articleSlug}`;
+            ? article.canonicalUrl.trim()
+            : `${siteUrl}${article.canonicalUrl.startsWith('/') ? '' : '/'}${article.canonicalUrl.trim()}`
+          : `${siteUrl}/news/${articleSlug}`
+      ).replace(/^https?:\/\/www\.nexgencouncil\.bond/i, 'https://nexgencouncil.bond');
 
       const mergedArticleKeywords = Array.from(
         new Set([
@@ -1852,12 +1859,25 @@ export function generateSitemapXml(siteUrl: string): string {
     }
   ];
 
+  const formatSitemapDate = (raw?: string): string => {
+    const clean = (raw || '').trim();
+    const match = clean.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+    if (clean) {
+      const parsed = new Date(clean);
+      if (!Number.isNaN(parsed.getTime())) {
+        return parsed.toISOString().split('T')[0];
+      }
+    }
+    return currentDate;
+  };
+
   // Dynamic Programs
   const dynamicPrograms = publishedPrograms.map(p => ({
-    url: `${siteUrl}/programs/${p.slug}`,
+    url: `${siteUrl}/programs/${encodeURIComponent(p.slug || p.id)}`,
     priority: '0.8',
     changefreq: 'weekly',
-    lastmod: p.createdAt ? p.createdAt.split('T')[0] : currentDate,
+    lastmod: formatSitemapDate(p.createdAt),
     images: p.coverImage
       ? [
           {
@@ -1873,14 +1893,10 @@ export function generateSitemapXml(siteUrl: string): string {
   const dynamicEvents = visibleEvents.map(e => {
     const rawImg = (e.coverImage || e.image || '').trim();
     return {
-      url: `${siteUrl}/events/${e.slug || e.id}`,
+      url: `${siteUrl}/events/${encodeURIComponent(e.slug || e.id)}`,
       priority: '0.8',
       changefreq: 'weekly',
-      lastmod: e.createdAt
-        ? e.createdAt.split('T')[0]
-        : /^\d{4}-\d{2}-\d{2}/.test((e.date || '').trim())
-        ? e.date.split('T')[0]
-        : currentDate,
+      lastmod: formatSitemapDate(e.createdAt || e.date),
       images: rawImg
         ? [
             {
@@ -1895,10 +1911,10 @@ export function generateSitemapXml(siteUrl: string): string {
 
   // Dynamic News
   const dynamicNews = publishedNews.map(n => ({
-    url: `${siteUrl}/news/${n.slug}`,
+    url: `${siteUrl}/news/${encodeURIComponent(n.slug || n.id)}`,
     priority: '0.8',
     changefreq: 'monthly',
-    lastmod: n.publishedAt ? n.publishedAt.split('T')[0] : currentDate,
+    lastmod: formatSitemapDate(n.publishedAt),
     images: (n.coverImage || '').trim()
       ? [
           {
@@ -2022,7 +2038,7 @@ export function generateImageSitemapXml(siteUrl: string): string {
     ...publishedNews
       .filter(n => Boolean((n.coverImage || '').trim()))
       .map(n => ({
-        url: `${siteUrl}/news/${n.slug}`,
+        url: `${siteUrl}/news/${encodeURIComponent(n.slug || n.id)}`,
         images: [
           {
             url: n.coverImage || '',
@@ -2034,7 +2050,7 @@ export function generateImageSitemapXml(siteUrl: string): string {
     ...visibleEvents
       .filter(e => Boolean((e.coverImage || e.image || '').trim()))
       .map(e => ({
-        url: `${siteUrl}/events/${e.slug || e.id}`,
+        url: `${siteUrl}/events/${encodeURIComponent(e.slug || e.id)}`,
         images: [
           {
             url: e.coverImage || e.image || '',
@@ -2046,7 +2062,7 @@ export function generateImageSitemapXml(siteUrl: string): string {
     ...publishedPrograms
       .filter(p => Boolean((p.coverImage || '').trim()))
       .map(p => ({
-        url: `${siteUrl}/programs/${p.slug}`,
+        url: `${siteUrl}/programs/${encodeURIComponent(p.slug || p.id)}`,
         images: [
           {
             url: p.coverImage,
@@ -2115,12 +2131,10 @@ Allow: /news/*
 Allow: /volunteer
 Allow: /membership
 Allow: /gallery
-Allow: /leadership
 Allow: /team
 Allow: /contact
 Allow: /donate
 Allow: /faq
-Allow: /faqs
 Allow: /terms
 Allow: /privacy
 Allow: /safeguarding
@@ -2144,6 +2158,7 @@ Allow: /api/news
 Allow: /api/team
 Allow: /api/gallery
 Allow: /api/faqs
+Allow: /api/payments/public-config
 
 # Disallow administrative portals, private meeting rooms, and protected API surfaces
 Disallow: /admin

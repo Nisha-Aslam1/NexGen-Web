@@ -97,15 +97,22 @@ export const ProgramsPage: React.FC = () => {
         })
       : 'Empowerment & Leadership Programs — NexGen Council';
 
+  const isDirectProgramFormRoute =
+    typeof window !== 'undefined' && /\/(form|register)$/i.test(window.location.pathname.replace(/\/+$/, ''));
+
   useDocumentSEO({
     skip: shouldSkipSeo,
     title: effectiveProgram
-      ? `${effectiveProgram.title} | Leadership Programs | NexGen Council`
+      ? isDirectProgramFormRoute
+        ? `Apply: ${effectiveProgram.title} | NexGen Council`
+        : `${effectiveProgram.title} | Leadership Programs | NexGen Council`
       : 'Empowerment & Leadership Programs | NexGen Council',
     description: effectiveProgram
       ? effectiveProgram.shortDescription
       : 'Browse active youth civic fellowships, women leadership cohorts, and skills accelerator programs designed to foster grassroots change.',
-    canonicalPath: effectiveProgram ? `/programs/${effectiveProgram.slug || effectiveProgram.id}` : '/programs',
+    canonicalPath: effectiveProgram
+      ? `/programs/${effectiveProgram.slug || effectiveProgram.id}${isDirectProgramFormRoute ? '/form' : ''}`
+      : '/programs',
     ogType: 'website',
     ogImage: effectiveProgram ? effectiveProgramImageUrl : '/logo.png',
     ogImageAlt: effectiveProgram ? (hasEffectiveProgramImage ? effectiveProgramAlt : '') : effectiveProgramAlt,
