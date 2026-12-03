@@ -26,6 +26,7 @@ interface EventCertificateModalProps {
   onUpdated?: (updated: EventCertificate) => void;
 }
 
+/* ───────────────────────── Design tokens ───────────────────────── */
 const NAVY = '#162A4D';
 const ROYAL = '#1E3A8A';
 const GOLD = '#B88A28';
@@ -33,6 +34,13 @@ const GOLD_BRIGHT = '#D4AF37';
 const IVORY = '#FBF9F5';
 const CHARCOAL = '#1C1917';
 const MUTED = '#64748B';
+
+const SERIF = '"Playfair Display", Georgia, "Times New Roman", serif';
+const SANS = '"Plus Jakarta Sans", "Helvetica Neue", Arial, sans-serif';
+
+// A4 landscape @ 300 DPI
+const W = 2480;
+const H = 1754;
 
 const CERTIFICATE_CATEGORIES: EventCertificateCategory[] = [
   'Participation',
@@ -43,6 +51,7 @@ const CERTIFICATE_CATEGORIES: EventCertificateCategory[] = [
   'Organizer'
 ];
 
+/* ───────────────────────── Helpers ───────────────────────── */
 function getCertificateSubtitle(cat: EventCertificateCategory): string {
   switch (cat) {
     case 'Achievement':
@@ -74,11 +83,7 @@ function formatReadableDate(raw?: string): string {
   if (!raw || !raw.trim()) return 'Official Session';
   const d = new Date(raw);
   if (Number.isNaN(d.getTime())) return raw;
-  return d.toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric'
-  });
+  return d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
 function loadImage(src?: string): Promise<HTMLImageElement | null> {
@@ -88,9 +93,7 @@ function loadImage(src?: string): Promise<HTMLImageElement | null> {
       return;
     }
     const img = new Image();
-    if (/^https?:\/\//i.test(src)) {
-      img.crossOrigin = 'anonymous';
-    }
+    if (/^https?:\/\//i.test(src)) img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => resolve(null);
     img.src = src;
@@ -109,36 +112,123 @@ function drawContainImage(
   const boxRatio = w / h;
   let dw = w;
   let dh = h;
-  if (imgRatio > boxRatio) {
-    dh = w / imgRatio;
-  } else {
-    dw = h * imgRatio;
-  }
-  const dx = x + (w - dw) / 2;
-  const dy = y + (h - dh) / 2;
-  ctx.drawImage(img, dx, dy, dw, dh);
+  if (imgRatio > boxRatio) dh = w / imgRatio;
+  else dw = h * imgRatio;
+  ctx.drawImage(img, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
 }
 
-function wrapCanvasLines(
-  ctx: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number
-): string[] {
+function wrapCanvasLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
   const words = (text || '').trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
   const lines: string[] = [];
   let line = words[0];
   for (let i = 1; i < words.length; i++) {
     const candidate = `${line} ${words[i]}`;
-    if (ctx.measureText(candidate).width <= maxWidth) {
-      line = candidate;
-    } else {
+    if (ctx.measureText(candidate).width <= maxWidth) line = candidate;
+    else {
       lines.push(line);
       line = words[i];
     }
   }
   lines.push(line);
   return lines;
+}
+
+/** Letter-spaced text, perfectly centred (canvas letterSpacing is not reliable across browsers). */
+function measureTracked(ctx: CanvasRenderingContext2D, text: string, tracking: number): number {
+  const chars = Array.from(text);
+  return chars.reduce((sum, c) => sum + ctx.measureText(c).width, 0) + tracking * Math.max(0, chars.length - 1);
+}
+
+function drawTracked(ctx: CanvasRenderingContext2D, text: string, cx: number, y: number, tracking: number) {
+  const chars = Array.from(text);
+  const total = measureTracked(ctx, text, tracking);
+  const prev = ctx.textAlign;
+  ctx.textAlign = 'left';
+  let x = cx - total / 2;
+  for (const c of chars) {
+    ctx.fillText(c, x, y);
+    x += ctx.measureText(c).width + tracking;
+  }
+  ctx.textAlign = prev;
+}
+
+/** Shrinks font until the (tracked) text fits maxW. Returns the final size. */
+function fitFont(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxW: number,
+  start: number,
+  min: number,
+  tracking: number,
+  fontFor: (size: number) => string
+): number {
+  let s = start;
+  ctx.font = fontFor(s);
+  while (s > min && measureTracked(ctx, text, tracking) > maxW) {
+    s -= 2;
+    ctx.font = fontFor(s);
+  }
+  return s;
+}
+
+function truncateToWidth(ctx: CanvasRenderingContext2D, text: string, maxW: number): string {
+  let t = text;
+  while (t.length > 1 && ctx.measureText(`${t}…`).width > maxW) t = t.slice(0, -1);
+  return `${t.trimEnd()}…`;
+}
+
+/** Picks the largest citation font size that fits within maxLines. */
+function layoutCitation(ctx: CanvasRenderingContext2D, text: string, maxW: number, maxLines: number) {
+  const sizes = [40, 38, 36, 34, 32, 30];
+  for (const size of sizes) {
+    ctx.font = `400 ${size}px ${SERIF}`;
+    const lines = wrapCanvasLines(ctx, text, maxW);
+    if (lines.length <= maxLines) return { size, lines };
+  }
+  const size = sizes[sizes.length - 1];
+  ctx.font = `400 ${size}px ${SERIF}`;
+  const all = wrapCanvasLines(ctx, text, maxW);
+  const lines = all.slice(0, maxLines);
+  lines[maxLines - 1] = truncateToWidth(ctx, lines[maxLines - 1], maxW);
+  return { size, lines };
+}
+
+/* Web-fonts: canvas never triggers font downloads, so load them explicitly. */
+let fontsPromise: Promise<void> | null = null;
+function ensureCertificateFonts(): Promise<void> {
+  if (fontsPromise) return fontsPromise;
+  fontsPromise = (async () => {
+    try {
+      if (!document.getElementById('nexgen-cert-fonts')) {
+        await new Promise<void>(resolve => {
+          const link = document.createElement('link');
+          link.id = 'nexgen-cert-fonts';
+          link.rel = 'stylesheet';
+          link.href =
+            'https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,700;1,700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap';
+          link.onload = () => resolve();
+          link.onerror = () => resolve();
+          document.head.appendChild(link);
+          setTimeout(resolve, 4000);
+        });
+      }
+      if (document.fonts) {
+        await Promise.all([
+          document.fonts.load(`400 38px "Playfair Display"`),
+          document.fonts.load(`700 38px "Playfair Display"`),
+          document.fonts.load(`italic 700 38px "Playfair Display"`),
+          document.fonts.load(`500 22px "Plus Jakarta Sans"`),
+          document.fonts.load(`700 22px "Plus Jakarta Sans"`),
+          document.fonts.load(`800 22px "Plus Jakarta Sans"`)
+        ]);
+        await document.fonts.ready;
+      }
+    } catch {
+      /* fall back to system fonts */
+    }
+  })();
+  return fontsPromise;
 }
 
 async function generateBrandedQrDataUrl(data: string, size = 480): Promise<string> {
@@ -150,10 +240,7 @@ async function generateBrandedQrDataUrl(data: string, size = 480): Promise<strin
     width: size,
     margin: 2,
     errorCorrectionLevel: 'H',
-    color: {
-      dark: NAVY,
-      light: '#FFFFFF'
-    }
+    color: { dark: NAVY, light: '#FFFFFF' }
   });
 
   const ctx = qrCanvas.getContext('2d');
@@ -186,6 +273,16 @@ async function generateBrandedQrDataUrl(data: string, size = 480): Promise<strin
   return qrCanvas.toDataURL('image/png', 1.0);
 }
 
+function drawDiamond(ctx: CanvasRenderingContext2D, x: number, y: number, half: number, color: string) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = color;
+  ctx.fillRect(-half, -half, half * 2, half * 2);
+  ctx.restore();
+}
+
+/* ───────────────────────── Component ───────────────────────── */
 export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
   certificate: initialCertificate,
   onClose,
@@ -195,6 +292,7 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
   const { addToast } = useApp();
   const [cert, setCert] = useState<EventCertificate>(initialCertificate);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [previewUrl, setPreviewUrl] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [exporting, setExporting] = useState<'png' | 'pdf' | 'print' | null>(null);
   const [sendingEmail, setSendingEmail] = useState(false);
@@ -202,44 +300,29 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
   // Admin quick editor state
   const [isEditing, setIsEditing] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
-  const [draft, setDraft] = useState({
-    recipientName: initialCertificate.recipientName,
-    recipientEmail: initialCertificate.recipientEmail || '',
-    organization: initialCertificate.organization || '',
-    city: initialCertificate.city || '',
-    certificateType: initialCertificate.certificateType,
-    roleLabel: initialCertificate.roleLabel,
-    citationText: initialCertificate.citationText || '',
-    signatoryName: initialCertificate.signatoryName || 'Minahil Imran Awan',
+
+  const buildDraft = (c: EventCertificate) => ({
+    recipientName: c.recipientName,
+    recipientEmail: c.recipientEmail || '',
+    organization: c.organization || '',
+    city: c.city || '',
+    certificateType: c.certificateType,
+    roleLabel: c.roleLabel,
+    citationText: c.citationText || '',
+    signatoryName: c.signatoryName || 'Minahil Imran Awan',
     signatoryTitle:
-      initialCertificate.signatoryTitle ||
-      'Founder & Director, NexGen Women Empowerment & Youth Leadership Council',
-    coSignatoryName: initialCertificate.coSignatoryName || '',
-    coSignatoryTitle: initialCertificate.coSignatoryTitle || ''
+      c.signatoryTitle || 'Founder & Director, NexGen Women Empowerment & Youth Leadership Council',
+    coSignatoryName: c.coSignatoryName || '',
+    coSignatoryTitle: c.coSignatoryTitle || ''
   });
+  const [draft, setDraft] = useState(buildDraft(initialCertificate));
 
   useEffect(() => {
     setCert(initialCertificate);
-    setDraft({
-      recipientName: initialCertificate.recipientName,
-      recipientEmail: initialCertificate.recipientEmail || '',
-      organization: initialCertificate.organization || '',
-      city: initialCertificate.city || '',
-      certificateType: initialCertificate.certificateType,
-      roleLabel: initialCertificate.roleLabel,
-      citationText: initialCertificate.citationText || '',
-      signatoryName: initialCertificate.signatoryName || 'Minahil Imran Awan',
-      signatoryTitle:
-        initialCertificate.signatoryTitle ||
-        'Founder & Director, NexGen Women Empowerment & Youth Leadership Council',
-      coSignatoryName: initialCertificate.coSignatoryName || '',
-      coSignatoryTitle: initialCertificate.coSignatoryTitle || ''
-    });
+    setDraft(buildDraft(initialCertificate));
   }, [initialCertificate]);
 
-  const verificationUrl = `https://nexgencouncil.bond/track?code=${encodeURIComponent(
-    cert.certificateCode
-  )}`;
+  const verificationUrl = `https://nexgencouncil.bond/track?code=${encodeURIComponent(cert.certificateCode)}`;
 
   useEffect(() => {
     let active = true;
@@ -261,10 +344,10 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
     cert.citationText?.trim() ||
     `This official credential is proudly awarded in recognition of exemplary dedication, active participation, and profound civic engagement as ${cert.roleLabel} during the prestigious leadership session "${cert.eventTitle}", successfully convened on ${formattedEventDate} at ${cert.eventLocation}. We commend your unwavering commitment to empowering communities, advancing gender equality, and driving transformative grassroots impact.`;
 
+  /* ───────────── The single source of truth: preview, PNG and PDF all use this ───────────── */
   const paintCertificateCanvas = async (): Promise<HTMLCanvasElement> => {
-    if (document.fonts && document.fonts.ready) {
-      await document.fonts.ready;
-    }
+    await ensureCertificateFonts();
+
     const [logoImg, sigImg, goldSealImg, qrImg] = await Promise.all([
       loadImage('/logo.png'),
       loadImage('/assets/minahil_signature.png'),
@@ -272,34 +355,48 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
       loadImage(qrDataUrl || (await generateBrandedQrDataUrl(verificationUrl, 480)))
     ]);
 
-    const W = 2480;
-    const H = 1754;
     const canvas = document.createElement('canvas');
     canvas.width = W;
     canvas.height = H;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas not supported');
+    ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'center';
 
-    // 1. Archival Ivory Paper Surface
+    const CX = W / 2;
+
+    /* 1. Paper surface */
     ctx.fillStyle = IVORY;
     ctx.fillRect(0, 0, W, H);
-
-    // Subtle radial ambient warmth
-    const bgGrad = ctx.createRadialGradient(W / 2, H * 0.45, 120, W / 2, H * 0.45, W * 0.65);
-    bgGrad.addColorStop(0, 'rgba(255, 255, 255, 0.72)');
-    bgGrad.addColorStop(1, 'rgba(235, 226, 206, 0.25)');
+    const bgGrad = ctx.createRadialGradient(CX, H * 0.46, 120, CX, H * 0.46, W * 0.66);
+    bgGrad.addColorStop(0, 'rgba(255,255,255,0.78)');
+    bgGrad.addColorStop(1, 'rgba(232,222,198,0.30)');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, W, H);
 
-    // Subtle watermark crest in center (no ghost text)
+    // Fine guilloche-style rings behind the content (very faint)
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(102, 102, W - 204, H - 204);
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(184,138,40,0.07)';
+    ctx.lineWidth = 2;
+    for (let r = 300; r <= 820; r += 40) {
+      ctx.beginPath();
+      ctx.ellipse(CX, H / 2 + 10, r * 1.35, r * 0.82, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Watermark crest
     if (logoImg) {
       ctx.save();
-      ctx.globalAlpha = 0.045;
-      drawContainImage(ctx, logoImg, W / 2 - 420, H / 2 - 400, 840, 840);
+      ctx.globalAlpha = 0.05;
+      drawContainImage(ctx, logoImg, CX - 400, H / 2 - 380, 800, 800);
       ctx.restore();
     }
 
-    // 2. Multi-Layer Royal Navy & Gold Institutional Border
+    /* 2. Triple institutional border */
     ctx.strokeStyle = NAVY;
     ctx.lineWidth = 14;
     ctx.strokeRect(56, 56, W - 112, H - 112);
@@ -312,169 +409,200 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
     ctx.lineWidth = 2;
     ctx.strokeRect(102, 102, W - 204, H - 204);
 
-    // Corner Architectural Blocks & Gold Rosettes
-    const cornerPoints: Array<[number, number, number, number]> = [
-      [56, 56, 1, 1],
-      [W - 56, 56, -1, 1],
-      [56, H - 56, 1, -1],
-      [W - 56, H - 56, -1, -1]
+    // Corner ornaments: concentric gold arcs + diamond, mirrored on all 4 corners
+    const corners: Array<[number, number, number, number, number]> = [
+      [102, 102, 1, 1, 0], // TL
+      [W - 102, 102, -1, 1, Math.PI / 2], // TR
+      [W - 102, H - 102, -1, -1, Math.PI], // BR
+      [102, H - 102, 1, -1, Math.PI * 1.5] // BL
     ];
-    for (const [cx, cy, dx, dy] of cornerPoints) {
+    for (const [x, y, dx, dy, start] of corners) {
+      ctx.strokeStyle = GOLD;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, y, 74, start, start + Math.PI / 2);
+      ctx.stroke();
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(x, y, 56, start, start + Math.PI / 2);
+      ctx.stroke();
+      drawDiamond(ctx, x + dx * 36, y + dy * 36, 9, GOLD_BRIGHT);
+
+      // navy corner blocks on the outer frame
       ctx.fillStyle = NAVY;
-      ctx.fillRect(dx > 0 ? cx : cx - 88, dy > 0 ? cy : cy - 20, 88, 20);
-      ctx.fillRect(dx > 0 ? cx : cx - 20, dy > 0 ? cy : cy - 88, 20, 88);
-
-      ctx.fillStyle = GOLD_BRIGHT;
-      ctx.fillRect(dx > 0 ? cx + 30 : cx - 64, dy > 0 ? cy + 30 : cy - 42, 34, 12);
-      ctx.fillRect(dx > 0 ? cx + 30 : cx - 42, dy > 0 ? cy + 30 : cy - 64, 12, 34);
+      const ox = dx > 0 ? 56 : W - 56;
+      const oy = dy > 0 ? 56 : H - 56;
+      ctx.fillRect(dx > 0 ? ox : ox - 96, dy > 0 ? oy : oy - 22, 96, 22);
+      ctx.fillRect(dx > 0 ? ox : ox - 22, dy > 0 ? oy : oy - 96, 22, 96);
     }
+    // Side-centre accents
+    drawDiamond(ctx, 94, H / 2, 8, GOLD);
+    drawDiamond(ctx, W - 94, H / 2, 8, GOLD);
 
-    // 3. Top Header Crest Logo + Flanking Gold Hairlines
-    const logoSize = 215;
-    const logoY = 142;
-    if (logoImg) {
-      drawContainImage(ctx, logoImg, W / 2 - logoSize / 2, logoY, logoSize, logoSize);
-    }
+    /* 3. Header: crest + flanking rules */
+    const logoSize = 200;
+    const logoY = 146;
+    const logoMidY = logoY + logoSize / 2;
+    if (logoImg) drawContainImage(ctx, logoImg, CX - logoSize / 2, logoY, logoSize, logoSize);
 
-    ctx.strokeStyle = 'rgba(184, 138, 40, 0.55)';
+    ctx.strokeStyle = 'rgba(184,138,40,0.65)';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.moveTo(220, logoY + logoSize / 2);
-    ctx.lineTo(W / 2 - 150, logoY + logoSize / 2);
-    ctx.moveTo(W / 2 + 150, logoY + logoSize / 2);
-    ctx.lineTo(W - 220, logoY + logoSize / 2);
+    ctx.moveTo(300, logoMidY);
+    ctx.lineTo(CX - 160, logoMidY);
+    ctx.moveTo(CX + 160, logoMidY);
+    ctx.lineTo(W - 300, logoMidY);
     ctx.stroke();
+    drawDiamond(ctx, 300, logoMidY, 6, GOLD);
+    drawDiamond(ctx, W - 300, logoMidY, 6, GOLD);
+    drawDiamond(ctx, CX - 160, logoMidY, 6, GOLD);
+    drawDiamond(ctx, CX + 160, logoMidY, 6, GOLD);
 
-    // Organization Wordmark
-    ctx.textAlign = 'center';
+    // Organisation wordmark
+    const orgText = 'NEXGEN WOMEN EMPOWERMENT & YOUTH LEADERSHIP COUNCIL';
     ctx.fillStyle = NAVY;
-    ctx.font = '800 38px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('NEXGEN WOMEN EMPOWERMENT & YOUTH LEADERSHIP COUNCIL', W / 2, 408);
+    fitFont(ctx, orgText, 1900, 38, 28, 5, s => `800 ${s}px ${SANS}`);
+    drawTracked(ctx, orgText, CX, 400, 5);
 
+    const subText = 'SECRETARIAT  ·  SIALKOT, PAKISTAN  ·  OFFICIAL EVENT CREDENTIAL';
     ctx.fillStyle = GOLD;
-    ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('SECRETARIAT  ·  SIALKOT, PAKISTAN  ·  OFFICIAL EVENT CREDENTIAL', W / 2, 448);
+    fitFont(ctx, subText, 1700, 23, 18, 6, s => `700 ${s}px ${SANS}`);
+    drawTracked(ctx, subText, CX, 442, 6);
 
-    // 4. Main Certificate Heading
+    /* 4. Title block */
     ctx.fillStyle = NAVY;
-    ctx.font = '700 132px "Playfair Display", Georgia, serif';
-    ctx.fillText('CERTIFICATE', W / 2, 594);
+    ctx.font = `700 128px ${SERIF}`;
+    drawTracked(ctx, 'CERTIFICATE', CX, 578, 14);
 
+    const subtitle = getCertificateSubtitle(cert.certificateType);
     ctx.fillStyle = GOLD;
-    ctx.font = '700 38px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(getCertificateSubtitle(cert.certificateType), W / 2, 650);
+    fitFont(ctx, subtitle, 1500, 36, 24, 12, s => `700 ${s}px ${SANS}`);
+    drawTracked(ctx, subtitle, CX, 636, 12);
 
-    // Diamond ornamental rule
+    // Ornamental divider
     ctx.strokeStyle = GOLD;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(W / 2 - 360, 686);
-    ctx.lineTo(W / 2 - 32, 686);
-    ctx.moveTo(W / 2 + 32, 686);
-    ctx.lineTo(W / 2 + 360, 686);
+    ctx.moveTo(CX - 380, 676);
+    ctx.lineTo(CX - 34, 676);
+    ctx.moveTo(CX + 34, 676);
+    ctx.lineTo(CX + 380, 676);
     ctx.stroke();
+    drawDiamond(ctx, CX, 676, 11, GOLD);
+    drawDiamond(ctx, CX - 380, 676, 5, GOLD);
+    drawDiamond(ctx, CX + 380, 676, 5, GOLD);
 
-    ctx.save();
-    ctx.translate(W / 2, 686);
-    ctx.rotate(Math.PI / 4);
-    ctx.fillStyle = GOLD;
-    ctx.fillRect(-10, -10, 20, 20);
-    ctx.restore();
-
-    // 5. Presentation Lead-In + Recipient Full Name
+    /* 5. Presented-to + recipient */
     ctx.fillStyle = MUTED;
-    ctx.font = '600 26px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('THIS OFFICIAL CREDENTIAL IS PROUDLY PRESENTED TO', W / 2, 756);
+    ctx.font = `600 25px ${SANS}`;
+    drawTracked(ctx, 'THIS OFFICIAL CREDENTIAL IS PROUDLY PRESENTED TO', CX, 750, 6);
 
-    const nameSize = recipientDisplay.length > 30 ? 86 : recipientDisplay.length > 22 ? 98 : 114;
     ctx.fillStyle = NAVY;
-    ctx.font = `italic 700 ${nameSize}px "Playfair Display", Georgia, serif`;
-    ctx.fillText(recipientDisplay, W / 2, 876, W - 400);
+    const nameSize = fitFont(
+      ctx,
+      recipientDisplay,
+      1700,
+      122,
+      58,
+      0,
+      s => `italic 700 ${s}px ${SERIF}`
+    );
+    ctx.textAlign = 'center';
+    ctx.fillText(recipientDisplay, CX, 874);
 
-    // Name underline
+    // Name underline sized to the name (min 700, max 1700)
+    const nameW = ctx.measureText(recipientDisplay).width;
+    const ulHalf = Math.min(850, Math.max(350, nameW / 2 + 90));
     ctx.strokeStyle = GOLD;
     ctx.lineWidth = 3.5;
     ctx.beginPath();
-    ctx.moveTo(W / 2 - 480, 906);
-    ctx.lineTo(W / 2 + 480, 906);
+    ctx.moveTo(CX - ulHalf, 874 + Math.round(nameSize * 0.26));
+    ctx.lineTo(CX + ulHalf, 874 + Math.round(nameSize * 0.26));
     ctx.stroke();
 
-    // Optional Org/City Sub-tag
-    let citationStartY = 975;
+    let citationTop = 960;
     if (orgCityLine) {
       ctx.fillStyle = ROYAL;
-      ctx.font = '700 26px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(orgCityLine.toUpperCase(), W / 2, 954, W - 480);
-      citationStartY = 1014;
+      const orgLine = orgCityLine.toUpperCase();
+      fitFont(ctx, orgLine, 1700, 26, 18, 5, s => `700 ${s}px ${SANS}`);
+      drawTracked(ctx, orgLine, CX, 964, 5);
+      citationTop = 990;
     }
 
-    // 6. Citation Paragraph
+    /* 6. Citation – auto-sized and vertically centred between name block and ribbon */
+    const citBottom = 1206;
+    const { size: citSize, lines: citLines } = layoutCitation(ctx, activeCitation, 1720, 4);
+    const lh = Math.round(citSize * 1.5);
+    const citCenter = (citationTop + citBottom) / 2;
+    const firstBaseline = citCenter - ((citLines.length - 1) * lh) / 2 + citSize * 0.3;
     ctx.fillStyle = CHARCOAL;
-    ctx.font = '400 38px "Playfair Display", Georgia, serif';
-    const citLines = wrapCanvasLines(ctx, activeCitation, 1680);
-    citLines.slice(0, 4).forEach((line, idx) => {
-      ctx.fillText(line, W / 2, citationStartY + idx * 54);
-    });
+    ctx.font = `400 ${citSize}px ${SERIF}`;
+    ctx.textAlign = 'center';
+    citLines.forEach((line, i) => ctx.fillText(line, CX, firstBaseline + i * lh));
 
-    // 7. Event Metadata Ribbon
-    const stripY = 1244;
-    ctx.strokeStyle = '#DDD5C3';
+    /* 7. Event metadata ribbon */
+    const ribbonTop = 1236;
+    const ribbonBottom = 1300;
+    ctx.strokeStyle = '#D9CFB8';
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(320, stripY - 38);
-    ctx.lineTo(W - 320, stripY - 38);
-    ctx.moveTo(320, stripY + 26);
-    ctx.lineTo(W - 320, stripY + 26);
+    ctx.moveTo(320, ribbonTop);
+    ctx.lineTo(W - 320, ribbonTop);
+    ctx.moveTo(320, ribbonBottom);
+    ctx.lineTo(W - 320, ribbonBottom);
     ctx.stroke();
+    drawDiamond(ctx, 320, ribbonTop, 5, GOLD);
+    drawDiamond(ctx, W - 320, ribbonTop, 5, GOLD);
+    drawDiamond(ctx, 320, ribbonBottom, 5, GOLD);
+    drawDiamond(ctx, W - 320, ribbonBottom, 5, GOLD);
 
+    const ribbonText = `${cert.roleLabel.toUpperCase()}   |   ${formattedEventDate.toUpperCase()}   |   ${cert.eventLocation.toUpperCase()}`;
     ctx.fillStyle = NAVY;
-    ctx.font = '700 24px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(
-      `${cert.roleLabel.toUpperCase()}   |   ${formattedEventDate.toUpperCase()}   |   ${cert.eventLocation.toUpperCase()}`,
-      W / 2,
-      stripY,
-      W - 680
-    );
+    fitFont(ctx, ribbonText, 1800, 24, 16, 3, s => `700 ${s}px ${SANS}`);
+    drawTracked(ctx, ribbonText, CX, (ribbonTop + ribbonBottom) / 2 + 8, 3);
 
-    // 8. Footer Three Columns
+    /* 8. Footer – three perfectly symmetric columns */
     const footerBaseY = 1568;
+    const ruleY = footerBaseY - 82;
+    const COL_OFFSET = 520;
+    const leftCx = COL_OFFSET;
+    const rightCx = W - COL_OFFSET;
+    const ruleHalf = 230;
 
-    // Left: Authorized Signatory + Signature PNG
-    const leftCx = 490;
-    if (sigImg) {
-      drawContainImage(ctx, sigImg, leftCx - 170, footerBaseY - 210, 340, 108);
-    }
+    // Left: primary signatory
+    if (sigImg) drawContainImage(ctx, sigImg, leftCx - 170, ruleY - 116, 340, 108);
     ctx.strokeStyle = NAVY;
     ctx.lineWidth = 3;
     ctx.beginPath();
-    ctx.moveTo(leftCx - 230, footerBaseY - 82);
-    ctx.lineTo(leftCx + 230, footerBaseY - 82);
+    ctx.moveTo(leftCx - ruleHalf, ruleY);
+    ctx.lineTo(leftCx + ruleHalf, ruleY);
     ctx.stroke();
 
+    ctx.textAlign = 'center';
     ctx.fillStyle = NAVY;
-    ctx.font = '700 30px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(cert.signatoryName || 'Minahil Imran Awan', leftCx, footerBaseY - 40);
+    fitFont(ctx, cert.signatoryName || 'Minahil Imran Awan', 460, 30, 22, 0, s => `700 ${s}px ${SANS}`);
+    ctx.fillText(cert.signatoryName || 'Minahil Imran Awan', leftCx, footerBaseY - 38);
 
     ctx.fillStyle = MUTED;
-    ctx.font = '500 21px "Plus Jakarta Sans", sans-serif';
-    const sigSubLines = wrapCanvasLines(
-      ctx,
-      cert.signatoryTitle || 'Founder & Director, NexGen Council',
-      460
-    );
-    sigSubLines.slice(0, 2).forEach((line, idx) => {
-      ctx.fillText(line, leftCx, footerBaseY - 6 + idx * 28);
-    });
+    ctx.font = `500 21px ${SANS}`;
+    wrapCanvasLines(ctx, cert.signatoryTitle || 'Founder & Director, NexGen Council', 460)
+      .slice(0, 2)
+      .forEach((line, idx) => ctx.fillText(line, leftCx, footerBaseY - 6 + idx * 28));
 
-    // Center: Gold Embossed Seal + Branded QR Code
-    const sealCx = W / 2 - 140;
-    const sealCy = footerBaseY - 94;
-    const sealR = 88;
+    // Centre: seal + QR (group is centred on the page and on a shared vertical axis)
+    const centreMidY = footerBaseY - 94;
+    const sealBox = 196;
+    const qrBoxW = 190;
+    const qrBoxH = 222;
+    const gap = 54;
+    const groupW = sealBox + gap + qrBoxW;
+    const groupX = CX - groupW / 2;
+    const sealCx = groupX + sealBox / 2;
 
     if (goldSealImg) {
-      drawContainImage(ctx, goldSealImg, sealCx - 98, sealCy - 98, 196, 196);
+      drawContainImage(ctx, goldSealImg, groupX, centreMidY - sealBox / 2, sealBox, sealBox);
     } else {
-      // Fallback vector starburst seal
+      const sealR = 88;
       ctx.save();
       ctx.fillStyle = GOLD_BRIGHT;
       ctx.beginPath();
@@ -483,7 +611,7 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
         const r = i % 2 === 0 ? sealR + 8 : sealR - 3;
         const angle = (i * Math.PI) / teeth;
         const px = sealCx + Math.cos(angle) * r;
-        const py = sealCy + Math.sin(angle) * r;
+        const py = centreMidY + Math.sin(angle) * r;
         if (i === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
@@ -493,32 +621,29 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
       ctx.strokeStyle = NAVY;
       ctx.lineWidth = 3.5;
       ctx.beginPath();
-      ctx.arc(sealCx, sealCy, sealR - 12, 0, Math.PI * 2);
+      ctx.arc(sealCx, centreMidY, sealR - 12, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(sealCx, sealCy, sealR - 22, 0, Math.PI * 2);
+      ctx.arc(sealCx, centreMidY, sealR - 22, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.textAlign = 'center';
       ctx.fillStyle = NAVY;
-      ctx.font = '800 17px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText('NEXGEN COUNCIL', sealCx, sealCy - 18);
-      ctx.font = '800 24px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText('VERIFIED', sealCx, sealCy + 10);
-      ctx.font = '700 15px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText('OFFICIAL SEAL', sealCx, sealCy + 34);
+      ctx.font = `800 17px ${SANS}`;
+      ctx.fillText('NEXGEN COUNCIL', sealCx, centreMidY - 18);
+      ctx.font = `800 24px ${SANS}`;
+      ctx.fillText('VERIFIED', sealCx, centreMidY + 10);
+      ctx.font = `700 15px ${SANS}`;
+      ctx.fillText('OFFICIAL SEAL', sealCx, centreMidY + 34);
       ctx.restore();
     }
 
-    // QR Frame Box
     if (qrImg) {
-      const qrBoxX = W / 2 + 24;
-      const qrBoxY = footerBaseY - 196;
-      const qrBoxW = 190;
-      const qrBoxH = 222;
+      const qrBoxX = groupX + sealBox + gap;
+      const qrBoxY = centreMidY - qrBoxH / 2;
       ctx.fillStyle = '#FFFFFF';
       ctx.strokeStyle = NAVY;
       ctx.lineWidth = 3;
@@ -530,58 +655,106 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
       drawContainImage(ctx, qrImg, qrBoxX + 14, qrBoxY + 12, 162, 162);
       ctx.textAlign = 'center';
       ctx.fillStyle = NAVY;
-      ctx.font = '800 17px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText('SCAN TO VERIFY', qrBoxX + qrBoxW / 2, qrBoxY + 202);
+      ctx.font = `800 17px ${SANS}`;
+      drawTracked(ctx, 'SCAN TO VERIFY', qrBoxX + qrBoxW / 2, qrBoxY + 204, 1.5);
     }
 
-    // Right Column: Co-Signatory OR Credential Registry Block
-    const rightCx = W - 490;
-    if (cert.coSignatoryName) {
-      ctx.strokeStyle = NAVY;
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(rightCx - 230, footerBaseY - 82);
-      ctx.lineTo(rightCx + 230, footerBaseY - 82);
-      ctx.stroke();
+    // Right: co-signatory OR serial registry (same rule line as the left column)
+    ctx.strokeStyle = NAVY;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(rightCx - ruleHalf, ruleY);
+    ctx.lineTo(rightCx + ruleHalf, ruleY);
+    ctx.stroke();
+    ctx.textAlign = 'center';
 
+    if (cert.coSignatoryName) {
       ctx.fillStyle = NAVY;
-      ctx.font = '700 30px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(cert.coSignatoryName, rightCx, footerBaseY - 40);
+      fitFont(ctx, cert.coSignatoryName, 460, 30, 22, 0, s => `700 ${s}px ${SANS}`);
+      ctx.fillText(cert.coSignatoryName, rightCx, footerBaseY - 38);
 
       ctx.fillStyle = MUTED;
-      ctx.font = '500 21px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(cert.coSignatoryTitle || 'Event Directorate', rightCx, footerBaseY - 6);
+      ctx.font = `500 21px ${SANS}`;
+      wrapCanvasLines(ctx, cert.coSignatoryTitle || 'Event Directorate', 460)
+        .slice(0, 2)
+        .forEach((line, idx) => ctx.fillText(line, rightCx, footerBaseY - 6 + idx * 28));
     } else {
       ctx.fillStyle = MUTED;
-      ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText('CERTIFICATE SERIAL NO.', rightCx, footerBaseY - 122);
+      ctx.font = `700 19px ${SANS}`;
+      drawTracked(ctx, 'CERTIFICATE SERIAL NO.', rightCx, ruleY - 26, 4);
 
       ctx.fillStyle = NAVY;
-      ctx.font = '700 32px monospace';
-      ctx.fillText(cert.certificateCode, rightCx, footerBaseY - 82);
+      ctx.font = `700 30px "Courier New", monospace`;
+      ctx.fillText(cert.certificateCode, rightCx, footerBaseY - 38);
 
       ctx.fillStyle = MUTED;
-      ctx.font = '500 22px "Plus Jakarta Sans", sans-serif';
-      ctx.fillText(`Issued on ${formattedIssuedDate}`, rightCx, footerBaseY - 40);
-      ctx.fillText('Verify at nexgencouncil.bond/track', rightCx, footerBaseY - 8);
+      ctx.font = `500 21px ${SANS}`;
+      ctx.fillText(`Issued on ${formattedIssuedDate}`, rightCx, footerBaseY - 6);
+      ctx.fillText('Verify at nexgencouncil.bond/track', rightCx, footerBaseY + 22);
     }
 
-    // Revoked watermark stamp if revoked
+    /* 9. Revoked overlay */
     if (cert.status === 'Revoked') {
       ctx.save();
-      ctx.fillStyle = 'rgba(185, 28, 28, 0.9)';
-      ctx.fillRect(104, H - 150, W - 208, 44);
+      ctx.translate(CX, H / 2);
+      ctx.rotate(-Math.PI / 9);
+      ctx.fillStyle = 'rgba(185,28,28,0.12)';
+      ctx.font = `800 360px ${SANS}`;
+      ctx.textAlign = 'center';
+      ctx.fillText('REVOKED', 0, 120);
+      ctx.restore();
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(185,28,28,0.92)';
+      ctx.fillRect(104, H - 148, W - 208, 44);
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '700 22px "Plus Jakarta Sans", sans-serif';
+      ctx.font = `700 22px ${SANS}`;
+      ctx.textAlign = 'center';
       ctx.fillText(
-        `REVOKED CREDENTIAL — ${cert.revokedReason || 'Cancelled by Administrator'}`,
-        W / 2,
-        H - 120
+        `REVOKED CREDENTIAL — ${cert.revokedReason || 'Cancelled by Administrator'}`.toUpperCase(),
+        CX,
+        H - 118
       );
       ctx.restore();
     }
 
     return canvas;
+  };
+
+  /* Live preview = exact same canvas that gets exported (true WYSIWYG) */
+  useEffect(() => {
+    let active = true;
+    paintCertificateCanvas()
+      .then(full => {
+        if (!active) return;
+        const small = document.createElement('canvas');
+        small.width = 1488;
+        small.height = Math.round((1488 * H) / W);
+        const sctx = small.getContext('2d');
+        if (!sctx) return;
+        sctx.imageSmoothingEnabled = true;
+        sctx.imageSmoothingQuality = 'high';
+        sctx.drawImage(full, 0, 0, small.width, small.height);
+        setPreviewUrl(small.toDataURL('image/jpeg', 0.93));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cert, qrDataUrl]);
+
+  const buildPdf = async () => {
+    const canvas = await paintCertificateCanvas();
+    const pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
+    pdf.setProperties({
+      title: `NexGen Certificate — ${recipientDisplay}`,
+      subject: `Official E-Certificate ${cert.certificateCode}`,
+      author: 'NexGen Women Empowerment & Youth Leadership Council',
+      creator: 'NexGen Council'
+    });
+    pdf.addImage(canvas.toDataURL('image/png', 1.0), 'PNG', 0, 0, 297, 210, undefined, 'FAST');
+    return pdf;
   };
 
   const handleDownloadPng = async () => {
@@ -604,36 +777,19 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
   const handleDownloadPdf = async () => {
     setExporting('pdf');
     try {
-      // Try official server-generated PDF first (includes verification token & download counter)
-      const res = await fetch(
+      // Always use the designed client PDF so what you see is what you get.
+      const pdf = await buildPdf();
+      pdf.save(`NexGen-Certificate-${cert.certificateCode}.pdf`);
+
+      // Keep the server-side download counter working (result is ignored).
+      // Remove this block if you do not need the counter.
+      fetch(
         `/api/event-certificates/${encodeURIComponent(cert.id)}/pdf?token=${encodeURIComponent(
           cert.verificationToken
         )}`
-      );
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `NexGen-Certificate-${cert.certificateCode}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1500);
-        addToast('Official A4 Landscape E-Certificate PDF downloaded.', 'success');
-        return;
-      }
+      ).catch(() => {});
 
-      // Fallback client landscape A4 PDF via canvas
-      const canvas = await paintCertificateCanvas();
-      const pdf = new jsPDF({
-        orientation: 'landscape',
-        unit: 'mm',
-        format: 'a4'
-      });
-      pdf.addImage(canvas.toDataURL('image/png', 1.0), 'PNG', 0, 0, 297, 210, undefined, 'FAST');
-      pdf.save(`NexGen-Certificate-${cert.certificateCode}.pdf`);
-      addToast('E-Certificate PDF downloaded.', 'success');
+      addToast('Official A4 Landscape E-Certificate PDF downloaded.', 'success');
     } catch {
       addToast('Failed to generate E-Certificate PDF.', 'error');
     } finally {
@@ -644,13 +800,7 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
   const handlePrintPdf = async () => {
     setExporting('print');
     try {
-      const canvas = await paintCertificateCanvas();
-      const pdf = new jsPDF({
-        orientation: 'landscape',
-        unit: 'mm',
-        format: 'a4'
-      });
-      pdf.addImage(canvas.toDataURL('image/png', 1.0), 'PNG', 0, 0, 297, 210, undefined, 'FAST');
+      const pdf = await buildPdf();
       pdf.autoPrint();
       const blobUrl = URL.createObjectURL(pdf.output('blob'));
       window.open(blobUrl, '_blank', 'noopener,noreferrer');
@@ -733,7 +883,7 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
         className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-6xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl"
         onClick={e => e.stopPropagation()}
       >
-        {/* Modal Top Control Bar */}
+        {/* Top control bar */}
         <div className="px-4 sm:px-6 py-3.5 bg-slate-950 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
@@ -839,7 +989,7 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
           </div>
         </div>
 
-        {/* Optional Admin Quick Customizer Drawer */}
+        {/* Admin quick editor */}
         {isAdmin && isEditing && (
           <form
             onSubmit={handleSaveEdit}
@@ -942,169 +1092,22 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
           </form>
         )}
 
-        {/* Museum Gallery Stage & Live Certificate Preview */}
+        {/* Gallery stage: preview is the exact rendered output (same as PNG / PDF) */}
         <div className="flex-1 overflow-y-auto p-3 sm:p-7 bg-slate-950/70 flex items-center justify-center">
           <div
-            className="w-full max-w-[940px] bg-[#FBF9F5] text-stone-900 shadow-[0_24px_80px_rgba(0,0,0,0.6)] relative select-none overflow-hidden"
-            style={{ aspectRatio: '297 / 210' }}
+            className="w-full max-w-[1000px] bg-[#FBF9F5] shadow-[0_24px_80px_rgba(0,0,0,0.6)] relative select-none overflow-hidden"
+            style={{ aspectRatio: `${W} / ${H}` }}
           >
-            {/* Subtle watermark emblem */}
-            <img
-              src="/logo.png"
-              alt=""
-              aria-hidden="true"
-              className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[38%] h-auto opacity-[0.045] pointer-events-none select-none"
-            />
-
-            {/* Outer Navy Border + Mid Gold Fillet + Inner Hairline */}
-            <div className="absolute inset-[2.2%] border-[3px] sm:border-[4px] border-[#162A4D] pointer-events-none" />
-            <div className="absolute inset-[3.4%] border border-[#B88A28] pointer-events-none" />
-            <div className="absolute inset-[4.1%] border border-[#162A4D]/65 pointer-events-none" />
-
-            {/* Architectural Corner Brackets */}
-            <div className="absolute top-[2.2%] left-[2.2%] w-6 h-6 sm:w-8 sm:h-8 border-t-[5px] border-l-[5px] border-[#162A4D] pointer-events-none" />
-            <div className="absolute top-[2.2%] right-[2.2%] w-6 h-6 sm:w-8 sm:h-8 border-t-[5px] border-r-[5px] border-[#162A4D] pointer-events-none" />
-            <div className="absolute bottom-[2.2%] left-[2.2%] w-6 h-6 sm:w-8 sm:h-8 border-b-[5px] border-l-[5px] border-[#162A4D] pointer-events-none" />
-            <div className="absolute bottom-[2.2%] right-[2.2%] w-6 h-6 sm:w-8 sm:h-8 border-b-[5px] border-r-[5px] border-[#162A4D] pointer-events-none" />
-
-            {/* Inner Certificate Composition */}
-            <div className="relative z-10 h-full w-full px-[8%] py-[5.6%] flex flex-col justify-between text-center">
-              {/* Header: Centered Official NexGen Logo + Wordmark */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-center gap-4">
-                  <div className="h-[1px] flex-1 bg-gradient-to-r from-transparent to-[#B88A28]/70" />
-                  <img
-                    src="/logo.png"
-                    alt="NexGen Council Official Crest"
-                    className="w-12 h-12 sm:w-16 sm:h-16 md:w-[74px] md:h-[74px] object-contain shrink-0"
-                  />
-                  <div className="h-[1px] flex-1 bg-gradient-to-l from-transparent to-[#B88A28]/70" />
-                </div>
-                <p className="text-[8px] sm:text-[10.5px] md:text-[12px] font-extrabold tracking-[0.14em] text-[#162A4D] uppercase">
-                  NexGen Women Empowerment &amp; Youth Leadership Council
-                </p>
-                <p className="text-[6.5px] sm:text-[8.5px] font-bold tracking-[0.22em] text-[#B88A28] uppercase">
-                  Secretariat · Sialkot, Pakistan · Official Event Credential
-                </p>
-              </div>
-
-              {/* Centerpiece: Certificate Heading, Recipient Name & Citation */}
-              <div className="space-y-1.5 sm:space-y-2.5 my-auto py-1">
-                <div>
-                  <h3 className="font-serif font-bold text-2xl sm:text-4xl md:text-[46px] tracking-[0.06em] text-[#162A4D] leading-none">
-                    CERTIFICATE
-                  </h3>
-                  <p className="text-[8px] sm:text-[11px] md:text-xs font-bold tracking-[0.26em] text-[#B88A28] uppercase mt-1">
-                    {getCertificateSubtitle(cert.certificateType)}
-                  </p>
-                  <div className="flex items-center justify-center gap-2 mt-1.5">
-                    <span className="h-[1px] w-16 sm:w-28 bg-[#B88A28]" />
-                    <span className="w-1.5 h-1.5 rotate-45 bg-[#B88A28]" />
-                    <span className="h-[1px] w-16 sm:w-28 bg-[#B88A28]" />
-                  </div>
-                </div>
-
-                <p className="text-[7px] sm:text-[9px] font-semibold tracking-[0.2em] text-slate-500 uppercase pt-0.5">
-                  This Official Credential Is Proudly Presented To
-                </p>
-
-                <div className="px-4">
-                  <div className="font-serif italic font-bold text-xl sm:text-3xl md:text-[38px] text-[#162A4D] leading-tight pb-1 border-b border-[#B88A28]/75 inline-block max-w-full truncate px-4 sm:px-8">
-                    {recipientDisplay}
-                  </div>
-                  {orgCityLine && (
-                    <p className="text-[7px] sm:text-[9.5px] font-bold tracking-[0.14em] text-indigo-900 uppercase mt-1">
-                      {orgCityLine}
-                    </p>
-                  )}
-                </div>
-
-                <p className="font-serif text-[8.5px] sm:text-[11.5px] md:text-[13px] text-stone-800 max-w-[82%] mx-auto leading-relaxed line-clamp-3">
-                  {activeCitation}
-                </p>
-
-                <div className="border-y border-stone-300/80 py-1 sm:py-1.5 max-w-[86%] mx-auto text-[6.5px] sm:text-[8.5px] md:text-[9.5px] font-bold tracking-[0.12em] text-[#162A4D] uppercase truncate px-2">
-                  {cert.roleLabel} &nbsp;|&nbsp; {formattedEventDate} &nbsp;|&nbsp; {cert.eventLocation}
-                </div>
-              </div>
-
-              {/* Footer: 3 Balanced Columns (Signatory · Gold Seal + QR · Registry/Co-Signatory) */}
-              <div className="grid grid-cols-3 items-end gap-2 sm:gap-4 pt-1">
-                {/* Left Column: Founder Signature */}
-                <div className="flex flex-col items-center text-center">
-                  <img
-                    src="/assets/minahil_signature.png"
-                    alt="Authorized Signature"
-                    className="h-6 sm:h-9 md:h-11 w-auto object-contain -mb-1"
-                  />
-                  <div className="w-28 sm:w-40 md:w-48 border-t border-[#162A4D] pt-1">
-                    <p className="text-[7.5px] sm:text-[10px] font-bold text-[#162A4D] leading-tight truncate">
-                      {cert.signatoryName || 'Minahil Imran Awan'}
-                    </p>
-                    <p className="text-[6px] sm:text-[7.5px] text-slate-500 leading-tight line-clamp-2">
-                      {cert.signatoryTitle || 'Founder & Director, NexGen Council'}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Center Column: Gold Embossed Seal + QR Verification */}
-                <div className="flex items-center justify-center gap-2 sm:gap-3">
-                  <img
-                    src="/assets/nexgen_gold_seal.png"
-                    alt="Official NexGen Council Gold Verification Seal"
-                    className="w-11 h-11 sm:w-16 sm:h-16 md:w-[74px] md:h-[74px] object-contain shrink-0"
-                  />
-
-                  <div className="bg-white border border-[#162A4D] rounded-md p-1 flex flex-col items-center shadow-xs shrink-0">
-                    {qrDataUrl ? (
-                      <img
-                        src={qrDataUrl}
-                        alt={`Verification QR for ${cert.certificateCode}`}
-                        className="w-8 h-8 sm:w-12 sm:h-12 md:w-14 md:h-14 object-contain"
-                      />
-                    ) : (
-                      <div className="w-8 h-8 sm:w-12 sm:h-12 bg-slate-100" />
-                    )}
-                    <span className="text-[4.5px] sm:text-[6px] font-extrabold text-[#162A4D] tracking-wider mt-0.5">
-                      SCAN TO VERIFY
-                    </span>
-                  </div>
-                </div>
-
-                {/* Right Column: Co-Signatory or Serial Registry */}
-                <div className="flex flex-col items-center text-center">
-                  {cert.coSignatoryName ? (
-                    <div className="w-28 sm:w-40 md:w-48 border-t border-[#162A4D] pt-1 mt-6">
-                      <p className="text-[7.5px] sm:text-[10px] font-bold text-[#162A4D] leading-tight truncate">
-                        {cert.coSignatoryName}
-                      </p>
-                      <p className="text-[6px] sm:text-[7.5px] text-slate-500 leading-tight">
-                        {cert.coSignatoryTitle || 'Event Directorate'}
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-0.5">
-                      <p className="text-[6px] sm:text-[7.5px] font-bold uppercase tracking-wider text-slate-500">
-                        Certificate Serial No.
-                      </p>
-                      <p className="text-[7.5px] sm:text-[10.5px] font-mono font-bold text-[#162A4D] tabular-nums">
-                        {cert.certificateCode}
-                      </p>
-                      <p className="text-[5.5px] sm:text-[7.5px] text-slate-500">
-                        Issued: {formattedIssuedDate}
-                      </p>
-                      <p className="text-[5px] sm:text-[7px] text-slate-500">
-                        nexgencouncil.bond/track
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            {cert.status === 'Revoked' && (
-              <div className="absolute inset-x-[4.1%] bottom-[4.1%] bg-rose-700/95 text-white text-[8px] sm:text-[10px] font-bold py-1 text-center tracking-wider uppercase z-20">
-                REVOKED CREDENTIAL — {cert.revokedReason || 'Cancelled by Administrator'}
+            {previewUrl ? (
+              <img
+                src={previewUrl}
+                alt={`Certificate for ${recipientDisplay}`}
+                className="absolute inset-0 w-full h-full object-contain"
+                draggable={false}
+              />
+            ) : (
+              <div className="absolute inset-0 flex items-center justify-center text-sm font-semibold text-slate-500">
+                Rendering certificate…
               </div>
             )}
           </div>
