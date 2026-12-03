@@ -257,8 +257,23 @@ export async function generateEventCertificatePdfBuffer(params: {
     doc.text(sanitizePdfText(orgCity).toUpperCase(), PAGE_W / 2, y, { align: 'center' });
   }
 
-  // Citation Paragraph
-  y += orgCity ? 7.5 : 9;
+  // Event Highlight Pill Line
+  const metaStripY = 126;
+  doc.setDrawColor(184, 138, 40);
+  doc.setLineWidth(0.4);
+  doc.line(42, metaStripY - 4.5, PAGE_W - 42, metaStripY - 4.5);
+  doc.line(42, metaStripY + 4.5, PAGE_W - 42, metaStripY + 4.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(...NAVY);
+  const stripText = `${sanitizePdfText(certificate.roleLabel).toUpperCase()}   |   ${formatReadableDate(
+    certificate.eventDate
+  ).toUpperCase()}   |   ${sanitizePdfText(certificate.eventLocation).toUpperCase()}`;
+  doc.text(stripText.slice(0, 115), PAGE_W / 2, metaStripY + 1.2, { align: 'center' });
+
+  // Citation Paragraph below metadata strip
+  const citationY = 142;
   const citation =
     sanitizePdfText(certificate.citationText) ||
     `This official credential is proudly awarded in recognition of exemplary dedication, active participation, and profound civic engagement as ${sanitizePdfText(
@@ -268,25 +283,10 @@ export async function generateEventCertificatePdfBuffer(params: {
     )} at ${sanitizePdfText(certificate.eventLocation)}. We commend your unwavering commitment to empowering communities, advancing gender equality, and driving transformative grassroots impact.`;
 
   doc.setFont('times', 'normal');
-  doc.setFontSize(11.4);
+  doc.setFontSize(11.8);
   doc.setTextColor(...SLATE_DARK);
   const lines = doc.splitTextToSize(citation, 206);
-  doc.text(lines.slice(0, 4), PAGE_W / 2, y, { align: 'center', lineHeightFactor: 1.45 });
-
-  // Event Highlight Pill Line (Clean typographic strip without rounded pill bloat)
-  const metaStripY = 148;
-  doc.setDrawColor(218, 212, 198);
-  doc.setLineWidth(0.3);
-  doc.line(42, metaStripY - 4.5, PAGE_W - 42, metaStripY - 4.5);
-  doc.line(42, metaStripY + 3.5, PAGE_W - 42, metaStripY + 3.5);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(...NAVY);
-  const stripText = `${sanitizePdfText(certificate.roleLabel).toUpperCase()}   |   ${formatReadableDate(
-    certificate.eventDate
-  ).toUpperCase()}   |   ${sanitizePdfText(certificate.eventLocation).toUpperCase()}`;
-  doc.text(stripText.slice(0, 115), PAGE_W / 2, metaStripY, { align: 'center' });
+  doc.text(lines, PAGE_W / 2, citationY, { align: 'center', lineHeightFactor: 1.45 });
 
   // Bottom Footer Section (3 Columns)
   const footerBaseY = 185;
