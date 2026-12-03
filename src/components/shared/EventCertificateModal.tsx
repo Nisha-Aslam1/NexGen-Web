@@ -265,9 +265,10 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
     if (document.fonts && document.fonts.ready) {
       await document.fonts.ready;
     }
-    const [logoImg, sigImg, qrImg] = await Promise.all([
+    const [logoImg, sigImg, goldSealImg, qrImg] = await Promise.all([
       loadImage('/logo.png'),
       loadImage('/assets/minahil_signature.png'),
+      loadImage('/assets/nexgen_gold_seal.png'),
       loadImage(qrDataUrl || (await generateBrandedQrDataUrl(verificationUrl, 480)))
     ]);
 
@@ -470,43 +471,47 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
     const sealCy = footerBaseY - 94;
     const sealR = 88;
 
-    // Serrated starburst seal perimeter
-    ctx.save();
-    ctx.fillStyle = GOLD_BRIGHT;
-    ctx.beginPath();
-    const teeth = 28;
-    for (let i = 0; i < teeth * 2; i++) {
-      const r = i % 2 === 0 ? sealR + 8 : sealR - 3;
-      const angle = (i * Math.PI) / teeth;
-      const px = sealCx + Math.cos(angle) * r;
-      const py = sealCy + Math.sin(angle) * r;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+    if (goldSealImg) {
+      drawContainImage(ctx, goldSealImg, sealCx - 98, sealCy - 98, 196, 196);
+    } else {
+      // Fallback vector starburst seal
+      ctx.save();
+      ctx.fillStyle = GOLD_BRIGHT;
+      ctx.beginPath();
+      const teeth = 28;
+      for (let i = 0; i < teeth * 2; i++) {
+        const r = i % 2 === 0 ? sealR + 8 : sealR - 3;
+        const angle = (i * Math.PI) / teeth;
+        const px = sealCx + Math.cos(angle) * r;
+        const py = sealCy + Math.sin(angle) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = NAVY;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(sealCx, sealCy, sealR - 12, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sealCx, sealCy, sealR - 22, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = NAVY;
+      ctx.font = '800 17px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText('NEXGEN COUNCIL', sealCx, sealCy - 18);
+      ctx.font = '800 24px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText('VERIFIED', sealCx, sealCy + 10);
+      ctx.font = '700 15px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText('OFFICIAL SEAL', sealCx, sealCy + 34);
+      ctx.restore();
     }
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = NAVY;
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.arc(sealCx, sealCy, sealR - 12, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(sealCx, sealCy, sealR - 22, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = NAVY;
-    ctx.font = '800 17px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('NEXGEN COUNCIL', sealCx, sealCy - 18);
-    ctx.font = '800 24px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('VERIFIED', sealCx, sealCy + 10);
-    ctx.font = '700 15px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText('OFFICIAL SEAL', sealCx, sealCy + 34);
-    ctx.restore();
 
     // QR Frame Box
     if (qrImg) {
@@ -1044,24 +1049,11 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
 
                 {/* Center Column: Gold Embossed Seal + QR Verification */}
                 <div className="flex items-center justify-center gap-2 sm:gap-3">
-                  <svg
-                    viewBox="0 0 100 100"
-                    className="w-10 h-10 sm:w-14 sm:h-14 md:w-16 md:h-16 shrink-0"
-                    aria-label="Official NexGen Council Verification Seal"
-                  >
-                    <circle cx="50" cy="50" r="46" fill="#D4AF37" />
-                    <circle cx="50" cy="50" r="40" fill="#B88A28" stroke="#162A4D" strokeWidth="2.5" />
-                    <circle cx="50" cy="50" r="34" fill="none" stroke="#FFFFFF" strokeWidth="1" strokeDasharray="3 2" />
-                    <text x="50" y="39" textAnchor="middle" fill="#162A4D" fontSize="8.5" fontWeight="800">
-                      NEXGEN
-                    </text>
-                    <text x="50" y="53" textAnchor="middle" fill="#162A4D" fontSize="11.5" fontWeight="900">
-                      VERIFIED
-                    </text>
-                    <text x="50" y="66" textAnchor="middle" fill="#162A4D" fontSize="7.5" fontWeight="700">
-                      OFFICIAL SEAL
-                    </text>
-                  </svg>
+                  <img
+                    src="/assets/nexgen_gold_seal.png"
+                    alt="Official NexGen Council Gold Verification Seal"
+                    className="w-11 h-11 sm:w-16 sm:h-16 md:w-[74px] md:h-[74px] object-contain shrink-0"
+                  />
 
                   <div className="bg-white border border-[#162A4D] rounded-md p-1 flex flex-col items-center shadow-xs shrink-0">
                     {qrDataUrl ? (

@@ -138,7 +138,18 @@ function renderDomNodeToReact(node: Node, key: string): React.ReactNode {
       const safeHref = sanitizeSafeUrl(el.getAttribute('href'));
       if (!safeHref) return <span key={key}>{children}</span>;
       const ctaBtn = (el.getAttribute('data-cta-btn') || '').toLowerCase();
-      const isInternal = safeHref.startsWith('/');
+      const isAnchor = safeHref.startsWith('#');
+      const isInternal = safeHref.startsWith('/') || isAnchor;
+
+      const handleAnchorClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+        if (isAnchor) {
+          e.preventDefault();
+          const target = document.querySelector(safeHref);
+          if (target) {
+            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }
+        }
+      };
 
       if (ctaBtn === 'primary' || ctaBtn === 'gold' || ctaBtn === 'outline') {
         const btnStyleClass =
@@ -152,6 +163,7 @@ function renderDomNodeToReact(node: Node, key: string): React.ReactNode {
           <a
             key={key}
             href={safeHref}
+            onClick={isAnchor ? handleAnchorClick : undefined}
             target={isInternal ? undefined : '_blank'}
             rel={isInternal ? undefined : 'noopener noreferrer'}
             className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold no-underline transition-colors shadow-xs my-1 mr-2 ${btnStyleClass}`}
@@ -165,6 +177,7 @@ function renderDomNodeToReact(node: Node, key: string): React.ReactNode {
         <a
           key={key}
           href={safeHref}
+          onClick={isAnchor ? handleAnchorClick : undefined}
           target={isInternal ? undefined : '_blank'}
           rel={isInternal ? undefined : 'noopener noreferrer'}
           className="text-indigo-700 hover:text-indigo-900 underline underline-offset-2 font-medium break-words"
@@ -193,12 +206,29 @@ export const FormattedText: React.FC<FormattedTextProps> = ({ content, className
     }
   }, [content]);
 
+  const plainParagraphs = useMemo(() => {
+    if (!content || renderedNodes) return [];
+    return content.split(/\n{2,}|\r\n\r\n/).map(p => p.trim()).filter(Boolean);
+  }, [content, renderedNodes]);
+
   if (!content) return null;
 
   if (renderedNodes) {
     return (
       <div className={`text-sm text-slate-700 leading-relaxed break-words ${className}`}>
         {renderedNodes}
+      </div>
+    );
+  }
+
+  if (plainParagraphs.length > 1) {
+    return (
+      <div className={`space-y-4 ${className}`}>
+        {plainParagraphs.map((para, idx) => (
+          <p key={`pp-${idx}`} className="text-sm text-slate-700 leading-relaxed whitespace-pre-line break-words">
+            {para}
+          </p>
+        ))}
       </div>
     );
   }

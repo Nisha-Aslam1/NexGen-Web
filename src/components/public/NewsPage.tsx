@@ -19,6 +19,7 @@ import {
   resolvePublicImageUrl
 } from '../../lib/imageSeo.ts';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
+import { FormattedText } from '../shared/FormattedText.tsx';
 
 function getReadMinutes(item: NewsItem): number {
   if (item.readTimeMinutes && item.readTimeMinutes > 0) return item.readTimeMinutes;
@@ -265,14 +266,6 @@ export const NewsPage: React.FC = () => {
       .slice(0, 2);
   }, [publishedNews, effectiveArticle]);
 
-  const articleParagraphs = useMemo(() => {
-    if (!effectiveArticle) return [];
-    return (effectiveArticle.content || '')
-      .split(/\n{2,}|\r\n\r\n/)
-      .map(p => p.trim())
-      .filter(Boolean);
-  }, [effectiveArticle]);
-
   if (isNotFoundSlug) {
     return <NotFoundPage />;
   }
@@ -333,7 +326,6 @@ export const NewsPage: React.FC = () => {
 
   if (activeDetailArticle) {
     const detailCover = resolveNewsCoverImage(activeDetailArticle.coverImage);
-    const detailParagraphs = articleParagraphs.length > 0 ? articleParagraphs : [activeDetailArticle.content || ''];
 
     return (
       <div className="pb-20">
@@ -419,19 +411,11 @@ export const NewsPage: React.FC = () => {
               {activeDetailArticle.summary}
             </p>
 
-            <div className="border-t border-slate-200 pt-6 space-y-4">
-              {detailParagraphs.map((para, idx) => (
-                <p
-                  key={idx}
-                  className={
-                    idx === 0
-                      ? 'first-letter:text-4xl first-letter:font-serif first-letter:font-bold first-letter:float-left first-letter:mr-2.5 first-letter:leading-none first-letter:text-indigo-950 whitespace-pre-line'
-                      : 'whitespace-pre-line'
-                  }
-                >
-                  {para}
-                </p>
-              ))}
+            <div className="border-t border-slate-200 pt-6">
+              <FormattedText
+                content={activeDetailArticle.content || activeDetailArticle.summary}
+                className="text-slate-700 text-[15px] leading-[1.8]"
+              />
             </div>
           </div>
 

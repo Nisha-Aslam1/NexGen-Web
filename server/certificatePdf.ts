@@ -105,6 +105,7 @@ export async function generateEventCertificatePdfBuffer(params: {
 
   const logoDataUrl = loadPublicAssetDataUrl('logo.png');
   const signatureDataUrl = loadPublicAssetDataUrl(path.join('assets', 'minahil_signature.png'));
+  const goldSealDataUrl = loadPublicAssetDataUrl(path.join('assets', 'nexgen_gold_seal.png'));
 
   const doc = new jsPDF({
     orientation: 'landscape',
@@ -321,23 +322,27 @@ export async function generateEventCertificatePdfBuffer(params: {
   // Gold Seal Badge on left of QR
   const sealX = centerX - 18;
   const sealY = footerBaseY - 9;
-  doc.setFillColor(...GOLD);
-  doc.circle(sealX, sealY, 10.5, 'F');
-  doc.setDrawColor(...NAVY);
-  doc.setLineWidth(0.45);
-  doc.circle(sealX, sealY, 9.2, 'S');
-  doc.setDrawColor(255, 255, 255);
-  doc.setLineWidth(0.25);
-  doc.circle(sealX, sealY, 7.6, 'S');
+  if (goldSealDataUrl) {
+    doc.addImage(goldSealDataUrl, 'PNG', sealX - 11.5, sealY - 11.5, 23, 23, undefined, 'FAST');
+  } else {
+    doc.setFillColor(...GOLD);
+    doc.circle(sealX, sealY, 10.5, 'F');
+    doc.setDrawColor(...NAVY);
+    doc.setLineWidth(0.45);
+    doc.circle(sealX, sealY, 9.2, 'S');
+    doc.setDrawColor(255, 255, 255);
+    doc.setLineWidth(0.25);
+    doc.circle(sealX, sealY, 7.6, 'S');
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(4.6);
-  doc.setTextColor(...NAVY);
-  doc.text('NEXGEN COUNCIL', sealX, sealY - 2.2, { align: 'center' });
-  doc.setFontSize(5.4);
-  doc.text('VERIFIED', sealX, sealY + 1.2, { align: 'center' });
-  doc.setFontSize(4.4);
-  doc.text('OFFICIAL SEAL', sealX, sealY + 4.2, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(4.6);
+    doc.setTextColor(...NAVY);
+    doc.text('NEXGEN COUNCIL', sealX, sealY - 2.2, { align: 'center' });
+    doc.setFontSize(5.4);
+    doc.text('VERIFIED', sealX, sealY + 1.2, { align: 'center' });
+    doc.setFontSize(4.4);
+    doc.text('OFFICIAL SEAL', sealX, sealY + 4.2, { align: 'center' });
+  }
 
   // QR Box
   const qrX = centerX + 4;

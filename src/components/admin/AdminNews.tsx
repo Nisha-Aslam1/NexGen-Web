@@ -19,6 +19,8 @@ import { NewsItem } from '../../types.ts';
 import { ImageUploader } from '../common/ImageUploader.tsx';
 import { buildAutoImageAlt } from '../../lib/imageSeo.ts';
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
+import { RichTextEditor } from '../shared/RichTextEditor.tsx';
+import { stripRichTextToPlain } from '../../lib/richText.ts';
 
 const SUGGESTED_SEO_KEYWORDS = [
   'NexGen Council',
@@ -43,7 +45,8 @@ const NEWS_CATEGORIES = [
 
 function computeReadTime(content?: string, override?: number): number {
   if (override && override > 0) return override;
-  const words = (content || '').trim().split(/\s+/).filter(Boolean).length;
+  const plain = stripRichTextToPlain(content || '');
+  const words = plain.trim().split(/\s+/).filter(Boolean).length;
   return Math.max(1, Math.ceil(words / 200));
 }
 
@@ -714,19 +717,30 @@ export const AdminNews: React.FC = () => {
                   </div>
 
                   <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="font-semibold text-slate-700">Full Article Body</label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="font-semibold text-slate-700">
+                        Full Article Body (Rich Text &amp; Action Buttons)
+                      </label>
                       <span className="text-[11px] tabular-nums text-slate-400">
-                        {(editingNews.content || '').trim().split(/\s+/).filter(Boolean).length} words · ~{computeReadTime(editingNews.content, editingNews.readTimeMinutes)} min read
+                        {stripRichTextToPlain(editingNews.content || '').split(/\s+/).filter(Boolean).length} words · ~{computeReadTime(editingNews.content, editingNews.readTimeMinutes)} min read
                       </span>
                     </div>
-                    <textarea
-                      rows={6}
+                    <RichTextEditor
                       value={editingNews.content || ''}
-                      onChange={e => setEditingNews({ ...editingNews, content: e.target.value })}
-                      placeholder="Write full dispatch text. Separate paragraphs with a blank line for clean editorial typography..."
-                      className="w-full px-3 py-2 rounded-xl border border-slate-300 leading-relaxed"
+                      onChange={html => setEditingNews({ ...editingNews, content: html })}
+                      placeholder="Write full dispatch text, section headings, bullet lists, blockquotes, and click '+ Add Button' to insert action buttons..."
+                      minHeightClass="min-h-[220px]"
+                      buttonPresets={[
+                        { label: 'Read Full Press Release', url: '/news', style: 'primary' },
+                        { label: 'Register for Event', url: '/events', style: 'primary' },
+                        { label: 'Apply for Program', url: '/programs', style: 'gold' },
+                        { label: 'Download Policy Paper', url: 'https://', style: 'outline' },
+                        { label: 'Join Virtual Session', url: 'https://', style: 'gold' }
+                      ]}
                     />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      Tip: Use the <strong>+ Add Button</strong> toolbar tool to insert styled Navy, Gold, or Outline buttons into the article body.
+                    </p>
                   </div>
 
                   {/* Topic Tags */}

@@ -293,13 +293,43 @@ function broadcastRoomEvent(meetingId: string, event: { type: string; [key: stri
   }
 }
 
+function normalizeMeetingRole(role?: unknown): string {
+  if (typeof role !== 'string') return '';
+  const s = role.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (s === 'SUPERADMIN') return 'SUPER_ADMIN';
+  if (s === 'EDITOR') return 'CONTENT_MANAGER';
+  return s;
+}
+
+function isAuthenticatedStaff(user: any): boolean {
+  if (!user) return false;
+  const norm = normalizeMeetingRole(user.role);
+  return [
+    'SUPER_ADMIN',
+    'ADMIN',
+    'CONTENT_MANAGER',
+    'VOLUNTEER_MANAGER',
+    'MEETING_HOST',
+    'EVENT_COORDINATOR',
+    'COMMUNICATIONS_OFFICER',
+    'VIEWER'
+  ].includes(norm);
+}
+
 function isMeetingModerator(user: any, meeting: Meeting): boolean {
   if (!user) return false;
+  const norm = normalizeMeetingRole(user.role);
   return (
     user.userId === meeting.hostId ||
-    ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_MANAGER', 'MEETING_HOST', 'EVENT_COORDINATOR'].includes(
-      user.role
-    )
+    [
+      'SUPER_ADMIN',
+      'ADMIN',
+      'CONTENT_MANAGER',
+      'VOLUNTEER_MANAGER',
+      'MEETING_HOST',
+      'EVENT_COORDINATOR',
+      'COMMUNICATIONS_OFFICER'
+    ].includes(norm)
   );
 }
 
@@ -606,9 +636,10 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
   const user = (req as any).user;
   const dbUser = user?.userId ? db.getUserById(user.userId) : null;
   const isHost = !!user && isMeetingModerator(user, meeting);
+  const canBypassAccessGates = isHost || (!!user && isAuthenticatedStaff(user));
 
   // Scheduled time check: if meeting is Scheduled and scheduledStart is in the future, non-hosts must wait
-  if (!isHost && meeting.status === 'Scheduled' && meeting.scheduledStart) {
+  if (!canBypassAccessGates && meeting.status === 'Scheduled' && meeting.scheduledStart) {
     const startTimeMs = new Date(meeting.scheduledStart).getTime();
     const nowMs = Date.now();
     // Allow joining up to 15 minutes before scheduled start time
@@ -624,15 +655,15 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
 
   const { password, displayName, email, participantId, eventPassCode } = req.body || {};
 
-  // Verify Password / PIN for guests if required (authenticated hosts/admins bypass)
-  if (meeting.hasPassword && !isHost) {
+  // Verify Password / PIN for guests if required (authenticated admins/hosts/staff bypass)
+  if (meeting.hasPassword && !canBypassAccessGates) {
     if (!password || !db.verifyMeetingPassword(meeting, String(password))) {
       return res.status(401).json({ error: 'Incorrect room password / PIN.', requiresPassword: true });
     }
   }
 
   // Lock Check
-  if (meeting.isLocked && !isHost) {
+  if (meeting.isLocked && !canBypassAccessGates) {
     return res.status(403).json({ error: 'Meeting is locked by host. No new participants can join.' });
   }
 
@@ -650,7 +681,7 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
         ? eventRegs.find(r => r.email.toLowerCase() === cleanInputEmail) || null
         : null);
 
-    if (!isHost && meeting.requireEventRegistration !== false) {
+    if (!canBypassAccessGates && meeting.requireEventRegistration !== false) {
       if (!matchedRegistration) {
         return res.status(403).json({
           error:
@@ -720,7 +751,7 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
   }
 
   // Waiting Room / Lobby Logic for unauthenticated guests if enabled
-  if (meeting.waitingRoomEnabled && !isHost) {
+  if (meeting.waitingRoomEnabled && !canBypassAccessGates) {
     if (!existingParticipant || existingParticipant.admissionStatus === 'waiting') {
       const pRecord = db.upsertMeetingParticipant(meeting.id, {
         userId: user?.userId,

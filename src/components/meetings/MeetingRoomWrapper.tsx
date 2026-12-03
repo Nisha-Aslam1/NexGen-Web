@@ -62,6 +62,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
   // Automatically launch meeting when user/admin is already logged in on a direct room link
   useEffect(() => {
     if (isLoadingAuth || isMissingRoomCode || !code) return;
+    if (step !== 'join') return;
     if (!currentUser) return;
     if (autoJoinAttemptedRef.current === code) return;
 
@@ -125,7 +126,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [code, isMissingRoomCode, currentUser, isLoadingAuth, authToken]);
+  }, [code, isMissingRoomCode, currentUser, isLoadingAuth, authToken, step]);
 
   const handleWaiting = (data: {
     meeting: any;

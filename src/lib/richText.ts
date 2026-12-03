@@ -2,6 +2,9 @@ export function sanitizeSafeUrl(rawUrl?: string | null): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
+  if (trimmed.startsWith('#')) {
+    return trimmed;
+  }
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
     return trimmed;
   }

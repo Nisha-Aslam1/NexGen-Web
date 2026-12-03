@@ -666,7 +666,11 @@ export const EventsPage: React.FC = () => {
               const activeForm = resolveEventRegistrationForm(effectiveEvent);
               if (activeForm.enabled === false) {
                 return (
-                  <div ref={registrationSectionRef} className="border-t border-slate-200 pt-5 scroll-mt-4">
+                  <div
+                    id="registration-section"
+                    ref={registrationSectionRef}
+                    className="border-t border-slate-200 pt-5 scroll-mt-4"
+                  >
                     <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-slate-700 text-xs text-center space-y-1">
                       <p className="font-semibold text-sm text-slate-900">Registration Closed Online</p>
                       <p>Online registration for this gathering is currently paused by the event organizer.</p>
@@ -676,7 +680,11 @@ export const EventsPage: React.FC = () => {
               }
 
               return (
-                <div ref={registrationSectionRef} className="border-t border-slate-200 pt-5 scroll-mt-4">
+                <div
+                  id="registration-section"
+                  ref={registrationSectionRef}
+                  className="border-t border-slate-200 pt-5 scroll-mt-4"
+                >
                   {rsvpResult ? (
                     <div className="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-950 text-xs space-y-3 text-center">
                       <CheckCircle2 className="w-7 h-7 text-emerald-600 mx-auto" />

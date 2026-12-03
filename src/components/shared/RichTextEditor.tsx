@@ -34,12 +34,19 @@ export interface RichTextVariable {
   label: string;
 }
 
+export interface RichTextButtonPreset {
+  label: string;
+  url?: string;
+  style?: 'primary' | 'gold' | 'outline';
+}
+
 interface RichTextEditorProps {
   value: string;
   onChange: (htmlValue: string) => void;
   placeholder?: string;
   minHeightClass?: string;
   variables?: RichTextVariable[];
+  buttonPresets?: RichTextButtonPreset[];
 }
 
 export const RichTextEditor: React.FC<RichTextEditorProps> = ({
@@ -47,7 +54,8 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   onChange,
   placeholder = 'Write event agenda, highlights, speakers, and key details...',
   minHeightClass = 'min-h-[170px]',
-  variables
+  variables,
+  buttonPresets
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const savedSelectionRef = useRef<Range | null>(null);
@@ -208,24 +216,30 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     setShowButtonInput(prev => !prev);
   };
 
-  const handleApplyButton = () => {
-    const cleanLabel = btnLabel.trim();
+  const handleApplyButton = (
+    overrideLabel?: string,
+    overrideUrl?: string,
+    overrideStyle?: 'primary' | 'gold' | 'outline'
+  ) => {
+    const cleanLabel = (overrideLabel !== undefined ? overrideLabel : btnLabel).trim();
     if (!cleanLabel) {
-      setBtnError('Enter a button label (e.g. Apply Now or Join Session).');
+      setBtnError('Enter a button label (e.g. Apply Now or Register for Event).');
       return;
     }
-    const safe = sanitizeSafeUrl(btnUrl);
+    const rawTarget = overrideUrl !== undefined ? overrideUrl : btnUrl;
+    const safe = sanitizeSafeUrl(rawTarget);
     if (!safe) {
-      setBtnError('Enter a valid https://, http://, mailto:, or / link.');
+      setBtnError('Enter a valid link (https://, /page, or #section).');
       return;
     }
+    const style = overrideStyle || btnStyle;
     restoreSelection();
     const editor = editorRef.current;
     const sel = window.getSelection();
     const anchor = document.createElement('a');
     anchor.href = safe;
-    anchor.setAttribute('data-cta-btn', btnStyle);
-    if (!safe.startsWith('/')) {
+    anchor.setAttribute('data-cta-btn', style);
+    if (!safe.startsWith('/') && !safe.startsWith('#')) {
       anchor.target = '_blank';
       anchor.rel = 'noopener noreferrer';
     }
@@ -508,11 +522,16 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             e.preventDefault();
             handleOpenButtonPopover();
           }}
-          className={toolbarBtnClass(showButtonInput)}
-          title="Insert Styled CTA Button"
-          aria-label="Insert CTA Button"
+          className={`px-2 py-1 rounded-lg border text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
+            showButtonInput
+              ? 'bg-amber-600 border-amber-600 text-white shadow-xs'
+              : 'bg-amber-50 border-amber-300 text-amber-950 hover:bg-amber-100 hover:border-amber-400'
+          }`}
+          title="Insert Clickable Action Button (Navy, Gold, or Outline)"
+          aria-label="Insert Action Button"
         >
-          <MousePointerClick className="w-3.5 h-3.5" />
+          <MousePointerClick className="w-3.5 h-3.5 text-amber-700" />
+          <span>+ Add Button</span>
         </button>
 
         <button
@@ -636,62 +655,118 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
       {/* Inline Safe Button Builder Bar */}
       {showButtonInput && (
-        <div className="bg-amber-50/80 border-b border-amber-200 px-3 py-2.5 flex flex-wrap items-center gap-2 text-xs">
-          <input
-            type="text"
-            value={btnLabel}
-            onChange={e => {
-              setBtnLabel(e.target.value);
-              setBtnError(null);
-            }}
-            placeholder="Button text (e.g. Register Now)"
-            className="w-40 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-300"
-          />
-          <input
-            type="text"
-            value={btnUrl}
-            onChange={e => {
-              setBtnUrl(e.target.value);
-              setBtnError(null);
-            }}
-            placeholder="https://... or /events/..."
-            className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-300"
-            onKeyDown={e => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                handleApplyButton();
-              }
-            }}
-          />
-          <select
-            value={btnStyle}
-            onChange={e => setBtnStyle(e.target.value as 'primary' | 'gold' | 'outline')}
-            className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-medium"
-          >
-            <option value="primary">Navy Button</option>
-            <option value="gold">Gold Button</option>
-            <option value="outline">Outline Button</option>
-          </select>
-          <button
-            type="button"
-            onClick={handleApplyButton}
-            className="px-2.5 py-1.5 rounded-lg bg-indigo-950 text-white font-semibold inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Check className="w-3.5 h-3.5" />
-            <span>Insert Button</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowButtonInput(false);
-              setBtnError(null);
-            }}
-            className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer"
-            aria-label="Cancel button"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-          {btnError && <p className="w-full text-[11px] text-rose-700 font-medium">{btnError}</p>}
+        <div className="bg-amber-50/90 border-b border-amber-300 p-3 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 pb-2">
+            <div className="flex items-center gap-1.5 font-bold text-amber-950">
+              <MousePointerClick className="w-4 h-4 text-amber-700" />
+              <span>Insert Action CTA Button</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-slate-500 hidden sm:inline">Preview:</span>
+              <span
+                className={`inline-flex items-center px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                  btnStyle === 'gold'
+                    ? 'bg-amber-500 text-slate-950 shadow-2xs'
+                    : btnStyle === 'outline'
+                    ? 'border border-indigo-300 bg-indigo-50 text-indigo-950'
+                    : 'bg-indigo-950 text-white shadow-2xs'
+                }`}
+              >
+                {btnLabel.trim() || 'Button Preview'}
+              </span>
+            </div>
+          </div>
+
+          {/* Quick preset chips */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="font-semibold text-amber-900 mr-0.5">Quick Presets:</span>
+            {(
+              buttonPresets || [
+                { label: 'Register Now', url: '#registration-section', style: 'primary' },
+                { label: 'Join Virtual Session', url: 'https://', style: 'gold' },
+                { label: 'Apply Online', url: '/programs', style: 'primary' },
+                { label: 'Download Document', url: 'https://', style: 'outline' },
+                { label: 'Read Full Report', url: '/news', style: 'outline' }
+              ]
+            ).map((preset, pIdx) => (
+              <button
+                key={`${preset.label}-${pIdx}`}
+                type="button"
+                onClick={() => {
+                  setBtnLabel(preset.label);
+                  if (preset.url) setBtnUrl(preset.url);
+                  if (preset.style) setBtnStyle(preset.style);
+                  setBtnError(null);
+                }}
+                className="px-2 py-0.5 rounded-md bg-white border border-amber-300/80 hover:bg-amber-100 text-amber-950 font-medium transition-colors cursor-pointer"
+                title={`Use preset: ${preset.label}`}
+              >
+                + {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="w-full sm:w-44">
+              <input
+                type="text"
+                value={btnLabel}
+                onChange={e => {
+                  setBtnLabel(e.target.value);
+                  setBtnError(null);
+                }}
+                placeholder="Button text (e.g. Register Now)"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400 font-medium text-slate-900"
+              />
+            </div>
+            <div className="flex-1 min-w-[200px]">
+              <input
+                type="text"
+                value={btnUrl}
+                onChange={e => {
+                  setBtnUrl(e.target.value);
+                  setBtnError(null);
+                }}
+                placeholder="https://..., /events/..., or #registration-section"
+                className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs focus:outline-none focus:ring-2 focus:ring-amber-400 text-slate-900 font-mono text-[11px]"
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleApplyButton();
+                  }
+                }}
+              />
+            </div>
+            <select
+              value={btnStyle}
+              onChange={e => setBtnStyle(e.target.value as 'primary' | 'gold' | 'outline')}
+              className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-semibold text-slate-800"
+            >
+              <option value="primary">Navy Button (Solid)</option>
+              <option value="gold">Gold Button (Accent)</option>
+              <option value="outline">Outline Button</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => handleApplyButton()}
+              className="px-3.5 py-1.5 rounded-lg bg-indigo-950 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs hover:bg-indigo-900 transition-colors"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Insert Button</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowButtonInput(false);
+                setBtnError(null);
+              }}
+              className="p-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-100 cursor-pointer"
+              aria-label="Cancel button"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {btnError && <p className="text-[11px] text-rose-700 font-medium">{btnError}</p>}
         </div>
       )}
 

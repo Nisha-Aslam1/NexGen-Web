@@ -708,13 +708,13 @@ export const AdminEvents: React.FC = () => {
 
                   {/* Card Actions */}
                   <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
                       <button
                         type="button"
                         onClick={() => setDesigningEvent(evt)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-950 border border-indigo-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                       >
-                        <Sliders className="w-3.5 h-3.5" />
+                        <Sliders className="w-3.5 h-3.5 shrink-0" />
                         <span>Design Form</span>
                       </button>
                       <button
@@ -729,12 +729,12 @@ export const AdminEvents: React.FC = () => {
                       >
                         {copiedFormEventId === evt.id ? (
                           <>
-                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                             <span>Link Copied!</span>
                           </>
                         ) : (
                           <>
-                            <Link2 className="w-3.5 h-3.5 text-indigo-600" />
+                            <Link2 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
                             <span>Form Link</span>
                           </>
                         )}
@@ -744,7 +744,7 @@ export const AdminEvents: React.FC = () => {
                         onClick={() => setRegistrationsEvent(evt)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap tabular-nums"
                       >
-                        <ClipboardList className="w-3.5 h-3.5" />
+                        <ClipboardList className="w-3.5 h-3.5 shrink-0" />
                         <span>Roster ({submissionCount})</span>
                       </button>
                       <button
@@ -756,12 +756,12 @@ export const AdminEvents: React.FC = () => {
                         }}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-950 border border-amber-200 text-[11px] font-semibold cursor-pointer whitespace-nowrap tabular-nums"
                       >
-                        <Award className="w-3.5 h-3.5 text-amber-600" />
+                        <Award className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                         <span>Certs ({allCertificates.filter(c => c.eventId === evt.id).length})</span>
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0 ml-auto">
                       <button
                         type="button"
                         onClick={() => openEditModal(evt)}
@@ -1588,14 +1588,25 @@ export const AdminEvents: React.FC = () => {
 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="block font-semibold text-slate-700">Description (Formatted Agenda &amp; Details)</label>
-                  <span className="text-[11px] text-slate-500">Bold, Italic, Lists, Headings &amp; Links</span>
+                  <label className="block font-semibold text-slate-700">
+                    Description (Formatted Agenda, Links &amp; Action Buttons)
+                  </label>
+                  <span className="text-[11px] text-slate-500">Bold, Lists, Headings, Links &amp; + Add Button</span>
                 </div>
                 <RichTextEditor
                   value={editingEvent.description || ''}
                   onChange={html => setEditingEvent({ ...editingEvent, description: html })}
-                  placeholder="Write event agenda, speakers, highlights, bullet points..."
+                  placeholder="Write event agenda, speakers, highlights, bullet points, or click '+ Add Button' to insert action buttons..."
+                  buttonPresets={[
+                    { label: 'Register for Event', url: '#registration-section', style: 'primary' },
+                    { label: 'Join Virtual Meeting', url: 'https://', style: 'gold' },
+                    { label: 'Download Event Schedule', url: 'https://', style: 'outline' },
+                    { label: 'Explore Programs', url: '/programs', style: 'outline' }
+                  ]}
                 />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Tip: Click <strong>+ Add Button</strong> in the editor toolbar to insert styled Navy, Gold, or Outline buttons inside the event description.
+                </p>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
