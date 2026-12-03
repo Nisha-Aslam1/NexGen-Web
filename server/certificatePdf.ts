@@ -261,11 +261,11 @@ export async function generateEventCertificatePdfBuffer(params: {
   y += orgCity ? 7.5 : 9;
   const citation =
     sanitizePdfText(certificate.citationText) ||
-    `In recognition of active participation and meaningful engagement as ${sanitizePdfText(
+    `This official credential is proudly awarded in recognition of exemplary dedication, active participation, and profound civic engagement as ${sanitizePdfText(
       certificate.roleLabel
-    )} during "${sanitizePdfText(certificate.eventTitle)}", held on ${formatReadableDate(
+    )} during the prestigious leadership session "${sanitizePdfText(certificate.eventTitle)}", successfully convened on ${formatReadableDate(
       certificate.eventDate
-    )} at ${sanitizePdfText(certificate.eventLocation)}.`;
+    )} at ${sanitizePdfText(certificate.eventLocation)}. We commend your unwavering commitment to empowering communities, advancing gender equality, and driving transformative grassroots impact.`;
 
   doc.setFont('times', 'normal');
   doc.setFontSize(11.4);

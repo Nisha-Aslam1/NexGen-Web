@@ -259,7 +259,7 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
   const orgCityLine = [cert.organization, cert.city].filter(Boolean).join(' · ');
   const activeCitation =
     cert.citationText?.trim() ||
-    `In recognition of active participation and meaningful engagement as ${cert.roleLabel} during "${cert.eventTitle}", held on ${formattedEventDate} at ${cert.eventLocation}.`;
+    `This official credential is proudly awarded in recognition of exemplary dedication, active participation, and profound civic engagement as ${cert.roleLabel} during the prestigious leadership session "${cert.eventTitle}", successfully convened on ${formattedEventDate} at ${cert.eventLocation}. We commend your unwavering commitment to empowering communities, advancing gender equality, and driving transformative grassroots impact.`;
 
   const paintCertificateCanvas = async (): Promise<HTMLCanvasElement> => {
     if (document.fonts && document.fonts.ready) {
