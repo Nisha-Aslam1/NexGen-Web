@@ -255,20 +255,9 @@ export const HomePage: React.FC = () => {
                 </button>
 
                 <button
-                  onClick={() => {
-                    setActivePage('programs');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="w-full sm:w-auto px-5 py-4 bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-semibold text-sm rounded-xl shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
-                >
-                  <span>Explore Programs</span>
-                  <ArrowRight className="w-4 h-4 text-slate-500" />
-                </button>
-
-                <button
                   type="button"
                   onClick={openHumanSupport}
-                  className="w-full sm:w-auto px-5 py-4 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-semibold text-sm rounded-xl shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
+                  className="w-full sm:w-auto px-5 py-4 bg-white hover:bg-emerald-50 text-emerald-900 border border-emerald-200 font-semibold text-sm rounded-xl shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-2"
                 >
                   <Headphones className="w-4 h-4 text-emerald-700" />
                   <span>Get Help · Human Agent</span>
