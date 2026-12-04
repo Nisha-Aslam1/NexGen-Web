@@ -24,13 +24,50 @@ function loadStoredMongoUri(): string {
   return process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/nexgen_council';
 }
 
+function isSafeMongoUri(rawUri: string): { valid: boolean; reason?: string } {
+  const clean = (rawUri || '').trim();
+  if (!clean || clean.length > 1024) {
+    return { valid: false, reason: 'Invalid MongoDB connection URI length.' };
+  }
+  if (!/^mongodb(\+srv)?:\/\/.+/i.test(clean)) {
+    return { valid: false, reason: 'URI must begin with mongodb:// or mongodb+srv://.' };
+  }
+  try {
+    const normalized = clean.replace(/^mongodb(\+srv)?:\/\//i, 'http://');
+    const parsed = new URL(normalized);
+    const host = (parsed.hostname || '').toLowerCase();
+    if (!host) {
+      return { valid: false, reason: 'MongoDB URI must specify a valid host.' };
+    }
+    const blockedHosts = new Set([
+      '169.254.169.254',
+      '169.254.170.2',
+      'metadata.google.internal',
+      'metadata.goog',
+      '100.100.100.200',
+      'fd00:ec2::254',
+      '0.0.0.0'
+    ]);
+    if (blockedHosts.has(host) || host.startsWith('169.254.')) {
+      return { valid: false, reason: 'Target host is blocked for security reasons.' };
+    }
+    return { valid: true };
+  } catch {
+    return { valid: false, reason: 'Malformed MongoDB connection URI.' };
+  }
+}
+
 function saveStoredMongoUri(uri: string) {
   try {
     const dir = path.dirname(CONFIG_PATH);
     if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify({ uri, updatedAt: new Date().toISOString() }, null, 2), 'utf-8');
+    fs.writeFileSync(
+      CONFIG_PATH,
+      JSON.stringify({ uri, updatedAt: new Date().toISOString() }, null, 2),
+      { encoding: 'utf-8', mode: 0o600 }
+    );
   } catch (err) {
     console.warn('[MongoDB] Could not persist mongo_config.json:', err);
   }
@@ -89,8 +126,19 @@ export function ensureLocalMongoDaemon(): boolean {
 
 export async function initMongo(targetUri?: string): Promise<boolean> {
   if (targetUri && targetUri.trim()) {
+    const check = isSafeMongoUri(targetUri);
+    if (!check.valid) {
+      connectionError = check.reason || 'Invalid MongoDB URI.';
+      return false;
+    }
     currentMongoUri = targetUri.trim();
     saveStoredMongoUri(currentMongoUri);
+  }
+
+  const activeCheck = isSafeMongoUri(currentMongoUri);
+  if (!activeCheck.valid) {
+    connectionError = activeCheck.reason || 'Invalid MongoDB URI.';
+    return false;
   }
 
   ensureLocalMongoDaemon();
@@ -147,8 +195,9 @@ export async function initMongo(targetUri?: string): Promise<boolean> {
 }
 
 export async function reconnectMongo(newUri: string): Promise<{ success: boolean; message: string; pingMs?: number }> {
-  if (!newUri || !newUri.trim()) {
-    return { success: false, message: 'Invalid MongoDB connection URI provided.' };
+  const check = isSafeMongoUri(newUri);
+  if (!check.valid) {
+    return { success: false, message: check.reason || 'Invalid MongoDB connection URI provided.' };
   }
   const cleanUri = newUri.trim();
   const ok = await initMongo(cleanUri);

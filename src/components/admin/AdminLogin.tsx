@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 
 export const AdminLogin: React.FC = () => {
-  const { login, verifyTwoFactorLogin, setActivePage } = useApp();
+  const { login, setupInitialAdmin, verifyTwoFactorLogin, setActivePage } = useApp();
   // Strictly secure - no prefilled credentials or sample passwords
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -26,6 +26,13 @@ export const AdminLogin: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lockoutSeconds, setLockoutSeconds] = useState<number>(0);
+
+  // First-Run Initial Super Admin Setup state
+  const [needsInitialSetup, setNeedsInitialSetup] = useState(false);
+  const [checkingSetup, setCheckingSetup] = useState(true);
+  const [setupName, setSetupName] = useState('');
+  const [setupEmail, setSetupEmail] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
 
   // Two-Factor Authentication step state
   const [twoFactorChallenge, setTwoFactorChallenge] = useState<{
@@ -36,6 +43,24 @@ export const AdminLogin: React.FC = () => {
   const [useBackupCode, setUseBackupCode] = useState(false);
   const [twoFactorExpirySeconds, setTwoFactorExpirySeconds] = useState(0);
   const twoFactorInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/setup-status')
+      .then(res => res.json())
+      .then(data => {
+        if (active && data?.needsSetup === true) {
+          setNeedsInitialSetup(true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setCheckingSetup(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (lockoutSeconds <= 0) return;
@@ -161,7 +186,149 @@ export const AdminLogin: React.FC = () => {
     }
   };
 
+  const handleInitialSetupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    const trimmedUser = username.trim();
+    const trimmedPass = password.trim();
+    const trimmedConfirm = setupConfirmPassword.trim();
+    const trimmedName = setupName.trim();
+    const trimmedEmail = setupEmail.trim();
+
+    if (trimmedUser.length < 3) {
+      setErrorMessage('Administrator username must be at least 3 characters.');
+      return;
+    }
+    if (trimmedPass.length < 8 || !/[a-zA-Z]/.test(trimmedPass) || !/[\d\W_]/.test(trimmedPass)) {
+      setErrorMessage('Password must be at least 8 characters with letters and at least one number or symbol.');
+      return;
+    }
+    if (trimmedPass !== trimmedConfirm) {
+      setErrorMessage('Passwords do not match.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    const result = await setupInitialAdmin({
+      username: trimmedUser,
+      password: trimmedPass,
+      email: trimmedEmail || undefined,
+      name: trimmedName || undefined
+    });
+    setIsSubmitting(false);
+
+    if (!result.ok) {
+      setErrorMessage(result.error || 'Could not initialize administrator account.');
+    }
+  };
+
   const isLocked = lockoutSeconds > 0;
+
+  if (!checkingSetup && needsInitialSetup && !twoFactorChallenge) {
+    return (
+      <div className="min-h-[88vh] flex items-center justify-center px-4 py-12 bg-slate-900/60 font-sans backdrop-blur-xs">
+        <div className="max-w-md w-full bg-white rounded-3xl border border-slate-200/90 shadow-2xl p-6 sm:p-10 space-y-5 relative overflow-hidden">
+          <div className="absolute top-0 left-0 right-0 h-1.5 bg-gradient-to-r from-emerald-500 via-blue-600 to-amber-500" />
+          <div className="text-center space-y-2 pt-2">
+            <div className="w-16 h-16 rounded-2xl bg-slate-950 text-white flex items-center justify-center mx-auto shadow-lg border border-slate-800">
+              <KeyRound className="w-8 h-8 text-emerald-400" />
+            </div>
+            <h2 className="text-2xl font-black text-slate-900 tracking-tight">
+              First-Run Super Admin Setup
+            </h2>
+            <p className="text-xs text-slate-500 max-w-xs mx-auto leading-relaxed">
+              No administrator account is provisioned yet. Create your private Super Admin credentials to secure the console.
+            </p>
+          </div>
+
+          {errorMessage && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl flex items-start gap-2.5 text-rose-700 text-xs">
+              <AlertCircle className="w-4 h-4 flex-shrink-0 text-rose-600 mt-0.5" />
+              <div className="flex-1 font-medium">{errorMessage}</div>
+            </div>
+          )}
+
+          <form onSubmit={handleInitialSetupSubmit} className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Full Name</label>
+              <input
+                type="text"
+                value={setupName}
+                onChange={e => setSetupName(e.target.value)}
+                placeholder="Council Administrator"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Username *</label>
+              <input
+                type="text"
+                required
+                minLength={3}
+                value={username}
+                onChange={e => setUsername(e.target.value)}
+                placeholder="Choose an admin username"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Recovery Email</label>
+              <input
+                type="email"
+                value={setupEmail}
+                onChange={e => setSetupEmail(e.target.value)}
+                placeholder="admin@nexgencouncil.bond"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Strong Password *</label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                placeholder="Min 8 chars (letters + numbers/symbols)"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">Confirm Password *</label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={setupConfirmPassword}
+                onChange={e => setSetupConfirmPassword(e.target.value)}
+                placeholder="Re-enter password"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full py-3.5 bg-slate-950 hover:bg-slate-900 text-white rounded-xl text-sm font-bold transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span>{isSubmitting ? 'Provisioning Account...' : 'Create Super Admin & Sign In'}</span>
+            </button>
+          </form>
+
+          <div className="text-center pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={() => setActivePage('home')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-900 transition-colors cursor-pointer py-1"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Return to Public Council Website
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Step 2: Dark-Mode Two-Factor Verification Step
   if (twoFactorChallenge) {

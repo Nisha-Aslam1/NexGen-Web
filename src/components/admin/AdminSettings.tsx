@@ -1552,10 +1552,10 @@ export const AdminSettings: React.FC = () => {
               <ShieldCheck className="w-5 h-5 text-indigo-950" />
               <div>
                 <h3 className="font-serif font-bold text-base text-slate-900">
-                  Super Admin Credentials &amp; .env Security
+                  Super Admin Credentials &amp; Security
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Manage login credentials for the master administrator account. Any changes sync into memory, MongoDB, and your server .env file.
+                  Manage login credentials for the master administrator account. Passwords are PBKDF2-hashed in the database and MongoDB without plaintext disk writes.
                 </p>
               </div>
             </div>
@@ -1566,7 +1566,7 @@ export const AdminSettings: React.FC = () => {
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   : 'bg-amber-50 text-amber-700 border-amber-200'
               }`}>
-                Source: {adminStatus.source === 'database' ? 'Database (Preserved on Rebuild)' : adminStatus.source === 'env_file' ? '.env file on disk' : adminStatus.source === 'process_env' ? 'Environment variable' : adminStatus.source === 'admin_config' ? 'Custom saved credentials' : 'Default'}
+                Source: {adminStatus.source === 'database' ? 'Database (PBKDF2 Hashed)' : adminStatus.source === 'process_env' ? 'Environment variable' : adminStatus.source === 'admin_config' ? 'Custom saved credentials' : 'Initial setup'}
               </span>
             )}
           </div>
@@ -1650,7 +1650,7 @@ export const AdminSettings: React.FC = () => {
             )}
 
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[11px] text-slate-600 space-y-1 leading-relaxed">
-              <strong>Tip for VPS deployment:</strong> You can define <code className="bg-slate-200 px-1 py-0.5 rounded text-slate-900 font-mono">ADMIN_USERNAME</code> and <code className="bg-slate-200 px-1 py-0.5 rounded text-slate-900 font-mono">ADMIN_PASSWORD</code> inside your VPS <code className="bg-slate-200 px-1 py-0.5 rounded text-slate-900 font-mono">.env</code> file, or set them directly using this secure form. Both methods work automatically!
+              <strong>VPS Security Note:</strong> Super Admin credentials are stored salted and hashed (PBKDF2-SHA512) inside your database and never written back in plaintext to <code className="bg-slate-200 px-1 py-0.5 rounded text-slate-900 font-mono">.env</code>. Changing credentials here also rotates all active admin sessions immediately.
             </div>
 
             <div className="flex justify-end pt-1">

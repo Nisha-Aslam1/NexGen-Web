@@ -553,7 +553,7 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/ws/admin-chat?token=${encodeURIComponent(token)}`;
+      const wsUrl = `${proto}//${window.location.host}/ws/admin-chat`;
 
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
@@ -620,6 +620,9 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           window.clearTimeout(connectTimeout);
           connectTimeout = null;
         }
+        try {
+          ws.send(JSON.stringify({ type: 'auth', token }));
+        } catch {}
         const wasReconnect = reconnectAttempt > 0;
         reconnectAttempt = 0;
         setWsConnected(true);

@@ -1,33 +1,31 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # NexGen Women Empowerment & Youth Leadership Council
-# Single-Command Automated Deployment Script for Oracle Cloud Infrastructure (OCI) VM
+# Hardened Automated Deployment Script for Oracle Cloud Infrastructure (OCI) VM
 # ==============================================================================
-set -e
+set -euo pipefail
 
 CYAN='\033[0;36m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 RED='\033[0;31m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 BOLD='\033[1m'
 
 echo -e "${CYAN}${BOLD}"
 echo "===================================================================="
-echo "    NEXGEN COUNCIL - ORACLE CLOUD VM 1-COMMAND AUTOMATED DEPLOY    "
-echo "        Full-Stack App + MongoDB 7.0 + Firewall & Healthchecks     "
+echo "    NEXGEN COUNCIL - ORACLE CLOUD HARDENED DEPLOYMENT               "
+echo "        Non-Root Container + Authenticated MongoDB 7 + Firewall     "
 echo "===================================================================="
 echo -e "${NC}"
 
-# 1. Check Root or Sudo Privilege
 if [ "$EUID" -ne 0 ]; then
-  echo -e "${YELLOW}[!] Warning: Not running as root. Attempting to elevate using sudo...${NC}"
+  echo -e "${YELLOW}[!] Not running as root. Attempting sudo elevation...${NC}"
   SUDO="sudo"
 else
   SUDO=""
 fi
 
-# 2. Detect OS Distribution
 echo -e "${CYAN}[1/6] Detecting Operating System...${NC}"
 if [ -f /etc/os-release ]; then
   . /etc/os-release
@@ -37,7 +35,6 @@ else
 fi
 echo -e "${GREEN}✓ Detected OS: ${OS} (${VERSION_ID:-standard})${NC}"
 
-# 3. Install Docker and Docker Compose if not installed
 echo -e "${CYAN}[2/6] Verifying Docker and Docker Compose Engine...${NC}"
 if ! command -v docker &> /dev/null; then
   echo -e "${YELLOW}[*] Installing Docker on ${OS}...${NC}"
@@ -56,7 +53,6 @@ if ! command -v docker &> /dev/null; then
     $SUDO dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
     $SUDO dnf install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
   else
-    # Fallback to official convenience script
     curl -fsSL https://get.docker.com -o get-docker.sh
     $SUDO sh get-docker.sh
     rm -f get-docker.sh
@@ -69,52 +65,57 @@ else
   echo -e "${GREEN}✓ Docker is already installed: $(docker --version)${NC}"
 fi
 
-# 4. Configure Oracle Cloud Network Firewall (Open Ports 80, 443, 3000)
-echo -e "${CYAN}[3/6] Configuring Host Firewall for Oracle Cloud Virtual Machine...${NC}"
-# Oracle Cloud VM instances (especially Oracle Linux) have strict default iptables rules
+echo -e "${CYAN}[3/6] Configuring Host Firewall (Ports 80 & 443 only; 3000 stays localhost)...${NC}"
 if command -v iptables &> /dev/null; then
-  echo -e "${YELLOW}[*] Updating iptables ingress rules for ports 80, 443, 3000...${NC}"
   $SUDO iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT 2>/dev/null || $SUDO iptables -A INPUT -p tcp --dport 80 -j ACCEPT
   $SUDO iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT 2>/dev/null || $SUDO iptables -A INPUT -p tcp --dport 443 -j ACCEPT
-  $SUDO iptables -I INPUT 6 -m state --state NEW -p tcp --dport 3000 -j ACCEPT 2>/dev/null || $SUDO iptables -A INPUT -p tcp --dport 3000 -j ACCEPT
-  
+  # Remove any legacy direct public access on port 3000 if present
+  $SUDO iptables -D INPUT -p tcp --dport 3000 -j ACCEPT 2>/dev/null || true
+
   if command -v netfilter-persistent &> /dev/null; then
     $SUDO netfilter-persistent save 2>/dev/null || true
   fi
 fi
 
 if command -v firewall-cmd &> /dev/null && systemctl is-active --quiet firewalld; then
-  echo -e "${YELLOW}[*] Updating firewalld rules for Oracle Linux...${NC}"
   $SUDO firewall-cmd --zone=public --add-port=80/tcp --permanent 2>/dev/null || true
   $SUDO firewall-cmd --zone=public --add-port=443/tcp --permanent 2>/dev/null || true
-  $SUDO firewall-cmd --zone=public --add-port=3000/tcp --permanent 2>/dev/null || true
+  $SUDO firewall-cmd --zone=public --remove-port=3000/tcp --permanent 2>/dev/null || true
   $SUDO firewall-cmd --reload 2>/dev/null || true
 fi
 
 if command -v ufw &> /dev/null && $SUDO ufw status | grep -q "Status: active"; then
   $SUDO ufw allow 80/tcp
   $SUDO ufw allow 443/tcp
-  $SUDO ufw allow 3000/tcp
+  $SUDO ufw delete allow 3000/tcp 2>/dev/null || true
 fi
-echo -e "${GREEN}✓ Host ports 80, 443, and 3000 configured successfully.${NC}"
+echo -e "${GREEN}✓ Public ports 80 & 443 allowed; port 3000 & MongoDB 27017 blocked publicly.${NC}"
 
-# 5. Generate Environment Variables
-echo -e "${CYAN}[4/6] Setting up environment configuration...${NC}"
+echo -e "${CYAN}[4/6] Setting up secured .env secrets (64-byte CSPRNG + Mongo auth)...${NC}"
 if [ ! -f .env ]; then
-  SECRET=$(openssl rand -hex 24 2>/dev/null || head /dev/urandom | tr -dc A-Za-z0-9 | head -c 48)
+  SECRET=$(openssl rand -hex 64)
+  MONGO_USER="nexgen_db_admin"
+  MONGO_PASS=$(openssl rand -hex 24)
+  umask 077
   cat > .env <<EOF
 PORT=3000
 NODE_ENV=production
-MONGODB_URI=mongodb://mongodb:27017/nexgen_council
+SITE_URL=https://nexgencouncil.bond
+MEETING_URL=https://meet.nexgencouncil.bond
+ALLOWED_CORS_ORIGINS=https://nexgencouncil.bond,https://www.nexgencouncil.bond,https://meet.nexgencouncil.bond
+MONGO_ROOT_USER=${MONGO_USER}
+MONGO_ROOT_PASSWORD=${MONGO_PASS}
+MONGODB_URI=mongodb://${MONGO_USER}:${MONGO_PASS}@mongodb:27017/nexgen_council?authSource=admin
 MONGODB_DB_NAME=nexgen_council
 SESSION_SECRET=${SECRET}
 EOF
-  echo -e "${GREEN}✓ Created fresh .env with secured random SESSION_SECRET.${NC}"
+  chmod 600 .env
+  echo -e "${GREEN}✓ Created fresh .env (chmod 600) with strong random secrets and MongoDB credentials.${NC}"
 else
-  echo -e "${GREEN}✓ Existing .env file detected and preserved.${NC}"
+  chmod 600 .env
+  echo -e "${GREEN}✓ Existing .env preserved and locked to chmod 600.${NC}"
 fi
 
-# 6. Build and Launch Containers
 echo -e "${CYAN}[5/6] Building and launching NexGen Council & MongoDB 7 with Docker Compose...${NC}"
 if docker compose version &> /dev/null; then
   DOCKER_COMPOSE_CMD="docker compose"
@@ -127,11 +128,10 @@ fi
 
 $SUDO $DOCKER_COMPOSE_CMD up -d --build
 
-# 7. Verification & Healthcheck Loop
-echo -e "${CYAN}[6/6] Verifying deployment health status...${NC}"
+echo -e "${CYAN}[6/6] Verifying localhost healthcheck...${NC}"
 HEALTHY=false
 for i in {1..30}; do
-  if curl -sf http://localhost:3000/api/health > /dev/null 2>&1; then
+  if curl -sf http://127.0.0.1:3000/api/health > /dev/null 2>&1; then
     HEALTHY=true
     break
   fi
@@ -139,35 +139,12 @@ for i in {1..30}; do
   sleep 3
 done
 
-PUBLIC_IP=$(curl -s -4 ifconfig.me 2>/dev/null || curl -s -4 icanhazip.com 2>/dev/null || hostname -I | awk '{print $1}')
-
-echo ""
 if [ "$HEALTHY" = true ]; then
   echo -e "${GREEN}${BOLD}====================================================================${NC}"
-  echo -e "${GREEN}${BOLD}    🎉 SUCCESS! NEXGEN COUNCIL HAS BEEN DEPLOYED ON ORACLE VM!     ${NC}"
+  echo -e "${GREEN}${BOLD}  ✓ HARDENED DEPLOYMENT READY (127.0.0.1:3000 + AUTHENTICATED DB)  ${NC}"
   echo -e "${GREEN}${BOLD}====================================================================${NC}"
-  echo -e "${BOLD}Access URLs:${NC}"
-  echo -e "  • ${CYAN}Public Website:${NC}      http://${PUBLIC_IP}:3000"
-  echo -e "  • ${CYAN}Administrative Portal:${NC} http://${PUBLIC_IP}:3000/ (Click Admin Login)"
-  echo -e "  • ${CYAN}Live Health Endpoint:${NC}  http://${PUBLIC_IP}:3000/api/health"
-  echo -e "  • ${CYAN}MongoDB Status:${NC}        http://${PUBLIC_IP}:3000/api/system/database-status"
-  echo ""
-  echo -e "${BOLD}Database Details:${NC}"
-  echo -e "  • Engine: MongoDB 7.0 (Container: nexgen_mongodb)"
-  echo -e "  • Database Name: nexgen_council"
-  echo -e "  • Persistent Volume: mongodb_data"
-  echo ""
-  echo -e "${BOLD}Quick Management Commands:${NC}"
-  echo -e "  • View Live Logs:     ${YELLOW}$DOCKER_COMPOSE_CMD logs -f${NC}"
-  echo -e "  • Restart Services:   ${YELLOW}$DOCKER_COMPOSE_CMD restart${NC}"
-  echo -e "  • Stop Services:      ${YELLOW}$DOCKER_COMPOSE_CMD down${NC}"
-  echo -e "  • Check Status:       ${YELLOW}$DOCKER_COMPOSE_CMD ps${NC}"
-  echo ""
-  echo -e "${YELLOW}Note for Oracle Cloud Ingress:${NC}"
-  echo -e "Ensure your Oracle Cloud Virtual Cloud Network (VCN) Security List has an Ingress Rule:"
-  echo -e "  Source: 0.0.0.0/0 | IP Protocol: TCP | Destination Port Range: 80, 443, 3000"
-  echo "===================================================================="
+  echo -e "Next: Place nginx-meet.conf in /etc/nginx/conf.d/nexgencouncil.conf and run Certbot for TLS."
 else
-  echo -e "${RED}[✗] Healthcheck timed out. Containers may still be starting.${NC}"
-  echo -e "Inspect status with: ${YELLOW}$DOCKER_COMPOSE_CMD ps && $DOCKER_COMPOSE_CMD logs${NC}"
+  echo -e "${RED}[✗] Healthcheck timed out. Inspect logs: $DOCKER_COMPOSE_CMD logs${NC}"
+  exit 1
 fi

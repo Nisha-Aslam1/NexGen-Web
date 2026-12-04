@@ -39,6 +39,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
   const [identity, setIdentity] = useState<string>('');
   const [displayName, setDisplayName] = useState<string>('');
   const [userEmail, setUserEmail] = useState<string>('');
+  const [meetingToken, setMeetingToken] = useState<string>('');
 
   const [jitsiDomain, setJitsiDomain] = useState<string>('meet.nexgencouncil.bond');
   const [jitsiRoomName, setJitsiRoomName] = useState<string>('');
@@ -101,6 +102,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
           setIdentity(data.identity);
           setDisplayName(data.displayName || currentUser.name);
           setUserEmail(data.email || currentUser.email || '');
+          setMeetingToken(data.meetingToken || '');
           setStep('waiting');
         } else {
           setMeeting(data.meeting);
@@ -109,6 +111,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
           setIdentity(data.identity || currentUser.id);
           setDisplayName(data.displayName || currentUser.name);
           setUserEmail(data.email || currentUser.email || '');
+          setMeetingToken(data.meetingToken || '');
           if (data.jitsiDomain) setJitsiDomain(data.jitsiDomain);
           if (data.jitsiRoomName) setJitsiRoomName(data.jitsiRoomName);
           setInitialAudioMuted(Boolean(data.startWithAudioMuted));
@@ -134,6 +137,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     identity: string;
     displayName: string;
     email?: string;
+    meetingToken?: string;
     startWithAudioMuted?: boolean;
     startWithVideoMuted?: boolean;
   }) => {
@@ -142,6 +146,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     setIdentity(data.identity);
     setDisplayName(data.displayName);
     if (data.email) setUserEmail(data.email);
+    if (data.meetingToken !== undefined) setMeetingToken(data.meetingToken);
     if (data.startWithAudioMuted !== undefined) setInitialAudioMuted(data.startWithAudioMuted);
     if (data.startWithVideoMuted !== undefined) setInitialVideoMuted(data.startWithVideoMuted);
     setStep('waiting');
@@ -153,6 +158,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     identity: string;
     displayName: string;
     email?: string;
+    meetingToken?: string;
     jitsiDomain?: string;
     jitsiRoomName?: string;
     startWithAudioMuted?: boolean;
@@ -163,6 +169,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     setIdentity(data.identity);
     setDisplayName(data.displayName);
     if (data.email !== undefined) setUserEmail(data.email);
+    if (data.meetingToken !== undefined) setMeetingToken(data.meetingToken);
     if (data.jitsiDomain) setJitsiDomain(data.jitsiDomain);
     if (data.jitsiRoomName) setJitsiRoomName(data.jitsiRoomName);
     if (data.startWithAudioMuted !== undefined) setInitialAudioMuted(data.startWithAudioMuted);
@@ -190,6 +197,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     setIsWhiteboardOpen(false);
     setEndReason(undefined);
     setEndedAttendance(null);
+    setMeetingToken('');
     setStep('join');
   };
 
@@ -254,6 +262,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
         identity={identity}
         displayName={displayName}
         email={userEmail}
+        meetingToken={meetingToken}
         onAdmitted={handleAdmitted}
         onLeave={(reason) => handleLeave(0, reason)}
       />
@@ -272,6 +281,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
         identity={identity}
         displayName={displayName}
         userEmail={userEmail || currentUser?.email}
+        meetingToken={meetingToken}
         whiteboardOpen={isWhiteboardOpen}
         onWhiteboardOpenChange={setIsWhiteboardOpen}
         whiteboardSplitMode={whiteboardSplitMode}

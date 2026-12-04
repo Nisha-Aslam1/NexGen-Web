@@ -265,6 +265,12 @@ interface AppContextType {
   currentUser: User | null;
   authToken: string | null;
   login: (username: string, password: string) => Promise<LoginResult>;
+  setupInitialAdmin: (payload: {
+    username: string;
+    password: string;
+    email?: string;
+    name?: string;
+  }) => Promise<LoginResult>;
   verifyTwoFactorLogin: (temp2faToken: string, code: string) => Promise<LoginResult>;
   updateCurrentUser: (user: User) => void;
   logout: () => Promise<void>;
@@ -664,6 +670,39 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
+  const setupInitialAdmin = async (payload: {
+    username: string;
+    password: string;
+    email?: string;
+    name?: string;
+  }): Promise<LoginResult> => {
+    try {
+      const res = await fetch('/api/auth/setup-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify(payload),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        const errMsg = data.error || 'Could not complete administrator setup.';
+        addToast(errMsg, 'error');
+        return { ok: false, error: errMsg };
+      }
+
+      setInMemoryAuthToken(data.token || null);
+      setAuthToken(data.token || null);
+      setCurrentUser(data.user);
+      addToast(`Administrator account @${data.user.username} provisioned!`, 'success');
+      setActivePage('admin');
+      return { ok: true };
+    } catch (err: any) {
+      const errMsg = err.message || 'Connection error';
+      addToast(errMsg, 'error');
+      return { ok: false, error: errMsg };
+    }
+  };
+
   const verifyTwoFactorLogin = async (temp2faToken: string, code: string): Promise<LoginResult> => {
     try {
       const res = await fetch('/api/auth/2fa/verify-login', {
@@ -738,6 +777,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         currentUser,
         authToken,
         login,
+        setupInitialAdmin,
         verifyTwoFactorLogin,
         updateCurrentUser,
         logout,

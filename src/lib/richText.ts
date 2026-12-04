@@ -1,18 +1,23 @@
 export function sanitizeSafeUrl(rawUrl?: string | null): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null;
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return null;
-  if (trimmed.startsWith('#')) {
-    return trimmed;
+  // Decode basic HTML entities and strip ASCII control chars/whitespace tricks
+  const decoded = rawUrl
+    .replace(/&#x([0-9a-f]+);?/gi, (_m, hex) => String.fromCharCode(parseInt(hex, 16) || 0))
+    .replace(/&#([0-9]+);?/g, (_m, dec) => String.fromCharCode(parseInt(dec, 10) || 0))
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim();
+  if (!decoded) return null;
+  if (decoded.startsWith('#')) {
+    return decoded;
   }
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
-    return trimmed;
+  if (decoded.startsWith('/') && !decoded.startsWith('//') && !decoded.startsWith('/\\')) {
+    return decoded;
   }
-  if (/^(https?:|mailto:|tel:)/i.test(trimmed)) {
-    return trimmed;
+  if (/^(https?:|mailto:|tel:)/i.test(decoded)) {
+    return decoded;
   }
-  if (/^www\./i.test(trimmed)) {
-    return `https://${trimmed}`;
+  if (/^www\./i.test(decoded)) {
+    return `https://${decoded}`;
   }
   return null;
 }
@@ -24,7 +29,7 @@ export function hasRichHtmlTags(raw?: string | null): boolean {
 
 export function stripRichTextToPlain(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
-  if (!hasRichHtmlTags(raw)) {
+  if (!/<[a-zA-Z!/]/.test(raw)) {
     return raw.replace(/\r\n/g, '\n').replace(/[ \t]+\n/g, '\n').trim();
   }
 
@@ -72,7 +77,7 @@ function escapeHtmlText(text: string): string {
 
 export function plainTextToRichHtml(raw?: string | null): string {
   if (!raw || !raw.trim()) return '';
-  if (hasRichHtmlTags(raw)) {
+  if (/<[a-zA-Z!/]/.test(raw)) {
     return sanitizeRichHtmlClient(raw);
   }
   const paragraphs = raw.replace(/\r\n/g, '\n').split(/\n{2,}/);
@@ -119,25 +124,91 @@ const STRIP_COMPLETELY_TAGS = new Set([
   'SVG',
   'MATH',
   'META',
-  'LINK'
+  'LINK',
+  'NOSCRIPT',
+  'TEMPLATE',
+  'BASE',
+  'APPLET'
 ]);
+
+const VOID_ALLOWED_TAGS = new Set(['BR']);
+
+function extractAttrValue(attrString: string, attrName: string): string | null {
+  const re = new RegExp(`(?:^|\\s)${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, 'i');
+  const match = attrString.match(re);
+  if (!match) return null;
+  return match[1] ?? match[2] ?? match[3] ?? null;
+}
 
 export function sanitizeRichHtmlServer(rawHtml?: unknown): string {
   if (typeof rawHtml !== 'string') return '';
   const trimmed = rawHtml.trim();
   if (!trimmed) return '';
-  if (!hasRichHtmlTags(trimmed)) {
-    return trimmed;
+
+  // Remove HTML comments completely
+  let working = trimmed.replace(/<!--[\s\S]*?-->/g, '');
+
+  // Strip dangerous container tags along with all inner content (repeat to catch nested payloads)
+  const dangerousBlockRe =
+    /<(script|style|iframe|object|embed|form|input|textarea|button|select|svg|math|meta|link|noscript|template|base|applet)\b[^>]*>[\s\S]*?<\/\1\s*>/gi;
+  for (let i = 0; i < 4; i++) {
+    const next = working.replace(dangerousBlockRe, '');
+    if (next === working) break;
+    working = next;
+  }
+  // Also strip unclosed or self-closing dangerous tags
+  working = working.replace(
+    /<\/?(script|style|iframe|object|embed|form|input|textarea|button|select|svg|math|meta|link|noscript|template|base|applet)\b[^>]*>/gi,
+    ''
+  );
+
+  // If no HTML-like tags remain, return sanitized plain text
+  if (!/<\/?[a-zA-Z]/.test(working)) {
+    return working.replace(/[<>]/g, '').trim();
   }
 
-  let cleaned = trimmed
-    .replace(/<(script|style|iframe|object|embed|form|input|textarea|button|select|svg|math|meta|link)\b[\s\S]*?>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(script|style|iframe|object|embed|form|input|textarea|button|select|svg|math|meta|link)\b[^>]*\/?>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (_m, d1, d2) => {
-      const candidate = d1 !== undefined ? d1 : d2;
-      const safe = sanitizeSafeUrl(candidate);
-      return safe ? `href="${escapeHtmlText(safe)}"` : 'href="#"';
+  // Strict allowlist tag-by-tag serializer: drop disallowed tags & strip all untrusted attributes
+  const cleaned = working
+    .replace(/<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>/g, (_full, slash: string, rawTag: string, attrsRaw: string) => {
+      const upperTag = rawTag.toUpperCase();
+      if (STRIP_COMPLETELY_TAGS.has(upperTag) || !ALLOWED_TAGS.has(upperTag)) {
+        return '';
+      }
+
+      const mappedTag = upperTag === 'H1' ? 'h2' : upperTag.toLowerCase();
+      if (slash) {
+        return VOID_ALLOWED_TAGS.has(upperTag) ? '' : `</${mappedTag}>`;
+      }
+
+      const safeAttrs: string[] = [];
+
+      // Allow only safe text-align style
+      const styleVal = extractAttrValue(attrsRaw, 'style');
+      if (styleVal) {
+        const alignMatch = styleVal.match(/\btext-align\s*:\s*(left|center|right)\b/i);
+        if (alignMatch) {
+          safeAttrs.push(`style="text-align: ${alignMatch[1].toLowerCase()}"`);
+        }
+      }
+
+      if (mappedTag === 'a') {
+        const hrefVal = extractAttrValue(attrsRaw, 'href');
+        const safeHref = sanitizeSafeUrl(hrefVal);
+        if (safeHref) {
+          safeAttrs.push(`href="${escapeHtmlText(safeHref)}"`);
+          if (!safeHref.startsWith('/')) {
+            safeAttrs.push('target="_blank"');
+            safeAttrs.push('rel="noopener noreferrer"');
+          }
+        }
+        const ctaBtn = (extractAttrValue(attrsRaw, 'data-cta-btn') || '').toLowerCase();
+        if (ctaBtn === 'primary' || ctaBtn === 'gold' || ctaBtn === 'outline') {
+          safeAttrs.push(`data-cta-btn="${ctaBtn}"`);
+        }
+      }
+
+      const attrJoin = safeAttrs.length > 0 ? ` ${safeAttrs.join(' ')}` : '';
+      return VOID_ALLOWED_TAGS.has(upperTag) ? `<${mappedTag}${attrJoin}>` : `<${mappedTag}${attrJoin}>`;
     })
     .trim();
 

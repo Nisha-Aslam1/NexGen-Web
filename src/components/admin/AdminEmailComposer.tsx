@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { useApp } from '../../context/AppContext.tsx';
 import { authFetch } from '../../lib/api.ts';
+import { sanitizeRichHtmlClient } from '../../lib/richText.ts';
 import { EmailImage, EmailButton, EmailLog } from '../../types.ts';
 import {
   Send,
@@ -1323,7 +1324,7 @@ export const AdminEmailComposer: React.FC = () => {
             <div
               key={`seg_${idx}`}
               className={RICH_CONTENT_DARK_CLASSES}
-              dangerouslySetInnerHTML={{ __html: part }}
+              dangerouslySetInnerHTML={{ __html: sanitizeRichHtmlClient(part) }}
             />
           );
         }

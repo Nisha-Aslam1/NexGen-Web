@@ -27,6 +27,7 @@ interface MeetingJoinPageProps {
     identity: string;
     displayName: string;
     email?: string;
+    meetingToken?: string;
     jitsiDomain?: string;
     jitsiRoomName?: string;
     startWithAudioMuted?: boolean;
@@ -38,6 +39,7 @@ interface MeetingJoinPageProps {
     identity: string;
     displayName: string;
     email?: string;
+    meetingToken?: string;
     startWithAudioMuted?: boolean;
     startWithVideoMuted?: boolean;
   }) => void;
@@ -239,6 +241,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
           identity: data.identity,
           displayName: data.displayName,
           email: data.email || guestEmail.trim(),
+          meetingToken: data.meetingToken,
           startWithAudioMuted: muteAudio,
           startWithVideoMuted: muteVideo
         });
@@ -249,6 +252,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
           identity: data.identity,
           displayName: data.displayName,
           email: data.email || guestEmail.trim(),
+          meetingToken: data.meetingToken,
           jitsiDomain: data.jitsiDomain,
           jitsiRoomName: data.jitsiRoomName,
           startWithAudioMuted: muteAudio,

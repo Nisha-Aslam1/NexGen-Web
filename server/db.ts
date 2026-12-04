@@ -76,7 +76,7 @@ export interface ResolvedAdminCredentials {
   password?: string;
   passwordHash?: string;
   salt?: string;
-  source: 'env_file' | 'process_env' | 'admin_config' | 'default';
+  source: 'env_file' | 'process_env' | 'admin_config';
 }
 
 export function readDirectEnvFile(): Record<string, string> {
@@ -117,12 +117,12 @@ export function readDirectEnvFile(): Record<string, string> {
   return result;
 }
 
-export function resolveAdminCredentials(): ResolvedAdminCredentials {
-  // 1. Check UI saved credentials in admin_credentials.json (supports hashed or legacy format)
+export function resolveAdminCredentials(): ResolvedAdminCredentials | null {
+  // 1. Check UI/setup saved credentials in admin_credentials.json
   if (fs.existsSync(ADMIN_CONFIG_FILE)) {
     try {
       const data = JSON.parse(fs.readFileSync(ADMIN_CONFIG_FILE, 'utf-8'));
-      if (data && data.username && (data.passwordHash || data.password)) {
+      if (data && data.username && (data.passwordHash || (data.password && data.password.trim() !== 'admin123'))) {
         return {
           username: data.username.trim(),
           email: (data.email || 'admin@nexgencouncil.org').trim().toLowerCase(),
@@ -135,45 +135,38 @@ export function resolveAdminCredentials(): ResolvedAdminCredentials {
     } catch {}
   }
 
-  // 2. Read direct .env file from disk
+  // 2. Read direct .env file from disk (only if explicit non-trivial password is provided)
   const fileEnv = readDirectEnvFile();
   const fileUser = fileEnv.ADMIN_USERNAME || fileEnv.ADMIN_USER || fileEnv.SUPERADMIN_USERNAME || fileEnv.ADMIN_NAME;
   const filePass = fileEnv.ADMIN_PASSWORD || fileEnv.ADMIN_PASS || fileEnv.SUPERADMIN_PASSWORD || fileEnv.ADMIN_SECRET;
   const fileEmail = fileEnv.ADMIN_EMAIL || fileEnv.SUPERADMIN_EMAIL;
 
-  if (fileUser || filePass) {
+  if (filePass && filePass.trim() && filePass.trim() !== 'admin123') {
     return {
       username: (fileUser || process.env.ADMIN_USERNAME || 'admin').trim(),
       email: (fileEmail || process.env.ADMIN_EMAIL || 'admin@nexgencouncil.org').trim().toLowerCase(),
-      password: (filePass || process.env.ADMIN_PASSWORD || 'admin123').trim(),
+      password: filePass.trim(),
       source: 'env_file'
     };
   }
 
-  // 3. Check process.env
+  // 3. Check process.env (only if explicit non-trivial password is provided)
   const procUser = process.env.ADMIN_USERNAME || process.env.ADMIN_USER || process.env.SUPERADMIN_USERNAME;
   const procPass = process.env.ADMIN_PASSWORD || process.env.ADMIN_PASS || process.env.SUPERADMIN_PASSWORD;
   const procEmail = process.env.ADMIN_EMAIL || process.env.SUPERADMIN_EMAIL;
 
-  if (procUser || procPass) {
+  if (procPass && procPass.trim() && procPass.trim() !== 'admin123') {
     return {
       username: (procUser || 'admin').trim(),
       email: (procEmail || 'admin@nexgencouncil.org').trim().toLowerCase(),
-      password: (procPass || 'admin123').trim(),
+      password: procPass.trim(),
       source: 'process_env'
     };
   }
 
-  // 4. Default fallback (warn loudly in production)
-  if (process.env.NODE_ENV === 'production') {
-    console.warn('[SECURITY WARNING] ADMIN_USERNAME / ADMIN_PASSWORD not set in .env — using fallback credentials. Set strong credentials in .env immediately!');
-  }
-  return {
-    username: 'admin',
-    email: 'admin@nexgencouncil.org',
-    password: 'admin123',
-    source: 'default'
-  };
+  // 4. Never fall back to hardcoded default credentials ('admin123'); require first-run setup or env config
+  console.warn('[Security] No Super Admin credentials configured yet. Complete initial Super Admin setup in the admin portal or configure strong credentials in .env.');
+  return null;
 }
 
 export interface DatabaseSchema {
@@ -492,29 +485,30 @@ export function getDefaultSeedFaqs(): FaqItem[] {
 
 function getSeedData(): DatabaseSchema {
   const adminCreds = resolveAdminCredentials();
-  const adminUsername = adminCreds.username;
-  const adminEmail = adminCreds.email;
-  const adminPassword = adminCreds.password || 'admin123';
+  const users: DatabaseSchema['users'] = [];
 
-  const superAdmin = adminCreds.passwordHash && adminCreds.salt
-    ? { hash: adminCreds.passwordHash, salt: adminCreds.salt }
-    : hashPassword(adminPassword);
+  if (adminCreds && (adminCreds.passwordHash || adminCreds.password)) {
+    const superAdmin =
+      adminCreds.passwordHash && adminCreds.salt
+        ? { hash: adminCreds.passwordHash, salt: adminCreds.salt }
+        : hashPassword(adminCreds.password!);
+
+    users.push({
+      id: 'usr_super_1',
+      username: adminCreds.username,
+      name: 'Executive Director (Super Admin)',
+      email: adminCreds.email,
+      role: 'SUPER_ADMIN',
+      avatar: '/logo.png',
+      createdAt: '2025-01-10T10:00:00.000Z',
+      passwordHash: superAdmin.hash,
+      salt: superAdmin.salt,
+      tokenVersion: 1
+    });
+  }
 
   return {
-    users: [
-      {
-        id: 'usr_super_1',
-        username: adminUsername,
-        name: 'Executive Director (Super Admin)',
-        email: adminEmail,
-        role: 'SUPER_ADMIN',
-        avatar: '/logo.png',
-        createdAt: '2025-01-10T10:00:00.000Z',
-        passwordHash: superAdmin.hash,
-        salt: superAdmin.salt,
-        tokenVersion: 1
-      }
-    ],
+    users,
     applications: [],
     volunteers: [],
     membershipApplications: [],
@@ -1057,29 +1051,102 @@ class Database {
     }
   }
 
-  public getActiveSuperAdminInfo(): { username: string; email: string; source: 'database' | ResolvedAdminCredentials['source']; isCustomConfigured: boolean } {
+  public needsInitialAdminSetup(): boolean {
+    return !this.data.users.some(u => u.role === 'SUPER_ADMIN');
+  }
+
+  public getActiveSuperAdminInfo(): {
+    username: string;
+    email: string;
+    source: 'database' | ResolvedAdminCredentials['source'] | 'setup_pending';
+    isCustomConfigured: boolean;
+    needsSetup: boolean;
+  } {
     const existing = this.data.users.find(u => u.role === 'SUPER_ADMIN' || u.id === 'usr_super_1');
     if (existing) {
       return {
         username: existing.username,
         email: existing.email,
         source: 'database',
-        isCustomConfigured: true
+        isCustomConfigured: true,
+        needsSetup: false
       };
     }
     const creds = resolveAdminCredentials();
+    if (!creds) {
+      return {
+        username: '',
+        email: '',
+        source: 'setup_pending',
+        isCustomConfigured: false,
+        needsSetup: true
+      };
+    }
     return {
       username: creds.username,
       email: creds.email,
       source: creds.source,
-      isCustomConfigured: creds.source !== 'default'
+      isCustomConfigured: true,
+      needsSetup: false
     };
+  }
+
+  public setupInitialSuperAdmin(input: {
+    username: string;
+    password: string;
+    email: string;
+    name?: string;
+  }) {
+    if (!this.needsInitialAdminSetup()) {
+      throw new Error('Initial Super Admin account has already been configured.');
+    }
+
+    const username = (input.username || '').trim().toLowerCase();
+    const password = (input.password || '').trim();
+    const email = (input.email || '').trim().toLowerCase();
+    const name = (input.name || 'Executive Director (Super Admin)').trim().slice(0, 80);
+
+    if (!username || username.length < 3 || username.length > 40 || !/^[a-z0-9._-]+$/.test(username)) {
+      throw new Error('Username must be 3–40 characters (letters, numbers, dots, underscores, hyphens).');
+    }
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Error('A valid administrator email address is required.');
+    }
+    if (password.length < 10) {
+      throw new Error('Super Admin password must be at least 10 characters long.');
+    }
+    if (!/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/[\d\W_]/.test(password)) {
+      throw new Error('Password must include uppercase, lowercase, and at least one number or symbol.');
+    }
+    if (/^(admin123|password|password123|12345678|qwerty123|nexgen123)/i.test(password)) {
+      throw new Error('Please choose a stronger, non-trivial Super Admin password.');
+    }
+
+    const hashed = hashPassword(password);
+    const superAdmin: DatabaseSchema['users'][0] = {
+      id: 'usr_super_1',
+      username,
+      name,
+      email,
+      role: 'SUPER_ADMIN',
+      avatar: '/logo.png',
+      createdAt: new Date().toISOString(),
+      passwordHash: hashed.hash,
+      salt: hashed.salt,
+      tokenVersion: 1
+    };
+
+    this.data.users.unshift(superAdmin);
+    this.writeAdminConfigSnapshot(superAdmin);
+    this.save();
+    mongoUpsert('users', superAdmin.id, superAdmin).catch(() => {});
+    return this.toSafeUser(superAdmin);
   }
 
   /**
    * Non-destructive Super Admin initializer:
-   * Only seeds initial Super Admin when ZERO Super Admin exists in the database.
-   * Once set in MongoDB / persistent storage / UI, existing email & password are NEVER overwritten by .env on rebuild.
+   * Only seeds initial Super Admin when ZERO Super Admin exists and explicit env/config credentials exist.
+   * Never seeds default weak passwords ('admin123').
    */
   public syncSuperAdminFromEnv(options?: { persistOnInit?: boolean }) {
     const persist = options?.persistOnInit !== false;
@@ -1096,11 +1163,15 @@ class Database {
       return superAdmin;
     }
 
-    // First-time bootstrap only: no Super Admin exists in DB yet
     const creds = resolveAdminCredentials();
-    const { hash, salt } = creds.passwordHash && creds.salt
-      ? { hash: creds.passwordHash, salt: creds.salt }
-      : hashPassword(creds.password || 'admin123');
+    if (!creds || (!creds.passwordHash && !creds.password)) {
+      return null;
+    }
+
+    const { hash, salt } =
+      creds.passwordHash && creds.salt
+        ? { hash: creds.passwordHash, salt: creds.salt }
+        : hashPassword(creds.password!);
 
     superAdmin = {
       id: 'usr_super_1',
@@ -1138,9 +1209,9 @@ class Database {
   private saveToFile(data: DatabaseSchema) {
     try {
       if (!fs.existsSync(PERSISTENCE_DIR)) {
-        fs.mkdirSync(PERSISTENCE_DIR, { recursive: true });
+        fs.mkdirSync(PERSISTENCE_DIR, { recursive: true, mode: 0o700 });
       }
-      fs.writeFileSync(PERSISTENCE_FILE, JSON.stringify(data, null, 2), 'utf-8');
+      fs.writeFileSync(PERSISTENCE_FILE, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 });
     } catch (err) {
       console.error('[Database] Failed to write persistent backup file:', err);
     }
@@ -1286,11 +1357,6 @@ class Database {
     const cleanPass = (passwordPlain || '').trim();
     if (!cleanUser || !cleanPass) return null;
 
-    // Only bootstrap Super Admin if database somehow has zero users; never overwrite existing DB credentials
-    if (this.data.users.length === 0) {
-      this.syncSuperAdminFromEnv();
-    }
-
     const user = this.data.users.find(
       u => u.username.toLowerCase() === cleanUser.toLowerCase() ||
            u.email.toLowerCase() === cleanUser.toLowerCase()
@@ -1365,33 +1431,6 @@ class Database {
     }
 
     this.writeAdminConfigSnapshot(superAdmin);
-
-    // Also synchronize into .env file on disk if writable
-    const envPath = path.join(process.cwd(), '.env');
-    try {
-      if (fs.existsSync(envPath)) {
-        let envContent = fs.readFileSync(envPath, 'utf-8');
-        if (envContent.includes('ADMIN_USERNAME=')) {
-          envContent = envContent.replace(/^ADMIN_USERNAME=.*$/m, `ADMIN_USERNAME=${username}`);
-        } else {
-          envContent += `\nADMIN_USERNAME=${username}`;
-        }
-        if (envContent.includes('ADMIN_PASSWORD=')) {
-          envContent = envContent.replace(/^ADMIN_PASSWORD=.*$/m, `ADMIN_PASSWORD=${password}`);
-        } else {
-          envContent += `\nADMIN_PASSWORD=${password}`;
-        }
-        if (envContent.includes('ADMIN_EMAIL=')) {
-          envContent = envContent.replace(/^ADMIN_EMAIL=.*$/m, `ADMIN_EMAIL=${email}`);
-        } else {
-          envContent += `\nADMIN_EMAIL=${email}`;
-        }
-        fs.writeFileSync(envPath, envContent, 'utf-8');
-      }
-    } catch (err) {
-      console.warn('[Database] Could not write to .env:', err);
-    }
-
     this.save();
     mongoUpsert('users', superAdmin.id, superAdmin).catch(() => {});
     return this.toSafeUser(superAdmin);
@@ -1488,36 +1527,12 @@ class Database {
     this.save();
     mongoUpsert('users', user.id, user).catch(() => {});
 
-    // Keep persistent admin_credentials.json & .env in sync when Super Admin details are edited via Staff Management
+    // Keep hashed admin_credentials.json snapshot in sync (never write plaintext credentials to .env)
     if (
       (user.role === 'SUPER_ADMIN' || user.id === 'usr_super_1') &&
       (updates.username || updates.email || updates.password)
     ) {
       this.writeAdminConfigSnapshot(user);
-      const envPath = path.join(process.cwd(), '.env');
-      try {
-        if (fs.existsSync(envPath)) {
-          let envContent = fs.readFileSync(envPath, 'utf-8');
-          if (updates.username) {
-            envContent = envContent.includes('ADMIN_USERNAME=')
-              ? envContent.replace(/^ADMIN_USERNAME=.*$/m, `ADMIN_USERNAME=${user.username}`)
-              : `${envContent}\nADMIN_USERNAME=${user.username}`;
-          }
-          if (updates.email) {
-            envContent = envContent.includes('ADMIN_EMAIL=')
-              ? envContent.replace(/^ADMIN_EMAIL=.*$/m, `ADMIN_EMAIL=${user.email}`)
-              : `${envContent}\nADMIN_EMAIL=${user.email}`;
-          }
-          if (updates.password && updates.password.trim()) {
-            envContent = envContent.includes('ADMIN_PASSWORD=')
-              ? envContent.replace(/^ADMIN_PASSWORD=.*$/m, `ADMIN_PASSWORD=${updates.password.trim()}`)
-              : `${envContent}\nADMIN_PASSWORD=${updates.password.trim()}`;
-          }
-          fs.writeFileSync(envPath, envContent, 'utf-8');
-        }
-      } catch (err) {
-        console.warn('[Database] Could not write to .env on user update:', err);
-      }
     }
 
     return this.toSafeUser(user);
@@ -4300,6 +4315,9 @@ class Database {
     if (out.registrationForm !== undefined) {
       out.registrationForm = this.sanitizeRegistrationFormConfig(out.registrationForm);
     }
+    if (typeof out.description === 'string') {
+      out.description = sanitizeRichHtmlServer(out.description);
+    }
     return out;
   }
 
@@ -5967,6 +5985,12 @@ class Database {
     if (out.readTimeMinutes !== undefined) {
       const rt = Number(out.readTimeMinutes);
       out.readTimeMinutes = Number.isFinite(rt) && rt > 0 ? Math.min(120, Math.round(rt)) : undefined;
+    }
+    if (typeof out.summary === 'string') {
+      out.summary = sanitizeRichHtmlServer(out.summary);
+    }
+    if (typeof out.content === 'string') {
+      out.content = sanitizeRichHtmlServer(out.content);
     }
     return out;
   }
@@ -8172,11 +8196,19 @@ class Database {
     if (collectionKey === 'users') {
       throw new Error('Create user & staff accounts via Access Control so passwords are securely hashed.');
     }
+    if (collectionKey === 'activityLogs' || collectionKey === 'emailLogs') {
+      throw new Error('Audit and email delivery logs are immutable and cannot be inserted manually.');
+    }
     if (!rawDoc || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) {
       throw new Error('Document payload must be a JSON object.');
     }
 
-    const clean = this.stripDangerousKeys({ ...rawDoc });
+    let clean = this.stripDangerousKeys({ ...rawDoc });
+    if (collectionKey === 'news') {
+      clean = this.normalizeNewsFields(clean);
+    } else if (collectionKey === 'events') {
+      clean = this.normalizeEventFields(clean);
+    }
     const existingArr: any[] = Array.isArray((this.data as any)[def.key]) ? (this.data as any)[def.key] : [];
     const targetId =
       typeof clean.id === 'string' && clean.id.trim()
@@ -8206,11 +8238,19 @@ class Database {
   public updateCollectionRecord(collectionKey: string, recordId: string, rawDoc: Record<string, any>) {
     const def = this.getCollectionDef(collectionKey);
     if (!def) throw new Error('Invalid database collection specified.');
+    if (collectionKey === 'activityLogs' || collectionKey === 'emailLogs') {
+      throw new Error('Audit and email delivery logs are immutable.');
+    }
     if (!rawDoc || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) {
       throw new Error('Document payload must be a JSON object.');
     }
 
-    const clean = this.stripDangerousKeys({ ...rawDoc });
+    let clean = this.stripDangerousKeys({ ...rawDoc });
+    if (collectionKey === 'news') {
+      clean = this.normalizeNewsFields(clean);
+    } else if (collectionKey === 'events') {
+      clean = this.normalizeEventFields(clean);
+    }
 
     if (def.kind === 'singleton') {
       const current = { ...((this.data as any)[def.key] || {}) };

@@ -77,6 +77,7 @@ interface LiveMeetingRoomProps {
   identity: string;
   displayName: string;
   userEmail?: string;
+  meetingToken?: string;
   whiteboardOpen?: boolean;
   onWhiteboardOpenChange?: (open: boolean) => void;
   whiteboardSplitMode?: 'split' | 'full';
@@ -97,6 +98,7 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
   identity,
   displayName,
   userEmail,
+  meetingToken,
   whiteboardOpen: controlledWhiteboardOpen,
   onWhiteboardOpenChange,
   whiteboardSplitMode: controlledSplitMode,
@@ -259,11 +261,12 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
       const headers: Record<string, string> = {
         'x-meeting-identity': identity
       };
+      if (meetingToken) headers['x-meeting-token'] = meetingToken;
       if (withJson) headers['Content-Type'] = 'application/json';
       if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
       return headers;
     },
-    [identity, authToken]
+    [identity, meetingToken, authToken]
   );
 
   // Sync fullscreenchange listener
@@ -297,7 +300,7 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
     if (!meeting?.id || hasNotifiedLeaveRef.current) return;
     hasNotifiedLeaveRef.current = true;
     const url = `/api/meetings/${meeting.id}/leave`;
-    const payload = JSON.stringify({ identity });
+    const payload = JSON.stringify({ identity, ...(meetingToken ? { token: meetingToken } : {}) });
     try {
       if (preferBeacon && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
         const queued = navigator.sendBeacon(url, new Blob([payload], { type: 'application/json' }));
@@ -306,6 +309,7 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
       fetch(url, {
         method: 'POST',
         headers: buildControlHeaders(true),
+        credentials: 'include',
         body: payload,
         keepalive: true
       }).catch(() => {});
@@ -376,7 +380,8 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
         const res = await fetch(`/api/meetings/${meeting.id}/leave`, {
           method: 'POST',
           headers: buildControlHeaders(true),
-          body: JSON.stringify({ identity }),
+          credentials: 'include',
+          body: JSON.stringify({ identity, ...(meetingToken ? { token: meetingToken } : {}) }),
           signal: controller.signal
         });
         clearTimeout(timeout);
@@ -474,8 +479,8 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
       const headers = buildControlHeaders(false);
 
       const [pRes, wRes] = await Promise.all([
-        fetch(`/api/meetings/${meeting.id}/participants`),
-        isHost ? fetch(`/api/meetings/${meeting.id}/waiting-room`, { headers }) : Promise.resolve(null)
+        fetch(`/api/meetings/${meeting.id}/participants`, { headers, credentials: 'include' }),
+        isHost ? fetch(`/api/meetings/${meeting.id}/waiting-room`, { headers, credentials: 'include' }) : Promise.resolve(null)
       ]);
 
       if (pRes.ok) {
@@ -674,7 +679,10 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
       if (disposed || hasExitedRef.current || typeof EventSource === 'undefined') return;
       try {
         eventSource = new EventSource(
-          `/api/meetings/${meeting.id}/events?identity=${encodeURIComponent(identity)}`
+          `/api/meetings/${meeting.id}/events?identity=${encodeURIComponent(identity)}${
+            meetingToken ? `&token=${encodeURIComponent(meetingToken)}` : ''
+          }`,
+          { withCredentials: true }
         );
 
         eventSource.onopen = () => {
@@ -971,13 +979,16 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
         } catch {}
       }
     };
-  }, [meeting?.id, identity, isHost, isPrimaryHost, authToken]);
+  }, [meeting?.id, identity, isHost, isPrimaryHost, authToken, meetingToken]);
 
   // Initial Persistent Chat Load
   const fetchChatHistory = async () => {
     if (!meeting?.id) return;
     try {
-      const res = await fetch(`/api/meetings/${meeting.id}/messages`);
+      const res = await fetch(`/api/meetings/${meeting.id}/messages`, {
+        headers: buildControlHeaders(false),
+        credentials: 'include'
+      });
       if (res.ok) {
         const data = await res.json();
         const msgs = data.messages || [];
@@ -994,7 +1005,7 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
 
   useEffect(() => {
     fetchChatHistory();
-  }, [meeting?.id]);
+  }, [meeting?.id, meetingToken, authToken]);
 
   // Dynamically load Jitsi External API
   useEffect(() => {

@@ -61,6 +61,7 @@ import {
 } from './server/mediaNaming.ts';
 
 import { meetingsRouter } from './server/meetings.ts';
+import { getSessionSecret } from './server/sessionSecret.ts';
 import {
   sendCouncilEmail,
   parseRecipientList,
@@ -98,30 +99,36 @@ app.use(compression({
   }
 }));
 
-function resolveSessionSecret(): string {
-  const envSecret = (process.env.SESSION_SECRET || '').trim();
-  if (envSecret && envSecret.length >= 24 && !envSecret.includes('nexgen_council_secure_session_secret')) {
-    return envSecret;
+function safeErrorMessage(err: unknown, fallback: string): string {
+  if (process.env.NODE_ENV === 'production') {
+    return fallback;
   }
-  const secretDir = path.join(process.cwd(), 'data');
-  const secretFile = path.join(secretDir, '.session_secret');
-  try {
-    if (fs.existsSync(secretFile)) {
-      const saved = fs.readFileSync(secretFile, 'utf-8').trim();
-      if (saved.length >= 32) return saved;
-    }
-    if (!fs.existsSync(secretDir)) {
-      fs.mkdirSync(secretDir, { recursive: true });
-    }
-    const generated = crypto.randomBytes(64).toString('hex');
-    fs.writeFileSync(secretFile, generated, { encoding: 'utf-8', mode: 0o600 });
-    return generated;
-  } catch {
-    return crypto.randomBytes(64).toString('hex');
-  }
+  const msg = (err as any)?.message;
+  return typeof msg === 'string' && msg.trim() ? msg : fallback;
 }
 
-const SESSION_SECRET = resolveSessionSecret();
+function maskPhoneNumber(phone?: string): string {
+  if (!phone || typeof phone !== 'string') return '';
+  const clean = phone.trim();
+  if (!clean) return '';
+  if (clean.length <= 4) return '••••';
+  return `${clean.slice(0, 3)}••••${clean.slice(-2)}`;
+}
+
+function pickAllowed<T extends Record<string, any>>(obj: unknown, allowedKeys: readonly string[]): Partial<T> {
+  const out: Record<string, any> = {};
+  if (!obj || typeof obj !== 'object') return out as Partial<T>;
+  const src = obj as Record<string, any>;
+  for (const key of allowedKeys) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    if (Object.prototype.hasOwnProperty.call(src, key) && src[key] !== undefined) {
+      out[key] = src[key];
+    }
+  }
+  return out as Partial<T>;
+}
+
+const SESSION_SECRET = getSessionSecret();
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 
 // In-memory revoked token JTIs (for instant logout invalidation)
@@ -165,17 +172,17 @@ app.use((req, res, next) => {
     process.env.NODE_ENV !== 'production';
 
   if (isAiStudioOrLocal) {
-    // Permit AI Studio preview iframe while blocking arbitrary third-party framing
+    // Permit AI Studio preview iframe while blocking arbitrary third-party framing & plugin/base injection
     res.setHeader(
       'Content-Security-Policy',
-      "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.usercontent.goog"
+      "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.usercontent.goog; object-src 'none'; base-uri 'self'; form-action 'self'"
     );
   } else {
-    // Strict clickjacking protection on live custom production domain
+    // Strict clickjacking protection & directive hardening on live custom production domain
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader(
       'Content-Security-Policy',
-      "frame-ancestors 'self' https://nexgencouncil.bond https://www.nexgencouncil.bond"
+      "frame-ancestors 'self' https://nexgencouncil.bond https://www.nexgencouncil.bond; object-src 'none'; base-uri 'self'; form-action 'self'"
     );
   }
 
@@ -310,6 +317,10 @@ const authLoginLimiter = rateLimit(20, 15 * 60 * 1000, 'auth_login');
 const auth2faLimiter = rateLimit(25, 15 * 60 * 1000, 'auth_2fa');
 const passwordChangeLimiter = rateLimit(15, 15 * 60 * 1000, 'pwd_change');
 const appointmentVerifyLimiter = rateLimit(30, 5 * 60 * 1000, 'apt_verify');
+const publicIntakeLimiter = rateLimit(20, 15 * 60 * 1000, 'public_intake');
+const verifyLookupLimiter = rateLimit(60, 5 * 60 * 1000, 'verify_lookup');
+const supportChatLimiter = rateLimit(40, 5 * 60 * 1000, 'support_chat');
+const meetingJoinLimiter = rateLimit(30, 5 * 60 * 1000, 'meeting_join');
 
 app.use('/api', (req, res, next) => {
   if (req.path.startsWith('/meetings')) {
@@ -338,6 +349,15 @@ const PRIVILEGED_CSRF_PREFIXES = [
   '/upload',
   '/send-email',
   '/email',
+  '/donations',
+  '/short-links',
+  '/event-registrations',
+  '/event-certificates',
+  '/program-registrations',
+  '/signatories',
+  '/appointment-letters',
+  '/payments',
+  '/contacts',
   '/support-live/conversations',
   '/support-ai/conversations'
 ];
@@ -399,6 +419,7 @@ app.use((req, res, next) => {
   next();
 });
 
+app.post('/api/meetings/:code/join', meetingJoinLimiter);
 app.use('/api', meetingsRouter);
 
 // Helper: Simple Cookie and Auth Token Parser
@@ -453,7 +474,7 @@ function verifyToken(token?: string): AuthSession | null {
     const liveUser = db.getUserById(payload.userId);
     if (!liveUser) return null;
     const liveVersion = db.getUserTokenVersion(payload.userId);
-    if (payload.tv && payload.tv !== liveVersion) return null;
+    if (Number(payload.tv || 0) !== liveVersion) return null;
 
     return {
       ...payload,
@@ -628,7 +649,49 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
 });
 
-// 2. Authentication (Protected by Brute-Force Lockout Shield + Route Rate Limiter)
+// 2. First-Run Super Admin Setup & Authentication (Protected by Brute-Force Lockout Shield + Rate Limiter)
+app.get('/api/auth/setup-status', (_req, res) => {
+  res.json({ needsSetup: db.needsInitialAdminSetup() });
+});
+
+app.post('/api/auth/setup-admin', authLoginLimiter, (req, res) => {
+  if (!db.needsInitialAdminSetup()) {
+    return res.status(403).json({ error: 'Initial administrator setup has already been completed.' });
+  }
+  const username = String(req.body?.username || '').trim();
+  const password = String(req.body?.password || '').trim();
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : undefined;
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : undefined;
+
+  if (!username || username.length < 3 || username.length > 60) {
+    return res.status(400).json({ error: 'Administrator username must be 3-60 characters.' });
+  }
+  const strengthErr = validatePasswordStrength(password);
+  if (strengthErr) {
+    return res.status(400).json({ error: strengthErr });
+  }
+  if (email && !isValidEmailAddress(email)) {
+    return res.status(400).json({ error: 'Please provide a valid administrator email address.' });
+  }
+
+  try {
+    const created = db.setupInitialSuperAdmin({ username, password, email, name });
+    db.logActivity({
+      userId: created.id,
+      userName: created.name,
+      userRole: created.role,
+      action: 'INITIAL_ADMIN_SETUP',
+      entityType: 'Security',
+      entityId: created.id,
+      details: `Completed first-run Super Admin provisioning for @${created.username}.`,
+      ipAddress: getClientIp(req)
+    });
+    return issueFullSessionResponse(req, res, created, 'First-run Super Admin account provisioned and signed in.');
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Unable to complete administrator setup.' });
+  }
+});
+
 app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
   const username = String(req.body?.username || req.body?.usernameOrEmail || '').trim();
   const password = String(req.body?.password || '').trim();
@@ -1030,7 +1093,7 @@ app.post('/api/auth/2fa/setup', auth2faLimiter, requireAuth(), async (req, res) 
       otpauthUrl
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Failed to generate 2FA setup QR code.' });
+    res.status(500).json({ error: safeErrorMessage(err, 'Failed to generate 2FA setup QR code.') });
   }
 });
 
@@ -1329,7 +1392,7 @@ app.get('/api/auth/session', (req, res) => {
 });
 
 // 3. Public Volunteer Application Submission
-app.post('/api/applications', (req, res) => {
+app.post('/api/applications', publicIntakeLimiter, (req, res) => {
   const body = req.body || {};
 
   // Server-side validations
@@ -1411,7 +1474,7 @@ app.post('/api/applications', (req, res) => {
 });
 
 // 3b. Public Official Membership Application Submission
-app.post('/api/memberships/apply', async (req, res) => {
+app.post('/api/memberships/apply', publicIntakeLimiter, async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
 
   if (!body.fullName || String(body.fullName).trim().length < 2) {
@@ -1715,6 +1778,9 @@ function saveIdCardRasterImage(
   if (buffer.length > 5 * 1024 * 1024) {
     return { ok: false, status: 413, error: 'Portrait image exceeds the 5MB maximum size limit.' };
   }
+  if (!isImageBufferValid(buffer)) {
+    return { ok: false, status: 400, error: 'Uploaded file signature does not match a valid PNG, JPG, or WEBP image.' };
+  }
 
   const publicUploadsDir = path.join(process.cwd(), 'public', 'uploads');
   const persistentUploadsDir = path.join(process.cwd(), 'data', 'uploads');
@@ -1738,7 +1804,9 @@ function saveIdCardRasterImage(
 }
 
 // Applicant & Credential public status lookup
-app.get('/api/applications/verify/:refCode', (req, res) => {
+app.get('/api/applications/verify/:refCode', verifyLookupLimiter, (req, res) => {
+  const isStaff = Boolean(getSession(req));
+  const maybeMaskPhone = (raw?: string) => (isStaff ? raw : maskPhoneNumber(raw));
   const refCode = req.params.refCode.trim();
   const { appItem, volMatch, memAppItem, memberMatch, canonicalCode } = db.resolveHolderByRefCode(refCode);
   const idRecord = db.getIdCardRecordByCode(refCode);
@@ -1789,7 +1857,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       referenceCode: appItem.referenceCode,
       fullName: volMatch?.fullName || appItem.fullName,
       city: idRecord?.city || volMatch?.city || appItem.city,
-      phone: idRecord?.phone || volMatch?.phone || appItem.phone,
+      phone: maybeMaskPhone(idRecord?.phone || volMatch?.phone || appItem.phone),
       status: appItem.status,
       volunteerStatus: volMatch?.status,
       submittedAt: appItem.createdAt,
@@ -1817,7 +1885,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       referenceCode: canonicalCode,
       fullName: volMatch.fullName,
       city: volRecord?.city || volMatch.city,
-      phone: volRecord?.phone || volMatch.phone,
+      phone: maybeMaskPhone(volRecord?.phone || volMatch.phone),
       status: 'Approved',
       volunteerStatus: volMatch.status,
       submittedAt: volMatch.joinedDate,
@@ -1892,7 +1960,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       membershipNumber: memberMatch?.membershipNumber,
       fullName: memberMatch?.fullName || memAppItem.fullName,
       city: idRecord?.city || memberMatch?.city || memAppItem.city,
-      phone: idRecord?.phone || memberMatch?.phone || memAppItem.phone,
+      phone: maybeMaskPhone(idRecord?.phone || memberMatch?.phone || memAppItem.phone),
       status: memAppItem.status,
       memberStatus: memberMatch?.status,
       submittedAt: memAppItem.createdAt,
@@ -1924,7 +1992,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       membershipNumber: memberMatch.membershipNumber,
       fullName: memberMatch.fullName,
       city: mbrRecord?.city || memberMatch.city,
-      phone: mbrRecord?.phone || memberMatch.phone,
+      phone: maybeMaskPhone(mbrRecord?.phone || memberMatch.phone),
       status: 'Approved',
       memberStatus: memberMatch.status,
       submittedAt: memberMatch.joinedDate,
@@ -1949,7 +2017,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       referenceCode: idRecord.referenceCode,
       fullName: idRecord.fullName,
       city: idRecord.city,
-      phone: idRecord.phone,
+      phone: maybeMaskPhone(idRecord.phone),
       status: 'Approved',
       volunteerStatus: 'Active',
       submittedAt: idRecord.issuedAt,
@@ -1979,7 +2047,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
         referenceCode: linkedMemApp.referenceCode,
         fullName: linkedMemApp.fullName,
         city: linkedMemApp.city,
-        phone: linkedMemApp.phone,
+        phone: maybeMaskPhone(linkedMemApp.phone),
         status: linkedMemApp.status,
         submittedAt: linkedMemApp.createdAt,
         preferredRole: linkedMemApp.preferredCommittee,
@@ -2014,7 +2082,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       referenceCode: payRec.receiptNumber || payRec.invoiceNumber,
       fullName: payRec.payerName,
       city: payRec.payerCity || 'Pakistan',
-      phone: payRec.payerPhone,
+      phone: maybeMaskPhone(payRec.payerPhone),
       status: payRec.status === 'Verified' ? 'Approved' : payRec.status === 'Rejected' ? 'Rejected' : 'Pending',
       submittedAt: payRec.createdAt,
       preferredRole: payRec.purpose,
@@ -2070,7 +2138,7 @@ app.get('/api/applications/verify/:refCode', (req, res) => {
       referenceCode: eventReg.registrationCode,
       fullName: eventReg.fullName,
       city: eventReg.city || eventReg.eventLocation || 'National Secretariat',
-      phone: eventReg.phone,
+      phone: maybeMaskPhone(eventReg.phone),
       status:
         eventReg.status === 'Cancelled'
           ? 'Rejected'
@@ -2245,12 +2313,13 @@ app.post('/api/applications/verify/:refCode/issue-id-card', async (req, res) => 
       }
     }
 
+    const cleanPhoneInput = typeof phone === 'string' && !phone.includes('•') ? phone.slice(0, 40) : undefined;
     const allowedFormat = ['pdf', 'dual', 'front', 'print'].includes(format) ? format : 'pdf';
     const result = db.issueMemberIdCard({
       refCode,
       photoUrl: savedPhotoUrl,
       city: typeof city === 'string' ? city.slice(0, 120) : undefined,
-      phone: typeof phone === 'string' ? phone.slice(0, 40) : undefined,
+      phone: cleanPhoneInput,
       format: allowedFormat
     });
 
@@ -2382,6 +2451,11 @@ function isImageBufferValid(buffer: Buffer): boolean {
   if (!buffer || buffer.length < 12) return false;
   const isPng = buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
   const isJpg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isGif =
+    buffer[0] === 0x47 &&
+    buffer[1] === 0x49 &&
+    buffer[2] === 0x46 &&
+    buffer[3] === 0x38;
   const isWebp =
     buffer[0] === 0x52 &&
     buffer[1] === 0x49 &&
@@ -2391,7 +2465,7 @@ function isImageBufferValid(buffer: Buffer): boolean {
     buffer[9] === 0x45 &&
     buffer[10] === 0x42 &&
     buffer[11] === 0x50;
-  return isPng || isJpg || isWebp;
+  return isPng || isJpg || isGif || isWebp;
 }
 
 app.get(
@@ -3365,7 +3439,14 @@ app.patch('/api/applications/:id/status', requireAuth(['ADMIN', 'VOLUNTEER_MANAG
 });
 
 app.patch('/api/applications/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
-  const updated = db.updateApplication(req.params.id, req.body);
+  const safePatch = pickAllowed(req.body, [
+    'fullName', 'email', 'phone', 'dateOfBirth', 'gender', 'city', 'address',
+    'educationLevel', 'profession', 'skills', 'previousVolunteerExperience',
+    'whyJoin', 'interestAreas', 'availableDays', 'availableHours',
+    'preferredRole', 'previousOrganization', 'emergencyContactName',
+    'emergencyContactPhone', 'additionalMessage', 'internalNotes', 'status'
+  ]);
+  const updated = db.updateApplication(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Application not found' });
   res.json(updated);
 });
@@ -3397,12 +3478,20 @@ app.get('/api/volunteers', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER'])
   res.json(volunteers);
 });
 
+const VOLUNTEER_ALLOWED_FIELDS = [
+  'fullName', 'email', 'phone', 'city', 'address', 'gender', 'profession',
+  'educationLevel', 'skills', 'assignedRole', 'assignedProgram', 'membershipTier',
+  'status', 'hoursContributed', 'hoursLogged', 'avatar', 'bio', 'notes',
+  'joinedDate', 'idCardPhotoUrl', 'idCardIssued', 'idCardPhotoLocked', 'idCardIssuedAt'
+] as const;
+
 app.post('/api/volunteers', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
-  const { fullName, email } = req.body;
+  const safePayload = pickAllowed<any>(req.body, VOLUNTEER_ALLOWED_FIELDS);
+  const { fullName, email } = safePayload;
   if (!fullName || !email) {
     return res.status(400).json({ error: 'Full name and email are required to register a volunteer.' });
   }
-  const created = db.createVolunteer(req.body);
+  const created = db.createVolunteer(safePayload as any);
   const user = (req as any).user;
   db.logActivity({
     userId: user.userId,
@@ -3418,14 +3507,16 @@ app.post('/api/volunteers', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, r
 });
 
 app.patch('/api/volunteers/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), async (req, res) => {
-  const updated = db.updateVolunteer(req.params.id, req.body);
+  const safePatch = pickAllowed(req.body, VOLUNTEER_ALLOWED_FIELDS);
+  const updated = db.updateVolunteer(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Volunteer not found' });
   const { record } = await syncEntityImageFilename('volunteer', updated.id);
   res.json(record || updated);
 });
 
 app.put('/api/volunteers/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), async (req, res) => {
-  const updated = db.updateVolunteer(req.params.id, req.body);
+  const safePatch = pickAllowed(req.body, VOLUNTEER_ALLOWED_FIELDS);
+  const updated = db.updateVolunteer(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Volunteer not found' });
   const { record } = await syncEntityImageFilename('volunteer', updated.id);
   res.json(record || updated);
@@ -3685,7 +3776,12 @@ app.patch('/api/admin/membership-applications/:id/status', requireAuth(['ADMIN',
 });
 
 app.patch('/api/admin/membership-applications/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
-  const updated = db.updateMembershipApplication(req.params.id, req.body);
+  const safePatch = pickAllowed(req.body, [
+    'fullName', 'email', 'phone', 'city', 'country', 'gender',
+    'institutionOrOrg', 'profession', 'membershipTier', 'preferredCommittee',
+    'engagementMode', 'motivation', 'internalNotes', 'reviewNotes', 'status', 'avatar'
+  ]);
+  const updated = db.updateMembershipApplication(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Membership application not found' });
   res.json(updated);
 });
@@ -3715,12 +3811,20 @@ app.get('/api/admin/members', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER
   res.json(db.getMembers(search, status, tier, committee));
 });
 
+const MEMBER_ALLOWED_FIELDS = [
+  'fullName', 'email', 'phone', 'city', 'country', 'gender',
+  'institutionOrOrg', 'profession', 'membershipTier', 'committee',
+  'engagementMode', 'status', 'avatar', 'notes', 'joinedDate', 'expiryDate',
+  'idCardPhotoUrl', 'idCardIssued', 'idCardPhotoLocked', 'idCardIssuedAt'
+] as const;
+
 app.post('/api/admin/members', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
-  const { fullName, email } = req.body || {};
+  const safePayload = pickAllowed<any>(req.body, MEMBER_ALLOWED_FIELDS);
+  const { fullName, email } = safePayload;
   if (!fullName || !email) {
     return res.status(400).json({ error: 'Full name and email are required to register a member.' });
   }
-  const created = db.createMember(req.body);
+  const created = db.createMember(safePayload as any);
   const user = (req as any).user;
   db.logActivity({
     userId: user.userId,
@@ -3736,13 +3840,15 @@ app.post('/api/admin/members', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req
 });
 
 app.patch('/api/admin/members/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
-  const updated = db.updateMember(req.params.id, req.body);
+  const safePatch = pickAllowed(req.body, MEMBER_ALLOWED_FIELDS);
+  const updated = db.updateMember(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Member not found' });
   res.json(updated);
 });
 
 app.put('/api/admin/members/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
-  const updated = db.updateMember(req.params.id, req.body);
+  const safePatch = pickAllowed(req.body, MEMBER_ALLOWED_FIELDS);
+  const updated = db.updateMember(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Member not found' });
   res.json(updated);
 });
@@ -3767,7 +3873,9 @@ app.delete('/api/admin/members/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER'])
 // 5. Programs
 app.get('/api/programs', (req, res) => {
   const session = getSession(req);
-  const isManager = session && ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR'].includes(session.role);
+  const isManager =
+    session &&
+    ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR'].includes(normalizeRole(session.role));
   const programs = db.getPrograms(!isManager);
   res.json(programs);
 });
@@ -3831,7 +3939,13 @@ app.post('/api/programs', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDI
 });
 
 app.put('/api/programs/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), async (req, res) => {
-  const updated = db.updateProgram(req.params.id, req.body);
+  const safePatch = pickAllowed(req.body, [
+    'title', 'slug', 'category', 'shortDescription', 'fullDescription',
+    'coverImage', 'imageAlt', 'startDate', 'endDate', 'featured', 'status',
+    'applicationStatus', 'applyButtonText', 'applicationStatusNote',
+    'targetAudience', 'curriculumHighlights', 'registrationForm', 'maxParticipants'
+  ]);
+  const updated = db.updateProgram(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Program not found' });
   const { record } = await syncEntityImageFilename('program', updated.id);
   res.json(record || updated);
@@ -4664,7 +4778,9 @@ app.get('/api/event-certificates/:id/pdf', async (req, res) => {
 // 7. News
 app.get('/api/news', (req, res) => {
   const session = getSession(req);
-  const isManager = session && ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER'].includes(session.role);
+  const isManager =
+    session &&
+    ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER'].includes(normalizeRole(session.role));
   const news = db.getNews(!isManager);
   res.json(news);
 });
@@ -4752,13 +4868,19 @@ app.delete('/api/news/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICAT
 // 8. Team
 app.get('/api/team', (req, res) => {
   const session = getSession(req);
-  const isManager = session && ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER'].includes(session.role);
+  const isManager = session && ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER'].includes(normalizeRole(session.role));
   const team = db.getTeam(!isManager);
   res.json(team);
 });
 
+const TEAM_ALLOWED_FIELDS = [
+  'name', 'position', 'department', 'bio', 'email', 'phone',
+  'linkedin', 'twitter', 'photo', 'avatar', 'imageAlt', 'featured', 'active', 'displayOrder'
+] as const;
+
 app.post('/api/team', requireAuth(['ADMIN', 'CONTENT_MANAGER']), async (req, res) => {
-  const member = db.createTeamMember(req.body);
+  const safePayload = pickAllowed<any>(req.body, TEAM_ALLOWED_FIELDS);
+  const member = db.createTeamMember(safePayload as any);
   const { record } = await syncEntityImageFilename('team', member.id);
   res.status(201).json(record || member);
 });
@@ -4783,7 +4905,8 @@ app.put('/api/team/reorder', requireAuth(['ADMIN', 'CONTENT_MANAGER']), (req, re
 });
 
 app.put('/api/team/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER']), async (req, res) => {
-  const updated = db.updateTeamMember(req.params.id, req.body);
+  const safePatch = pickAllowed(req.body, TEAM_ALLOWED_FIELDS);
+  const updated = db.updateTeamMember(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Team member not found' });
   const { record } = await syncEntityImageFilename('team', updated.id);
   res.json(record || updated);
@@ -4799,14 +4922,20 @@ app.get('/api/gallery', (req, res) => {
   res.json(db.getGallery());
 });
 
+const GALLERY_ALLOWED_FIELDS = [
+  'title', 'category', 'description', 'imageUrl', 'image', 'imageAlt', 'eventDate', 'featured', 'tags', 'displayOrder'
+] as const;
+
 app.post('/api/gallery', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER', 'EVENT_COORDINATOR']), async (req, res) => {
-  const item = db.createGalleryItem(req.body);
+  const safePayload = pickAllowed<any>(req.body, GALLERY_ALLOWED_FIELDS);
+  const item = db.createGalleryItem(safePayload as any);
   const { record } = await syncEntityImageFilename('gallery', item.id);
   res.status(201).json(record || item);
 });
 
 app.put('/api/gallery/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER', 'EVENT_COORDINATOR']), async (req, res) => {
-  const updated = db.updateGalleryItem(req.params.id, req.body || {});
+  const safePatch = pickAllowed(req.body, GALLERY_ALLOWED_FIELDS);
+  const updated = db.updateGalleryItem(req.params.id, safePatch);
   if (!updated) {
     return res.status(404).json({ error: 'Gallery item not found' });
   }
@@ -4836,7 +4965,7 @@ app.get('/api/faqs', (req, res) => {
   const session = getSession(req);
   const isManager =
     session &&
-    ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER'].includes(session.role);
+    ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER'].includes(normalizeRole(session.role));
   res.json(db.getFaqs(!isManager));
 });
 
@@ -4954,7 +5083,7 @@ app.delete('/api/faqs/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICAT
 });
 
 // 10. Contact & Support Widget Inquiries (Structured Helpdesk Queue)
-app.post(['/api/contact', '/api/contacts', '/api/support-widget'], (req, res) => {
+app.post(['/api/contact', '/api/contacts', '/api/support-widget'], publicIntakeLimiter, (req, res) => {
   const { name, email, phone, whatsapp, source, channel, subject, message, priority, sessionId } = req.body || {};
   const cleanName = typeof name === 'string' ? name.trim() : '';
   const cleanEmail = typeof email === 'string' ? email.trim() : '';
@@ -5550,6 +5679,9 @@ function savePaymentProofRasterImage(
 
   if (buffer.length > 5 * 1024 * 1024) {
     return { ok: false, status: 413, error: 'Screenshot exceeds the 5MB maximum size limit.' };
+  }
+  if (!isImageBufferValid(buffer)) {
+    return { ok: false, status: 400, error: 'Payment proof signature does not match a valid PNG, JPG, or WEBP image.' };
   }
 
   const publicUploadsDir = path.join(process.cwd(), 'public', 'uploads');
@@ -6530,7 +6662,7 @@ app.get('/api/support-ai/history', (req, res) => {
   });
 });
 
-app.post('/api/support-ai/chat', async (req, res) => {
+app.post('/api/support-ai/chat', supportChatLimiter, async (req, res) => {
   try {
     const { sessionId, message } = req.body || {};
     const cleanSession = typeof sessionId === 'string' ? sessionId.trim() : '';
@@ -6580,12 +6712,18 @@ app.post('/api/support-ai/chat', async (req, res) => {
       : lower.includes('resource_exhausted') || lower.includes('429')
       ? 429
       : 500;
-    res.status(statusCode).json({ error: rawMsg });
+    const clientMsg =
+      statusCode === 503
+        ? 'AI Assistant is temporarily unavailable.'
+        : statusCode === 429
+        ? 'AI Assistant is busy right now. Please try again shortly.'
+        : safeErrorMessage(err, 'AI Assistant could not respond right now.');
+    res.status(statusCode).json({ error: clientMsg });
   }
 });
 
 // Public Visitor: Request Live Human Coordinator Handoff (requires name before starting)
-app.post('/api/support-live/handoff', (req, res) => {
+app.post('/api/support-live/handoff', supportChatLimiter, (req, res) => {
   const { sessionId, name, email, whatsapp, message } = req.body || {};
   const cleanSession = typeof sessionId === 'string' ? sessionId.trim() : '';
   if (!cleanSession || cleanSession.length > 100 || !/^[a-zA-Z0-9_-]{6,100}$/.test(cleanSession)) {
@@ -6625,7 +6763,7 @@ app.post('/api/support-live/handoff', (req, res) => {
 });
 
 // Public Visitor: Send Live Message to Human Coordinator (server-side name enforced)
-app.post('/api/support-live/visitor-message', (req, res) => {
+app.post('/api/support-live/visitor-message', supportChatLimiter, (req, res) => {
   const { sessionId, text, name, email, whatsapp } = req.body || {};
   const cleanSession = typeof sessionId === 'string' ? sessionId.trim() : '';
   const cleanText = typeof text === 'string' ? text.trim() : '';
@@ -7139,7 +7277,7 @@ app.post('/api/send-email', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_
   } catch (err: any) {
     return res.status(500).json({
       success: false,
-      error: err?.message || 'Internal server error while sending email.'
+      error: safeErrorMessage(err, 'Internal server error while sending email.')
     });
   }
 });
@@ -7336,6 +7474,9 @@ app.post('/api/upload', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTEER_MANA
       if (buffer.length > 5 * 1024 * 1024) {
         return res.status(413).json({ error: 'Image size exceeds 5MB maximum limit.' });
       }
+      if (!isImageBufferValid(buffer)) {
+        return res.status(400).json({ error: 'Uploaded file signature does not match PNG, JPG, WEBP, or GIF.' });
+      }
 
       const rawSuggested = typeof suggestedName === 'string' ? suggestedName.trim() : '';
       const rawEntityTitle = typeof entityTitle === 'string' ? entityTitle.trim() : '';
@@ -7420,7 +7561,7 @@ app.post('/api/media/sync-names', requireAuth(['ADMIN', 'CONTENT_MANAGER']), asy
     });
     res.json({ ok: true, ...result });
   } catch (err: any) {
-    res.status(500).json({ ok: false, error: err?.message || 'Failed to sync image filenames.' });
+    res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Failed to sync image filenames.') });
   }
 });
 
@@ -7503,7 +7644,7 @@ app.get('/api/analytics/realtime', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'C
     });
     res.json(insights);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: safeErrorMessage(err, 'Failed to fetch realtime analytics.') });
   }
 });
 
@@ -7564,7 +7705,7 @@ app.get('/api/analytics/export', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'CON
     res.setHeader('Content-Disposition', `attachment; filename="nexgen-analytics-${range}.csv"`);
     res.send('\uFEFF' + lines.join('\r\n'));
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: safeErrorMessage(err, 'Failed to export analytics.') });
   }
 });
 
@@ -7633,7 +7774,7 @@ app.post('/api/system/database-connect', requireAuth(['SUPER_ADMIN']), async (re
     }
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, message: safeErrorMessage(err, 'MongoDB connection failed.') });
   }
 });
 
@@ -7652,7 +7793,7 @@ app.post('/api/system/database-sync', requireAuth(['SUPER_ADMIN']), async (req, 
     });
     res.json({ success: true, message: 'Data synchronization to MongoDB triggered successfully.' });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: safeErrorMessage(err, 'Database sync failed.') });
   }
 });
 
@@ -7678,7 +7819,7 @@ app.post('/api/system/database-pull', requireAuth(['SUPER_ADMIN']), async (req, 
     });
     res.json({ success: true, message: 'Successfully pulled & hydrated latest collections from MongoDB.' });
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message || 'Pull from MongoDB failed.' });
+    res.status(500).json({ success: false, message: safeErrorMessage(err, 'Pull from MongoDB failed.') });
   }
 });
 
@@ -7967,7 +8108,7 @@ app.post('/api/system/database/snapshots', requireAuth(['SUPER_ADMIN']), (req, r
     });
     res.status(201).json({ success: true, snapshot });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Failed to create snapshot.' });
+    res.status(500).json({ success: false, error: safeErrorMessage(err, 'Failed to create snapshot.') });
   }
 });
 
@@ -7979,7 +8120,7 @@ app.get('/api/system/database/snapshots/:filename/download', requireAuth(['SUPER
     res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filename)}"`);
     res.send(jsonContent);
   } catch (err: any) {
-    res.status(404).json({ error: err.message || 'Snapshot not found.' });
+    res.status(404).json({ error: safeErrorMessage(err, 'Snapshot not found.') });
   }
 });
 
@@ -8031,7 +8172,7 @@ app.get('/api/system/database/diagnostics', requireAuth(['SUPER_ADMIN']), async 
     const diskStats = db.getDatabaseDiskStats();
     res.json({ mongoDiagnostics, integrity, diskStats });
   } catch (err: any) {
-    res.status(500).json({ error: err.message || 'Diagnostics failed.' });
+    res.status(500).json({ error: safeErrorMessage(err, 'Diagnostics failed.') });
   }
 });
 
@@ -8053,7 +8194,7 @@ app.post('/api/system/database/rebuild-indexes', requireAuth(['SUPER_ADMIN']), a
     });
     res.json({ success: true, ...result });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: safeErrorMessage(err, 'Failed to rebuild indexes.') });
   }
 });
 
@@ -8100,7 +8241,7 @@ app.post('/api/system/database-purge-mock', requireAuth(['SUPER_ADMIN']), async 
     const result = await db.purgeMockData();
     res.json(result);
   } catch (err: any) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(500).json({ success: false, message: safeErrorMessage(err, 'Failed to purge mock data.') });
   }
 });
 
@@ -8322,6 +8463,16 @@ app.post('/api/admin/chat/upload', requireAuth(ALL_STAFF_ROLES), async (req, res
     if (!CHAT_ALLOWED_EXTENSIONS.has(ext) || mimeType.includes('svg') || mimeType.includes('html') || mimeType.includes('javascript')) {
       return res.status(400).json({ success: false, error: 'Unsupported or unsafe file type.' });
     }
+    if (CHAT_IMAGE_MIME_SET.has(mimeType) || ['.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(ext)) {
+      if (!isImageBufferValid(buffer)) {
+        return res.status(400).json({ success: false, error: 'Image file signature verification failed.' });
+      }
+    }
+    if (ext === '.pdf' || mimeType === 'application/pdf') {
+      if (buffer.length < 5 || buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return res.status(400).json({ success: false, error: 'PDF file signature verification failed.' });
+      }
+    }
 
     if (!fs.existsSync(CHAT_ATTACHMENTS_DIR)) {
       fs.mkdirSync(CHAT_ATTACHMENTS_DIR, { recursive: true });
@@ -8350,7 +8501,7 @@ app.post('/api/admin/chat/upload', requireAuth(ALL_STAFF_ROLES), async (req, res
 
     res.status(201).json({ success: true, attachment });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message || 'Attachment upload failed.' });
+    res.status(500).json({ success: false, error: safeErrorMessage(err, 'Attachment upload failed.') });
   }
 });
 
@@ -8470,10 +8621,15 @@ app.get('/api/short-links', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICAT
   res.json({ shortLinks: db.getShortLinks() });
 });
 
+const SHORT_LINK_ALLOWED_FIELDS = [
+  'code', 'targetUrl', 'title', 'status', 'expiresAt', 'utmSource', 'utmMedium', 'utmCampaign'
+] as const;
+
 app.post('/api/short-links', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER']), (req, res) => {
   const user = (req as any).user;
+  const safePayload = pickAllowed<any>(req.body, SHORT_LINK_ALLOWED_FIELDS);
   const result = db.createShortLink({
-    ...req.body,
+    ...(safePayload as any),
     createdBy: user.userId,
     createdByName: user.name
   });
@@ -8493,7 +8649,8 @@ app.post('/api/short-links', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICA
 });
 
 app.put('/api/short-links/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER']), (req, res) => {
-  const result = db.updateShortLink(req.params.id, req.body);
+  const safePatch = pickAllowed(req.body, SHORT_LINK_ALLOWED_FIELDS);
+  const result = db.updateShortLink(req.params.id, safePatch);
   if (!result.ok) {
     return res.status(400).json({ error: result.error });
   }
@@ -8516,7 +8673,7 @@ app.get('/api/program-registrations', requireAuth(['ADMIN', 'CONTENT_MANAGER', '
   res.json({ registrations: db.getProgramRegistrations() });
 });
 
-app.post('/api/programs/:id/register', (req, res) => {
+app.post('/api/programs/:id/register', publicIntakeLimiter, (req, res) => {
   const programId = req.params.id;
   const program = db.getProgramBySlugOrId(programId);
   if (!program) {
@@ -9077,7 +9234,7 @@ async function startServer() {
           'Cache-Control': 'no-store, no-cache, must-revalidate'
         }).send(html);
       } catch (err: any) {
-        res.status(500).send('Internal Server Error: ' + err.message);
+        res.status(500).send(safeErrorMessage(err, 'Internal Server Error'));
       }
     });
   }
@@ -9191,45 +9348,87 @@ async function startServer() {
     }
   });
 
-  adminChatWss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, session: AuthSession) => {
+  adminChatWss.on('connection', (ws: WebSocket, _req: http.IncomingMessage, initialSession: AuthSession | null) => {
     wsAliveMap.set(ws, true);
     ws.on('pong', () => {
       wsAliveMap.set(ws, true);
     });
 
-    if (!adminChatSocketsByUser.has(session.userId)) {
-      adminChatSocketsByUser.set(session.userId, new Set());
-    }
-    adminChatSocketsByUser.get(session.userId)!.add(ws);
+    let activeSession: AuthSession | null = initialSession;
+    let authTimeout: ReturnType<typeof setTimeout> | null = null;
 
-    safeWsSend(ws, {
-      type: 'chat:connected',
-      userId: session.userId,
-      onlineUserIds: Array.from(getOnlineAdminChatUserIds())
-    });
-    broadcastAdminChatPresence();
+    const activateAdminChatSocket = (sess: AuthSession) => {
+      if (!adminChatSocketsByUser.has(sess.userId)) {
+        adminChatSocketsByUser.set(sess.userId, new Set());
+      }
+      adminChatSocketsByUser.get(sess.userId)!.add(ws);
+
+      safeWsSend(ws, {
+        type: 'chat:connected',
+        userId: sess.userId,
+        onlineUserIds: Array.from(getOnlineAdminChatUserIds())
+      });
+      broadcastAdminChatPresence();
+    };
+
+    if (activeSession) {
+      activateAdminChatSocket(activeSession);
+    } else {
+      // Allow post-upgrade first-frame token authentication so JWTs never appear in URL query strings
+      authTimeout = setTimeout(() => {
+        if (!activeSession) {
+          try {
+            ws.close(1008, 'Authentication timeout');
+          } catch {}
+        }
+      }, 5000);
+    }
 
     ws.on('message', (raw) => {
       try {
         wsAliveMap.set(ws, true);
         const data = JSON.parse(raw.toString());
+
+        if (!activeSession) {
+          if (data?.type !== 'auth' || typeof data.token !== 'string') {
+            ws.close(1008, 'Authentication required');
+            return;
+          }
+          const candidate = verifyToken(data.token.trim());
+          const userRecord = candidate ? db.getUserById(candidate.userId) : null;
+          const expectedTv = candidate ? db.getUserTokenVersion(candidate.userId) : 0;
+          const roleNorm = normalizeRole(candidate?.role);
+          const allowed = ALL_STAFF_ROLES.map(r => normalizeRole(r));
+          if (!candidate || !userRecord || Number(candidate.tv || 0) !== expectedTv || !allowed.includes(roleNorm)) {
+            ws.close(1008, 'Unauthorized');
+            return;
+          }
+          if (authTimeout) {
+            clearTimeout(authTimeout);
+            authTimeout = null;
+          }
+          activeSession = candidate;
+          activateAdminChatSocket(candidate);
+          return;
+        }
+
         if (data?.type === 'ping' || data?.type === 'heartbeat') {
           safeWsSend(ws, { type: 'pong' });
           return;
         }
         if (data?.type === 'chat:typing' && typeof data.roomId === 'string') {
           const room = db.getAdminChatRoomById(data.roomId);
-          if (room && db.canUserAccessAdminChatRoom(room, session.userId)) {
+          if (room && db.canUserAccessAdminChatRoom(room, activeSession.userId)) {
             broadcastAdminChatToRoomMembers(
               room,
               {
                 type: 'chat:typing',
                 roomId: room.id,
-                userId: session.userId,
-                userName: session.name,
+                userId: activeSession.userId,
+                userName: activeSession.name,
                 isTyping: Boolean(data.isTyping)
               },
-              session.userId
+              activeSession.userId
             );
           }
         }
@@ -9237,11 +9436,16 @@ async function startServer() {
     });
 
     const cleanup = () => {
-      const set = adminChatSocketsByUser.get(session.userId);
+      if (authTimeout) {
+        clearTimeout(authTimeout);
+        authTimeout = null;
+      }
+      if (!activeSession) return;
+      const set = adminChatSocketsByUser.get(activeSession.userId);
       if (set) {
         set.delete(ws);
         if (set.size === 0) {
-          adminChatSocketsByUser.delete(session.userId);
+          adminChatSocketsByUser.delete(activeSession.userId);
         }
       }
       broadcastAdminChatPresence();
@@ -9275,23 +9479,34 @@ async function startServer() {
       const parsedUrl = new URL(request.url || '/', 'http://localhost');
 
       if (parsedUrl.pathname === '/ws/admin-chat') {
-        const cookies = parseCookies(request.headers.cookie);
-        const queryToken = parsedUrl.searchParams.get('token') || undefined;
-        const authHeader = typeof request.headers.authorization === 'string' && request.headers.authorization.startsWith('Bearer ')
-          ? request.headers.authorization.slice(7).trim()
-          : undefined;
-        const session = verifyToken(queryToken) || verifyToken(authHeader) || verifyToken(cookies['ng_session']);
-        const userRecord = session ? db.getUserById(session.userId) : null;
-        const expectedTv = session ? db.getUserTokenVersion(session.userId) : 0;
-        const roleNorm = normalizeRole(session?.role);
-        const allowed = ALL_STAFF_ROLES.map(r => normalizeRole(r));
-        if (!session || !userRecord || (session.tv || 1) !== expectedTv || !allowed.includes(roleNorm)) {
+        if (parsedUrl.searchParams.has('token')) {
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
           return;
         }
+        const cookies = parseCookies(request.headers.cookie);
+        const authHeader = typeof request.headers.authorization === 'string' && request.headers.authorization.startsWith('Bearer ')
+          ? request.headers.authorization.slice(7).trim()
+          : undefined;
+        const rawCredential = authHeader || cookies['ng_session'];
+        let verifiedSession: AuthSession | null = null;
+
+        if (rawCredential) {
+          const session = verifyToken(rawCredential);
+          const userRecord = session ? db.getUserById(session.userId) : null;
+          const expectedTv = session ? db.getUserTokenVersion(session.userId) : 0;
+          const roleNorm = normalizeRole(session?.role);
+          const allowed = ALL_STAFF_ROLES.map(r => normalizeRole(r));
+          if (!session || !userRecord || Number(session.tv || 0) !== expectedTv || !allowed.includes(roleNorm)) {
+            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+            socket.destroy();
+            return;
+          }
+          verifiedSession = session;
+        }
+
         adminChatWss.handleUpgrade(request, socket, head, (ws) => {
-          adminChatWss.emit('connection', ws, request, session);
+          adminChatWss.emit('connection', ws, request, verifiedSession);
         });
         return;
       }
@@ -9307,15 +9522,21 @@ async function startServer() {
 
       const role = parsedUrl.searchParams.get('role') || 'visitor';
       if (role === 'agent') {
+        if (parsedUrl.searchParams.has('token')) {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          socket.destroy();
+          return;
+        }
         const cookies = parseCookies(request.headers.cookie);
-        const queryToken = parsedUrl.searchParams.get('token') || undefined;
         const authHeader = typeof request.headers.authorization === 'string' && request.headers.authorization.startsWith('Bearer ')
           ? request.headers.authorization.slice(7).trim()
           : undefined;
-        const session = verifyToken(queryToken) || verifyToken(authHeader) || verifyToken(cookies['ng_session']);
+        const session = verifyToken(authHeader) || verifyToken(cookies['ng_session']);
+        const userRecord = session ? db.getUserById(session.userId) : null;
+        const expectedTv = session ? db.getUserTokenVersion(session.userId) : 0;
         const roleNorm = normalizeRole(session?.role);
         const allowed = SUPPORT_AGENT_ROLES.map(r => normalizeRole(r));
-        if (!session || (roleNorm !== 'SUPER_ADMIN' && !allowed.includes(roleNorm))) {
+        if (!session || !userRecord || Number(session.tv || 0) !== expectedTv || (roleNorm !== 'SUPER_ADMIN' && !allowed.includes(roleNorm))) {
           socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
           socket.destroy();
           return;

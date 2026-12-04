@@ -1,7 +1,9 @@
 import express, { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { db } from './db.ts';
+import { getSessionSecret } from './sessionSecret.ts';
 import { EventCertificate, Meeting } from '../src/types.ts';
 
 export const meetingsRouter = express.Router();
@@ -10,6 +12,87 @@ export const meetingsRouter = express.Router();
 const JITSI_DOMAIN = (process.env.JITSI_DOMAIN || 'meet.nexgencouncil.bond')
   .replace(/^https?:\/\//, '')
   .replace(/\/$/, '');
+
+const MEETING_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface MeetingTokenPayload {
+  typ: 'meeting';
+  kind: 'participant' | 'waiting';
+  meetingId: string;
+  participantId: string;
+  identity: string;
+  role: string;
+  iat: number;
+  exp: number;
+}
+
+function signMeetingToken(params: {
+  kind: 'participant' | 'waiting';
+  meetingId: string;
+  participantId: string;
+  identity: string;
+  role: string;
+}): string {
+  const now = Date.now();
+  const payload: MeetingTokenPayload = {
+    typ: 'meeting',
+    kind: params.kind,
+    meetingId: params.meetingId,
+    participantId: params.participantId,
+    identity: params.identity,
+    role: params.role,
+    iat: now,
+    exp: now + MEETING_TOKEN_TTL_MS
+  };
+  const data = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', `${getSessionSecret()}:meeting`)
+    .update(data)
+    .digest('base64url');
+  return `${data}.${sig}`;
+}
+
+function verifyMeetingToken(token?: string): MeetingTokenPayload | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [data, signature] = parts;
+  if (!data || !signature) return null;
+  const expected = crypto
+    .createHmac('sha256', `${getSessionSecret()}:meeting`)
+    .update(data)
+    .digest('base64url');
+  const sigBuf = Buffer.from(signature);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf-8')) as MeetingTokenPayload;
+    if (payload.typ !== 'meeting' || !payload.meetingId || !payload.identity || !payload.exp) return null;
+    if (payload.exp < Date.now()) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+function extractMeetingToken(req: Request): string | undefined {
+  const headerToken = req.headers['x-meeting-token'];
+  if (typeof headerToken === 'string' && headerToken.trim()) return headerToken.trim();
+  if (typeof req.query?.token === 'string' && req.query.token.trim()) return req.query.token.trim();
+  if (typeof req.body?.token === 'string' && req.body.token.trim()) return req.body.token.trim();
+  if (typeof req.body?.meetingToken === 'string' && req.body.meetingToken.trim()) {
+    return req.body.meetingToken.trim();
+  }
+  return undefined;
+}
+
+function redactParticipantForViewer(p: any, isModerator: boolean) {
+  if (isModerator) return p;
+  const { email: _email, eventRegistrationCode: _code, ...rest } = p || {};
+  return rest;
+}
 
 // Strictly prevent caching or search engine indexing on all private meeting API endpoints
 meetingsRouter.use((_req, res, next) => {
@@ -74,6 +157,7 @@ interface RoomSubscriber {
   res: Response;
   identity: string;
   isHost: boolean;
+  isWaiting?: boolean;
 }
 
 interface ParticipantMediaState {
@@ -289,6 +373,14 @@ function broadcastRoomEvent(meetingId: string, event: { type: string; [key: stri
   };
 
   for (const sub of Array.from(subs)) {
+    // Restrict waiting-lobby subscribers from receiving in-room chat/whiteboard/media updates
+    if (
+      sub.isWaiting &&
+      event.type !== 'meeting_ended' &&
+      event.type !== 'admission_updated'
+    ) {
+      continue;
+    }
     sendSseEvent(sub.res, payload);
   }
 }
@@ -333,39 +425,125 @@ function isMeetingModerator(user: any, meeting: Meeting): boolean {
   );
 }
 
-function getActorIdentity(req: Request): string {
-  const headerId = req.headers['x-meeting-identity'];
-  if (typeof headerId === 'string' && headerId.trim()) return headerId.trim();
-  if (typeof req.body?.actorIdentity === 'string' && req.body.actorIdentity.trim()) {
-    return req.body.actorIdentity.trim();
-  }
-  if (typeof req.query?.identity === 'string' && req.query.identity.trim()) {
-    return req.query.identity.trim();
-  }
-  return '';
+interface AuthorizedMeetingActor {
+  authorized: boolean;
+  isModerator: boolean;
+  isStaff: boolean;
+  isWaiting: boolean;
+  actorIdentity: string;
+  actorName: string;
+  participantRecord?: ReturnType<typeof db.getMeetingParticipants>[number];
 }
 
-function isRoomHostOrCoHost(req: Request, meeting: Meeting): { authorized: boolean; actorName: string } {
+function authorizeMeetingActor(
+  req: Request,
+  meeting: Meeting,
+  options: { allowWaiting?: boolean } = {}
+): AuthorizedMeetingActor {
   const user = (req as any).user;
   if (isMeetingModerator(user, meeting)) {
-    return { authorized: true, actorName: user.name || user.username || 'Host' };
+    return {
+      authorized: true,
+      isModerator: true,
+      isStaff: true,
+      isWaiting: false,
+      actorIdentity: user.userId,
+      actorName: user.name || user.username || 'Host'
+    };
   }
-  const actorIdentity = getActorIdentity(req);
-  if (!actorIdentity) return { authorized: false, actorName: '' };
+
+  const rawToken = extractMeetingToken(req);
+  const tokenPayload = verifyMeetingToken(rawToken);
+  if (tokenPayload && tokenPayload.meetingId === meeting.id) {
+    const participants = db.getMeetingParticipants(meeting.id);
+    const record = participants.find(
+      p => p.id === tokenPayload.participantId || p.identity === tokenPayload.identity
+    );
+    const runtime = getRuntimeState(meeting.id);
+    const canonicalIdentity = record?.identity || tokenPayload.identity;
+    const isRejected =
+      !record ||
+      record.admissionStatus === 'rejected' ||
+      runtime.kickedIdentities.has(canonicalIdentity) ||
+      runtime.kickedIdentities.has(record.id);
+
+    if (!isRejected && record) {
+      if (record.admissionStatus === 'admitted') {
+        const isMod = record.role === 'host' || record.role === 'co-host';
+        return {
+          authorized: true,
+          isModerator: isMod,
+          isStaff: false,
+          isWaiting: false,
+          actorIdentity: canonicalIdentity,
+          actorName: record.displayName || 'Participant',
+          participantRecord: record
+        };
+      }
+      if (options.allowWaiting && record.admissionStatus === 'waiting') {
+        return {
+          authorized: true,
+          isModerator: false,
+          isStaff: false,
+          isWaiting: true,
+          actorIdentity: canonicalIdentity,
+          actorName: record.displayName || 'Participant',
+          participantRecord: record
+        };
+      }
+    }
+  }
+
+  if (isAuthenticatedStaff(user)) {
+    return {
+      authorized: true,
+      isModerator: false,
+      isStaff: true,
+      isWaiting: false,
+      actorIdentity: user.userId,
+      actorName: user.name || user.username || 'Staff'
+    };
+  }
+
+  return {
+    authorized: false,
+    isModerator: false,
+    isStaff: false,
+    isWaiting: false,
+    actorIdentity: '',
+    actorName: ''
+  };
+}
+
+function isRoomHostOrCoHost(req: Request, meeting: Meeting): { authorized: boolean; actorName: string; actorIdentity: string } {
+  const user = (req as any).user;
+  if (isMeetingModerator(user, meeting)) {
+    return { authorized: true, actorName: user.name || user.username || 'Host', actorIdentity: user.userId };
+  }
+
+  const rawToken = extractMeetingToken(req);
+  const tokenPayload = verifyMeetingToken(rawToken);
+  if (!tokenPayload || tokenPayload.meetingId !== meeting.id || tokenPayload.kind !== 'participant') {
+    return { authorized: false, actorName: '', actorIdentity: '' };
+  }
 
   const record = db
     .getMeetingParticipants(meeting.id)
     .find(
       p =>
-        (p.identity === actorIdentity || p.id === actorIdentity || p.userId === actorIdentity) &&
+        (p.id === tokenPayload.participantId || p.identity === tokenPayload.identity) &&
         p.admissionStatus === 'admitted' &&
         p.connectionStatus !== 'disconnected'
     );
 
   if (record && (record.role === 'host' || record.role === 'co-host')) {
-    return { authorized: true, actorName: record.displayName || 'Co-Host' };
+    return {
+      authorized: true,
+      actorName: record.displayName || 'Co-Host',
+      actorIdentity: record.identity || record.id
+    };
   }
-  return { authorized: false, actorName: '' };
+  return { authorized: false, actorName: '', actorIdentity: '' };
 }
 
 // Periodic keepalive ping so reverse proxies (Nginx/Cloudflare) never idle-close SSE streams
@@ -523,7 +701,34 @@ meetingsRouter.patch('/meetings/:id', (req: Request, res: Response) => {
     return res.status(403).json({ error: 'Only the meeting host or administrator can modify meeting details.' });
   }
 
-  const patchUpdates = { ...(req.body || {}) };
+  const rawBody = req.body && typeof req.body === 'object' ? req.body : {};
+  const allowedPatchFields = [
+    'title',
+    'description',
+    'scheduledStart',
+    'scheduledEnd',
+    'password',
+    'hasPassword',
+    'waitingRoomEnabled',
+    'screenShareEnabled',
+    'startWithAudioMuted',
+    'startWithVideoMuted',
+    'maxParticipants',
+    'isLocked',
+    'status',
+    'linkWithEvent',
+    'linkedEventId',
+    'linkedEventTitle',
+    'requireEventRegistration',
+    'minAttendanceMinutes',
+    'autoIssueCertificateOnAttendance'
+  ];
+  const patchUpdates: Record<string, any> = {};
+  for (const field of allowedPatchFields) {
+    if (Object.prototype.hasOwnProperty.call(rawBody, field) && rawBody[field] !== undefined) {
+      patchUpdates[field] = rawBody[field];
+    }
+  }
   if (patchUpdates.maxParticipants !== undefined) {
     patchUpdates.maxParticipants = clampMaxParticipants(
       patchUpdates.maxParticipants,
@@ -712,10 +917,14 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
     'Guest Participant'
   ).trim();
   const finalEmail = (matchedRegistration?.email || dbUser?.email || email || '').trim();
+  const rawGuestPid =
+    typeof participantId === 'string' && /^guest_[a-zA-Z0-9_-]{4,80}$/.test(participantId.trim())
+      ? participantId.trim()
+      : '';
   const identity =
     user?.userId ||
-    participantId ||
-    (matchedRegistration ? `reg_${matchedRegistration.id}` : `guest_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    rawGuestPid ||
+    (matchedRegistration ? `reg_${matchedRegistration.id}` : `guest_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`);
 
   const allParticipants = db.getMeetingParticipants(meeting.id);
   const existingParticipant = allParticipants.find(
@@ -767,6 +976,14 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
 
       broadcastRoomEvent(meeting.id, { type: 'waiting_updated' });
 
+      const waitingToken = signMeetingToken({
+        kind: 'waiting',
+        meetingId: meeting.id,
+        participantId: pRecord.id,
+        identity,
+        role: 'participant'
+      });
+
       return res.json({
         waitingRoom: true,
         participantId: pRecord.id,
@@ -774,14 +991,20 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
         displayName: finalDisplayName,
         email: finalEmail,
         eventRegistrationCode: matchedRegistration?.registrationCode,
+        meetingToken: waitingToken,
         meeting: toPublicMeeting(meeting)
       });
     }
   }
 
+  const verifiedCallerToken = verifyMeetingToken(extractMeetingToken(req));
+  const hasVerifiedCohostToken =
+    verifiedCallerToken &&
+    verifiedCallerToken.meetingId === meeting.id &&
+    verifiedCallerToken.identity === identity;
   const resolvedRole = isHost
     ? 'host'
-    : existingParticipant?.role === 'co-host'
+    : existingParticipant?.role === 'co-host' && (hasVerifiedCohostToken || isAuthenticatedStaff(user))
     ? 'co-host'
     : 'participant';
 
@@ -806,6 +1029,13 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
   broadcastRoomEvent(meeting.id, { type: 'participants_updated' });
 
   const jitsiConfig = buildJitsiSessionConfig(meeting);
+  const meetingToken = signMeetingToken({
+    kind: 'participant',
+    meetingId: meeting.id,
+    participantId: pRecord.id,
+    identity,
+    role: resolvedRole
+  });
 
   res.json({
     meeting: toPublicMeeting(meeting),
@@ -815,6 +1045,7 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
     displayName: finalDisplayName,
     email: finalEmail,
     eventRegistrationCode: matchedRegistration?.registrationCode,
+    meetingToken,
     ...jitsiConfig
   });
 });
@@ -960,15 +1191,24 @@ meetingsRouter.get('/meetings/:id/admission-status', (req: Request, res: Respons
     return res.status(404).json({ error: 'Meeting not found' });
   }
 
+  const rawToken = extractMeetingToken(req);
+  const verifiedToken = verifyMeetingToken(rawToken);
+  const staffUser = (req as any).user;
+  const staffAuthed = isAuthenticatedStaff(staffUser);
+
+  if (!staffAuthed && (!verifiedToken || verifiedToken.meetingId !== meeting.id)) {
+    return res.status(401).json({ error: 'Valid meeting access token is required.' });
+  }
+
   if (meeting.status === 'Ended' || meeting.status === 'Cancelled') {
     return res.json({ admissionStatus: 'ended', meeting: toPublicMeeting(meeting) });
   }
 
-  const participantId = typeof req.query.participantId === 'string' ? req.query.participantId : '';
-  const identity = typeof req.query.identity === 'string' ? req.query.identity : '';
+  const lookupPid = verifiedToken?.participantId || (typeof req.query.participantId === 'string' ? req.query.participantId : '');
+  const lookupIdentity = verifiedToken?.identity || (typeof req.query.identity === 'string' ? req.query.identity : '');
 
   const p = db.getMeetingParticipants(meeting.id).find(
-    item => item.id === participantId || item.identity === identity
+    item => item.id === lookupPid || item.identity === lookupIdentity
   );
 
   if (!p) {
@@ -977,12 +1217,20 @@ meetingsRouter.get('/meetings/:id/admission-status', (req: Request, res: Respons
 
   if (p.admissionStatus === 'admitted') {
     const jitsiConfig = buildJitsiSessionConfig(meeting);
+    const participantToken = signMeetingToken({
+      kind: 'participant',
+      meetingId: meeting.id,
+      participantId: p.id,
+      identity: p.identity || p.id,
+      role: p.role || 'participant'
+    });
     return res.json({
       admissionStatus: 'admitted',
       meeting: toPublicMeeting(meeting),
       role: p.role,
       displayName: p.displayName,
       identity: p.identity || p.id,
+      meetingToken: participantToken,
       ...jitsiConfig
     });
   }
@@ -1086,7 +1334,12 @@ meetingsRouter.post('/meetings/:id/hand', (req: Request, res: Response) => {
   const meeting = db.getMeetingById(req.params.id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
-  const { identity, displayName, raised, lowerAll } = req.body || {};
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(403).json({ error: 'Join the meeting before updating hand state.' });
+  }
+
+  const { raised, lowerAll } = req.body || {};
   const state = getRuntimeState(meeting.id);
 
   if (lowerAll) {
@@ -1096,14 +1349,14 @@ meetingsRouter.post('/meetings/:id/hand', (req: Request, res: Response) => {
     }
     state.raisedHands.clear();
   } else {
-    const key = String(identity || '').trim();
+    const key = auth.actorIdentity;
     if (!key) {
       return res.status(400).json({ error: 'Participant identity is required' });
     }
     if (raised) {
       state.raisedHands.set(key, {
         identity: key,
-        displayName: String(displayName || 'Participant').trim(),
+        displayName: auth.actorName || 'Participant',
         raisedAt: Date.now()
       });
     } else {
@@ -1250,8 +1503,13 @@ meetingsRouter.post('/meetings/:id/media-state', (req: Request, res: Response) =
   const meeting = db.getMeetingById(req.params.id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
-  const { identity, audioMuted, videoMuted } = req.body || {};
-  const key = String(identity || getActorIdentity(req) || '').trim();
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(403).json({ error: 'Join the meeting before updating media state.' });
+  }
+
+  const { audioMuted, videoMuted } = req.body || {};
+  const key = auth.actorIdentity;
   if (!key) {
     return res.status(400).json({ error: 'Participant identity is required' });
   }
@@ -1561,13 +1819,15 @@ meetingsRouter.post('/meetings/:id/leave', (req: Request, res: Response) => {
   const meeting = db.getMeetingById(req.params.id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
-  const { identity, participantId } = req.body || {};
-  const headerIdentity =
-    typeof req.headers['x-meeting-identity'] === 'string' ? req.headers['x-meeting-identity'].trim() : '';
+  const auth = authorizeMeetingActor(req, meeting, { allowWaiting: true });
+  if (!auth.authorized) {
+    return res.status(403).json({ error: 'Valid meeting session is required.' });
+  }
+
   const user = (req as any).user;
   const keys = Array.from(
     new Set(
-      [user?.userId, identity, headerIdentity, participantId]
+      [auth.actorIdentity, auth.participantRecord?.id, user?.userId]
         .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
         .map(k => k.trim())
     )
@@ -1629,9 +1889,13 @@ meetingsRouter.get('/meetings/:id/events', (req: Request, res: Response) => {
     return res.status(404).json({ error: 'Meeting not found' });
   }
 
-  const identity = typeof req.query.identity === 'string' ? req.query.identity.trim() : '';
-  const user = (req as any).user;
-  const isHost = isMeetingModerator(user, meeting);
+  const auth = authorizeMeetingActor(req, meeting, { allowWaiting: true });
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Authentication or meeting token required.' });
+  }
+
+  const identity = auth.actorIdentity;
+  const isHost = auth.isModerator;
 
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1639,7 +1903,7 @@ meetingsRouter.get('/meetings/:id/events', (req: Request, res: Response) => {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
-  const subscriber: RoomSubscriber = { res, identity, isHost };
+  const subscriber: RoomSubscriber = { res, identity, isHost, isWaiting: auth.isWaiting };
   let subs = roomSubscribers.get(meeting.id);
   if (!subs) {
     subs = new Set();
@@ -1652,9 +1916,7 @@ meetingsRouter.get('/meetings/:id/events', (req: Request, res: Response) => {
     clearDisconnectGraceTimer(runtime, identity);
   }
 
-  const participantRecord = identity
-    ? db.getMeetingParticipants(meeting.id).find(p => p.identity === identity || p.id === identity)
-    : undefined;
+  const participantRecord = auth.participantRecord;
 
   if (meeting.status === 'Ended' || meeting.status === 'Cancelled') {
     sendSseEvent(res, {
@@ -1674,6 +1936,13 @@ meetingsRouter.get('/meetings/:id/events', (req: Request, res: Response) => {
       targetIdentity: identity,
       targetParticipantId: participantRecord?.id || identity,
       reason: 'You were removed from the meeting by the host.',
+      timestamp: Date.now()
+    });
+  } else if (auth.isWaiting) {
+    sendSseEvent(res, {
+      type: 'waiting_snapshot',
+      meetingId: meeting.id,
+      admissionStatus: 'waiting',
       timestamp: Date.now()
     });
   } else {
@@ -1704,16 +1973,16 @@ meetingsRouter.get('/meetings/:id/events', (req: Request, res: Response) => {
       }
     }
 
-    if (identity) {
+    if (identity && !auth.isWaiting) {
       const stillConnectedElsewhere = Array.from(roomSubscribers.get(meeting.id) || []).some(
-        s => s.identity === identity
+        s => s.identity === identity && !s.isWaiting
       );
       if (!stillConnectedElsewhere) {
         clearDisconnectGraceTimer(runtime, identity);
         const timer = setTimeout(() => {
           runtime.disconnectGraceTimers.delete(identity);
           const reconnected = Array.from(roomSubscribers.get(meeting.id) || []).some(
-            s => s.identity === identity
+            s => s.identity === identity && !s.isWaiting
           );
           if (!reconnected) {
             const marked = db.markParticipantLeft(meeting.id, identity);
@@ -1743,8 +2012,13 @@ meetingsRouter.get('/meetings/:id/live-state', (req: Request, res: Response) => 
   const meeting = db.getMeetingById(req.params.id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
-  const identity = typeof req.query.identity === 'string' ? req.query.identity : '';
-  const { authorized } = isRoomHostOrCoHost(req, meeting);
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Authentication or meeting token required.' });
+  }
+
+  const identity = auth.actorIdentity;
+  const authorized = auth.isModerator;
   const isEnded = meeting.status === 'Ended' || meeting.status === 'Cancelled';
 
   if (meeting.linkWithEvent && meeting.linkedEventId && identity && !isEnded) {
@@ -1754,7 +2028,9 @@ meetingsRouter.get('/meetings/:id/live-state', (req: Request, res: Response) => 
   const participants = db.getMeetingParticipants(meeting.id);
   const activeParticipants = isEnded
     ? []
-    : participants.filter(p => p.admissionStatus === 'admitted' && p.connectionStatus !== 'disconnected');
+    : participants
+        .filter(p => p.admissionStatus === 'admitted' && p.connectionStatus !== 'disconnected')
+        .map(p => redactParticipantForViewer(p, authorized));
   const waiting = authorized && !isEnded ? participants.filter(p => p.admissionStatus === 'waiting') : [];
   const runtime = getRuntimeState(meeting.id);
   const selfRecord = identity
@@ -1827,7 +2103,12 @@ meetingsRouter.get('/meetings/:id/participants', (req: Request, res: Response) =
   const meeting = db.getMeetingById(id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
-  const includeAll = req.query.all === 'true';
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Authentication or meeting token required.' });
+  }
+
+  const includeAll = req.query.all === 'true' && (auth.isModerator || auth.isStaff);
   const all = db.getMeetingParticipants(meeting.id);
   const isEnded = meeting.status === 'Ended' || meeting.status === 'Cancelled';
   const baseList = includeAll
@@ -1836,7 +2117,7 @@ meetingsRouter.get('/meetings/:id/participants', (req: Request, res: Response) =
     ? []
     : all.filter(p => p.admissionStatus === 'admitted' && p.connectionStatus !== 'disconnected');
   const participants = baseList.map(p => ({
-    ...p,
+    ...redactParticipantForViewer(p, auth.isModerator || auth.isStaff),
     totalDurationSeconds: db.getParticipantTotalSeconds(p)
   }));
   res.json({ participants });
@@ -1887,6 +2168,11 @@ meetingsRouter.get('/meetings/:id/messages', (req: Request, res: Response) => {
   const meeting = db.getMeetingById(id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Authentication or meeting token required.' });
+  }
+
   const messages = db.getMeetingMessages(meeting.id);
   res.json({ messages });
 });
@@ -1897,14 +2183,18 @@ meetingsRouter.post('/meetings/:id/messages', (req: Request, res: Response) => {
   const meeting = db.getMeetingById(id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Join the meeting before posting chat messages.' });
+  }
+
   const runtime = getRuntimeState(meeting.id);
-  const { authorized } = isRoomHostOrCoHost(req, meeting);
-  if (runtime.chatDisabled && !authorized) {
+  if (runtime.chatDisabled && !auth.isModerator) {
     return res.status(403).json({ error: 'Room chat is currently restricted by the host.' });
   }
 
-  const { message, senderName, senderId } = req.body;
-  if (!message || !message.trim()) {
+  const { message } = req.body || {};
+  if (!message || typeof message !== 'string' || !message.trim()) {
     return res.status(400).json({ error: 'Message cannot be empty' });
   }
 
@@ -1912,11 +2202,10 @@ meetingsRouter.post('/meetings/:id/messages', (req: Request, res: Response) => {
     return res.status(400).json({ error: 'Message exceeds 1000 characters limit' });
   }
 
-  const user = (req as any).user;
-  const finalSenderId = user?.userId || senderId || `guest_${Date.now()}`;
-  const finalSenderName = user?.name || senderName || 'Guest';
+  const finalSenderId = auth.actorIdentity;
+  const finalSenderName = auth.actorName || 'Participant';
 
-  const newMsg = db.addMeetingMessage(meeting.id, finalSenderId, finalSenderName, message);
+  const newMsg = db.addMeetingMessage(meeting.id, finalSenderId, finalSenderName, message.trim());
   broadcastRoomEvent(meeting.id, {
     type: 'chat_message',
     message: newMsg
@@ -1929,6 +2218,11 @@ meetingsRouter.get('/meetings/:id/whiteboard', (req: Request, res: Response) => 
   const meeting = db.getMeetingById(req.params.id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Authentication or meeting token required.' });
+  }
+
   const runtime = getRuntimeState(meeting.id);
   res.json({ whiteboard: runtime.whiteboard });
 });
@@ -1938,10 +2232,15 @@ meetingsRouter.post('/meetings/:id/whiteboard/op', (req: Request, res: Response)
   const meeting = db.getMeetingById(req.params.id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Join the meeting before modifying the whiteboard.' });
+  }
+
   const runtime = getRuntimeState(meeting.id);
-  const { authorized: isModerator, actorName } = isRoomHostOrCoHost(req, meeting);
-  const actorIdentity = getActorIdentity(req) || (req as any).user?.userId || 'guest';
-  const senderName = String(req.body?.authorName || actorName || 'Participant').trim().slice(0, 60);
+  const isModerator = auth.isModerator;
+  const actorIdentity = auth.actorIdentity;
+  const senderName = String(auth.actorName || 'Participant').trim().slice(0, 60);
 
   const { action } = req.body || {};
   const allowedActions = ['add', 'update', 'delete', 'restore', 'clear', 'settings', 'present'];
@@ -2186,14 +2485,18 @@ meetingsRouter.post('/meetings/:id/whiteboard/live', (req: Request, res: Respons
   const meeting = db.getMeetingById(req.params.id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Join the meeting before broadcasting cursor or drawing updates.' });
+  }
+
   const runtime = getRuntimeState(meeting.id);
-  const { authorized: isModerator } = isRoomHostOrCoHost(req, meeting);
-  if (runtime.whiteboard.lockDrawingToHost && !isModerator && req.body?.stroke) {
+  if (runtime.whiteboard.lockDrawingToHost && !auth.isModerator && req.body?.stroke) {
     return res.status(403).json({ error: 'Whiteboard editing is locked to hosts.' });
   }
 
-  const actorIdentity = getActorIdentity(req) || 'guest';
-  const authorName = String(req.body?.authorName || 'Participant').slice(0, 50);
+  const actorIdentity = auth.actorIdentity;
+  const authorName = String(auth.actorName || 'Participant').slice(0, 50);
 
   broadcastRoomEvent(meeting.id, {
     type: 'whiteboard_live',
@@ -2205,6 +2508,40 @@ meetingsRouter.post('/meetings/:id/whiteboard/live', (req: Request, res: Respons
 
   res.json({ ok: true });
 });
+
+function isValidCaptureBufferSignature(buffer: Buffer, ext: string): boolean {
+  if (!buffer || buffer.length < 12) return false;
+  if (ext === 'png') {
+    return buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  }
+  if (ext === 'jpg') {
+    return buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  }
+  if (ext === 'webp') {
+    return (
+      buffer[0] === 0x52 &&
+      buffer[1] === 0x49 &&
+      buffer[2] === 0x46 &&
+      buffer[3] === 0x46 &&
+      buffer[8] === 0x57 &&
+      buffer[9] === 0x45 &&
+      buffer[10] === 0x42 &&
+      buffer[11] === 0x50
+    );
+  }
+  if (ext === 'webm' || ext === 'mkv') {
+    return buffer[0] === 0x1a && buffer[1] === 0x45 && buffer[2] === 0xdf && buffer[3] === 0xa3;
+  }
+  if (ext === 'mp4') {
+    return (
+      buffer[4] === 0x66 &&
+      buffer[5] === 0x74 &&
+      buffer[6] === 0x79 &&
+      buffer[7] === 0x70
+    );
+  }
+  return false;
+}
 
 function saveMeetingCaptureBuffer(params: {
   meeting: Meeting;
@@ -2227,15 +2564,6 @@ function saveMeetingCaptureBuffer(params: {
     throw err;
   }
 
-  const publicCapturesDir = path.join(process.cwd(), 'public', 'uploads', 'meetings');
-  const backupCapturesDir = path.join(process.cwd(), 'data', 'uploads', 'meetings');
-  if (!fs.existsSync(publicCapturesDir)) {
-    fs.mkdirSync(publicCapturesDir, { recursive: true });
-  }
-  if (!fs.existsSync(backupCapturesDir)) {
-    fs.mkdirSync(backupCapturesDir, { recursive: true });
-  }
-
   const cleanMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
   let ext = 'webm';
   if (cleanMime.includes('video/mp4')) ext = 'mp4';
@@ -2245,6 +2573,21 @@ function saveMeetingCaptureBuffer(params: {
   else if (cleanMime.includes('image/webp')) ext = 'webp';
   else if (cleanMime.includes('audio/webm') || cleanMime.includes('video/webm')) ext = 'webm';
   else if (kind === 'screenshot') ext = 'png';
+
+  if (!isValidCaptureBufferSignature(buffer, ext)) {
+    const err = new Error('Uploaded capture binary signature does not match allowed image/video media formats.');
+    (err as any).statusCode = 400;
+    throw err;
+  }
+
+  const publicCapturesDir = path.join(process.cwd(), 'public', 'uploads', 'meetings');
+  const backupCapturesDir = path.join(process.cwd(), 'data', 'uploads', 'meetings');
+  if (!fs.existsSync(publicCapturesDir)) {
+    fs.mkdirSync(publicCapturesDir, { recursive: true });
+  }
+  if (!fs.existsSync(backupCapturesDir)) {
+    fs.mkdirSync(backupCapturesDir, { recursive: true });
+  }
 
   const rawBaseName = String(filename || (kind === 'recording' ? 'meeting_recording' : 'meeting_screenshot')).replace(/\.[a-z0-9]+$/i, '');
   const safeName = rawBaseName.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -2281,6 +2624,11 @@ meetingsRouter.post(
     const meeting = db.getMeetingById(req.params.id);
     if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
 
+    const auth = authorizeMeetingActor(req, meeting);
+    if (!auth.authorized) {
+      return res.status(401).json({ error: 'Authentication or active meeting session required to upload captures.' });
+    }
+
     const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     if (!buffer || buffer.length === 0) {
       return res.status(400).json({ error: 'Empty binary capture payload.' });
@@ -2297,7 +2645,6 @@ meetingsRouter.post(
       const durationSeconds = Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : undefined;
       const hasAudio = req.query.hasAudio === 'true' || req.query.hasAudio === '1';
       const hasVideo = req.query.hasVideo !== 'false' && req.query.hasVideo !== '0';
-      const actorIdentity = getActorIdentity(req) || 'participant';
 
       const captureRecord = saveMeetingCaptureBuffer({
         meeting,
@@ -2306,7 +2653,7 @@ meetingsRouter.post(
         filename,
         mimeType,
         durationSeconds,
-        capturedBy: actorIdentity,
+        capturedBy: auth.actorIdentity,
         hasAudio,
         hasVideo
       });
@@ -2315,7 +2662,11 @@ meetingsRouter.post(
     } catch (err: any) {
       console.error('Error saving raw meeting capture:', err);
       const status = err?.statusCode || 500;
-      res.status(status).json({ error: err?.message || 'Failed to save meeting capture.' });
+      const message =
+        status >= 500 && process.env.NODE_ENV === 'production'
+          ? 'Failed to save meeting capture.'
+          : err?.message || 'Failed to save meeting capture.';
+      res.status(status).json({ error: message });
     }
   }
 );
@@ -2324,6 +2675,11 @@ meetingsRouter.post(
 meetingsRouter.post('/meetings/:id/captures', (req: Request, res: Response) => {
   const meeting = db.getMeetingById(req.params.id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
+
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Authentication or active meeting session required to save captures.' });
+  }
 
   const { kind, dataUrl, filename, mimeType, durationSeconds, hasAudio, hasVideo } = req.body || {};
   if (!dataUrl || typeof dataUrl !== 'string') {
@@ -2339,7 +2695,6 @@ meetingsRouter.post('/meetings/:id/captures', (req: Request, res: Response) => {
     const resolvedMime = mimeType || matches[1];
     const base64Data = matches[2].replace(/\s+/g, '');
     const buffer = Buffer.from(base64Data, 'base64');
-    const actorIdentity = getActorIdentity(req) || 'participant';
 
     const captureRecord = saveMeetingCaptureBuffer({
       meeting,
@@ -2348,7 +2703,7 @@ meetingsRouter.post('/meetings/:id/captures', (req: Request, res: Response) => {
       filename,
       mimeType: resolvedMime,
       durationSeconds: typeof durationSeconds === 'number' ? durationSeconds : undefined,
-      capturedBy: actorIdentity,
+      capturedBy: auth.actorIdentity,
       hasAudio: Boolean(hasAudio),
       hasVideo: Boolean(hasVideo)
     });
@@ -2357,7 +2712,11 @@ meetingsRouter.post('/meetings/:id/captures', (req: Request, res: Response) => {
   } catch (err: any) {
     console.error('Error saving meeting capture:', err);
     const status = err?.statusCode || 500;
-    res.status(status).json({ error: err?.message || 'Failed to save meeting capture.' });
+    const message =
+      status >= 500 && process.env.NODE_ENV === 'production'
+        ? 'Failed to save meeting capture.'
+        : err?.message || 'Failed to save meeting capture.';
+    res.status(status).json({ error: message });
   }
 });
 
@@ -2365,6 +2724,12 @@ meetingsRouter.post('/meetings/:id/captures', (req: Request, res: Response) => {
 meetingsRouter.get('/meetings/:id/captures', (req: Request, res: Response) => {
   const meeting = db.getMeetingById(req.params.id);
   if (!meeting) return res.status(404).json({ error: 'Meeting not found' });
+
+  const auth = authorizeMeetingActor(req, meeting);
+  if (!auth.authorized) {
+    return res.status(401).json({ error: 'Authentication or meeting token required.' });
+  }
+
   const captures = db.getMeetingCaptures(meeting.id);
   res.json({ captures });
 });

@@ -8,12 +8,14 @@ interface WaitingRoomProps {
   identity: string;
   displayName: string;
   email?: string;
+  meetingToken?: string;
   onAdmitted: (data: {
     meeting: any;
     role: string;
     identity: string;
     displayName: string;
     email?: string;
+    meetingToken?: string;
     jitsiDomain?: string;
     jitsiRoomName?: string;
     startWithAudioMuted?: boolean;
@@ -28,10 +30,11 @@ export const MeetingWaitingRoomPage: React.FC<WaitingRoomProps> = ({
   identity,
   displayName,
   email,
+  meetingToken,
   onAdmitted,
   onLeave
 }) => {
-  const { setActivePage } = useApp();
+  const { setActivePage, authToken } = useApp();
   const [status, setStatus] = useState<'waiting' | 'admitted' | 'rejected'>('waiting');
 
   useEffect(() => {
@@ -41,8 +44,12 @@ export const MeetingWaitingRoomPage: React.FC<WaitingRoomProps> = ({
 
     const checkAdmission = async () => {
       try {
+        const headers: Record<string, string> = {};
+        if (meetingToken) headers['x-meeting-token'] = meetingToken;
+        if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
         const res = await fetch(
-          `/api/meetings/${meeting.id}/admission-status?participantId=${encodeURIComponent(participantId)}&identity=${encodeURIComponent(identity)}`
+          `/api/meetings/${meeting.id}/admission-status?participantId=${encodeURIComponent(participantId)}&identity=${encodeURIComponent(identity)}`,
+          { headers, credentials: 'include' }
         );
         if (res.ok && !disposed) {
           const data = await res.json();
@@ -55,6 +62,7 @@ export const MeetingWaitingRoomPage: React.FC<WaitingRoomProps> = ({
               identity: data.identity || identity,
               displayName: data.displayName || displayName,
               email,
+              meetingToken: data.meetingToken || meetingToken,
               jitsiDomain: data.jitsiDomain,
               jitsiRoomName: data.jitsiRoomName,
               startWithAudioMuted: data.startWithAudioMuted,
@@ -75,9 +83,10 @@ export const MeetingWaitingRoomPage: React.FC<WaitingRoomProps> = ({
 
     if (typeof EventSource !== 'undefined' && meeting?.id) {
       try {
-        eventSource = new EventSource(
-          `/api/meetings/${meeting.id}/events?identity=${encodeURIComponent(identity)}`
-        );
+        const sseUrl = `/api/meetings/${meeting.id}/events?identity=${encodeURIComponent(identity)}${
+          meetingToken ? `&token=${encodeURIComponent(meetingToken)}` : ''
+        }`;
+        eventSource = new EventSource(sseUrl, { withCredentials: true });
         eventSource.onmessage = (event) => {
           if (disposed) return;
           try {
@@ -113,7 +122,7 @@ export const MeetingWaitingRoomPage: React.FC<WaitingRoomProps> = ({
         } catch {}
       }
     };
-  }, [meeting, participantId, identity, displayName, email, onAdmitted, onLeave]);
+  }, [meeting, participantId, identity, displayName, email, meetingToken, authToken, onAdmitted, onLeave]);
 
   if (status === 'rejected') {
     return (

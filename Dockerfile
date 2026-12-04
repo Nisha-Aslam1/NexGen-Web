@@ -16,7 +16,7 @@ COPY . .
 RUN npm run build
 
 # ----------------------------------------------------
-# Stage 2: Production Runtime
+# Stage 2: Production Runtime (Non-Root)
 # ----------------------------------------------------
 FROM node:20-alpine AS runner
 
@@ -26,13 +26,17 @@ ENV PORT=3000
 
 # Install production dependencies
 COPY package*.json ./
-RUN npm install --omit=dev
+RUN npm install --omit=dev && npm cache clean --force
 
 # Copy compiled artifacts from builder
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/public ./public
 
-# Expose standard web port
+# Prepare writable directories and drop privileges to non-root node user
+RUN mkdir -p /app/data /app/public/uploads && chown -R node:node /app
+USER node
+
+# Expose standard web port (reverse-proxied from 127.0.0.1:3000)
 EXPOSE 3000
 
 # Start compiled CommonJS server with ESBuild bundle
