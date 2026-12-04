@@ -78,6 +78,7 @@ import {
 import { generateAppointmentLetterPdfBuffer } from './server/appointmentPdf.ts';
 import { generateEventCertificatePdfBuffer } from './server/certificatePdf.ts';
 import { handleSupportAiChat, SUPPORT_AI_MODEL } from './server/supportAi.ts';
+import { handleAdminAiChat, consumePendingAdminAiAction, executeAdminAiAction } from './server/adminAi.ts';
 import { parsePaymentEmailText, normalizeTid, buildPaymentReceiptEmail } from './server/paymentParser.ts';
 import {
   createTurnstileMiddleware,
@@ -6872,6 +6873,52 @@ app.post('/api/support-ai/chat', supportChatLimiter, async (req, res) => {
         ? 'AI Assistant is busy right now. Please try again shortly.'
         : safeErrorMessage(err, 'AI Assistant could not respond right now.');
     res.status(statusCode).json({ error: clientMsg });
+  }
+});
+
+// Admin AI Assistant: verified session access; writes are staged and require explicit confirmation.
+app.post('/api/admin/ai', supportChatLimiter, requireAuth(['ADMIN']), async (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    if (!message && !imageUrl) return res.status(400).json({ error: 'Message or image attachment is required.' });
+    if (message.length > 4000 || imageUrl.length > 500) return res.status(400).json({ error: 'Request exceeds the allowed size.' });
+    if (imageUrl && !imageUrl.startsWith('/uploads/') && !/^https:\/\//i.test(imageUrl)) {
+      return res.status(400).json({ error: 'Invalid image attachment URL.' });
+    }
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-16) : [];
+    const history = rawHistory
+      .filter((item: any) => item && (item.role === 'user' || item.role === 'model') && typeof item.text === 'string')
+      .map((item: any) => ({ role: item.role, text: item.text.slice(0, 4000) }));
+    const result = await handleAdminAiChat({
+      message, imageUrl: imageUrl || undefined, history,
+      adminUser: { userId: session.userId, name: session.name, role: session.role }
+    });
+    return res.json(result);
+  } catch (err: any) {
+    const raw = String(err?.message || 'Admin AI could not respond.');
+    const status = raw.toLowerCase().includes('not available') || raw.toLowerCase().includes('not configured') ? 503 : 500;
+    return res.status(status).json({ error: safeErrorMessage(err, 'Admin AI could not respond right now.') });
+  }
+});
+
+app.post('/api/admin/ai/confirm', requireAuth(['ADMIN']), (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const confirmationId = typeof req.body?.confirmationId === 'string' ? req.body.confirmationId.trim() : '';
+    if (!confirmationId || confirmationId.length > 80) return res.status(400).json({ error: 'A valid confirmation ID is required.' });
+    const action = consumePendingAdminAiAction(session.userId, confirmationId);
+    const executedAction = executeAdminAiAction(
+      action,
+      { userId: session.userId, name: session.name, role: session.role },
+      getClientIp(req)
+    );
+    return res.json({ success: true, executedAction });
+  } catch (err: any) {
+    const message = String(err?.message || 'Admin AI action could not be applied.');
+    const status = message.toLowerCase().includes('expired') || message.toLowerCase().includes('confirmation') ? 400 : 400;
+    return res.status(status).json({ error: safeErrorMessage(err, 'Admin AI action could not be applied.') });
   }
 });
 

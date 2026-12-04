@@ -134,7 +134,7 @@ function resolveGeminiApiKey(): string {
   );
 }
 
-function getGeminiClient(): GoogleGenAI {
+export function getGeminiClient(): GoogleGenAI {
   const apiKey = resolveGeminiApiKey();
   if (!apiKey) {
     throw new Error(

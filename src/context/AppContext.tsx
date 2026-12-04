@@ -47,6 +47,7 @@ export type ActivePage =
 
 export type AdminTab =
   | 'dashboard'
+  | 'admin-ai'
   | 'analytics'
   | 'applications'
   | 'volunteers'

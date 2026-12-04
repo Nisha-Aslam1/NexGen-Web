@@ -41,7 +41,8 @@ import {
   HeartHandshake,
   Wallet,
   MessageSquare,
-  Link2
+  Link2,
+  Sparkles
 } from 'lucide-react';
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -110,6 +111,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const allManagementNav: NavItem[] = [
     { tab: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { tab: 'admin-ai', label: 'Admin AI Assistant', icon: Sparkles },
     { tab: 'team-chat', label: 'Team Chat', icon: MessageSquare, badge: totalUnreadCount },
     { tab: 'meetings', label: 'Video Meetings', icon: Video },
     { tab: 'analytics', label: 'Live Analytics', icon: Radio },
