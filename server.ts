@@ -40,7 +40,8 @@ import {
   mongoRestoreAllMediaToDisk,
   ensureMongoIndexes,
   getMongoCollectionsDiagnostics,
-  listMongoMediaMetadata
+  listMongoMediaMetadata,
+  mongoQueryActivityLogs
 } from './server/mongo.ts';
 import {
   getSiteBaseUrl,
@@ -954,6 +955,15 @@ app.post('/api/auth/2fa/verify-login', auth2faLimiter, async (req, res) => {
 
   const payload = verifyTemp2faToken(temp2faToken);
   if (!payload) {
+    db.logActivity({
+      userId: 'security_shield',
+      userName: 'Security Shield',
+      userRole: 'SYSTEM',
+      action: 'LOGIN_2FA_FAILED',
+      entityType: 'Auth',
+      details: `Rejected expired or invalid 2FA temporary challenge token from IP ${getClientIp(req)}.`,
+      ipAddress: getClientIp(req)
+    });
     return res.status(401).json({
       error: 'Your 2FA verification session expired or is invalid. Please sign in with your password again.',
       expired: true
@@ -1294,6 +1304,16 @@ app.put('/api/auth/change-password', passwordChangeLimiter, requireAuth(), (req,
     return res.status(400).json({ error: strengthErr });
   }
   if (!db.verifyUserPassword(session.userId, currentPassword)) {
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'PASSWORD_CHANGE_FAILED',
+      entityType: 'Security',
+      entityId: session.userId,
+      details: `Rejected password change for @${session.username}: incorrect current password from IP ${getClientIp(req)}.`,
+      ipAddress: getClientIp(req)
+    });
     return res.status(401).json({ error: 'Current password is incorrect.' });
   }
 
@@ -7066,7 +7086,7 @@ app.put('/api/email/settings', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'VOLUNTE
     action: 'EMAIL_SENDER_UPDATED',
     entityType: 'WebsiteSettings',
     details: `Updated default email sender identity to "${config.senderName} <${config.senderEmail}>".`,
-    ipAddress: req.ip || 'unknown'
+    ipAddress: getClientIp(req)
   });
 
   return res.json({ success: true, config });
@@ -7288,6 +7308,12 @@ app.get('/api/settings', (req, res) => {
 });
 
 app.put('/api/settings', requireAuth(['ADMIN', 'CONTENT_MANAGER']), (req, res) => {
+  const changedFields =
+    req.body && typeof req.body === 'object'
+      ? Object.keys(req.body)
+          .filter(k => k !== '__proto__' && k !== 'constructor' && k !== 'prototype')
+          .slice(0, 25)
+      : [];
   const updated = db.updateSettings(req.body);
   const user = (req as any).user;
   db.logActivity({
@@ -7296,7 +7322,10 @@ app.put('/api/settings', requireAuth(['ADMIN', 'CONTENT_MANAGER']), (req, res) =
     userRole: user.role,
     action: 'SETTINGS_UPDATED',
     entityType: 'WebsiteSettings',
-    details: 'Website configuration and content text were updated.',
+    details:
+      changedFields.length > 0
+        ? `Updated website configuration fields: ${changedFields.join(', ')}.`
+        : 'Website configuration and content text were updated.',
     ipAddress: getClientIp(req)
   });
   res.json(updated);
@@ -7372,6 +7401,7 @@ app.put('/api/users/:id', requireAuth(['SUPER_ADMIN']), async (req, res) => {
   }
 
   try {
+    const previousUser = db.getUsers().find(u => u.id === id);
     const updated = db.updateUser(id, { username, name, email, role, password, avatar: cleanAvatar });
     if (!updated) {
       return res.status(404).json({ error: 'Staff account not found' });
@@ -7380,14 +7410,24 @@ app.put('/api/users/:id', requireAuth(['SUPER_ADMIN']), async (req, res) => {
     const finalUser = syncedUser || updated;
 
     const currentUser = (req as any).user;
+    const roleChanged = Boolean(role && previousUser && previousUser.role !== finalUser.role);
+    const changedAttrs: string[] = [];
+    if (roleChanged) changedAttrs.push(`role: "${previousUser?.role}" -> "${finalUser.role}"`);
+    if (name && previousUser && name.trim() !== previousUser.name) changedAttrs.push('name');
+    if (email && previousUser && email.trim().toLowerCase() !== previousUser.email.toLowerCase()) changedAttrs.push('email');
+    if (username && previousUser && username.trim().toLowerCase() !== previousUser.username.toLowerCase()) changedAttrs.push('username');
+    if (password) changedAttrs.push('password reset (sessions revoked)');
+
     db.logActivity({
       userId: currentUser.userId,
       userName: currentUser.name,
       userRole: currentUser.role,
-      action: 'STAFF_ROLE_ASSIGNED',
+      action: roleChanged ? 'USER_ROLE_UPDATED' : 'STAFF_UPDATED',
       entityType: 'User',
       entityId: id,
-      details: `Updated staff permissions and access for ${finalUser.name} (@${finalUser.username}) with assigned role: "${finalUser.role}".`,
+      details: roleChanged
+        ? `Updated role for ${finalUser.name} (@${finalUser.username}) from "${previousUser?.role}" to "${finalUser.role}"${changedAttrs.length > 1 ? ` (${changedAttrs.join(', ')})` : ''}.`
+        : `Updated staff account for ${finalUser.name} (@${finalUser.username})${changedAttrs.length > 0 ? ` [${changedAttrs.join(', ')}]` : ''} (role: "${finalUser.role}").`,
       ipAddress: getClientIp(req)
     });
 
@@ -7428,9 +7468,98 @@ app.get('/api/analytics', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'CONTENT_MA
   res.json(db.getDashboardStats());
 });
 
-app.get('/api/activity-logs', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER', 'EVENT_COORDINATOR', 'MEETING_HOST', 'VIEWER']), (req, res) => {
-  const limit = req.query.limit ? Number(req.query.limit) : 50;
-  res.json(db.getActivityLogs(limit));
+const ACTIVITY_LOG_VIEWER_ROLES: Role[] = [
+  'ADMIN',
+  'VOLUNTEER_MANAGER',
+  'CONTENT_MANAGER',
+  'COMMUNICATIONS_OFFICER',
+  'EVENT_COORDINATOR',
+  'MEETING_HOST',
+  'VIEWER'
+];
+
+async function queryServerActivityLogs(req: Request, defaultLimit = 100) {
+  const user = typeof req.query.user === 'string' ? req.query.user.trim() : undefined;
+  const action = typeof req.query.action === 'string' ? req.query.action.trim() : undefined;
+  const fromDate = typeof req.query.fromDate === 'string' ? req.query.fromDate.trim() : undefined;
+  const toDate = typeof req.query.toDate === 'string' ? req.query.toDate.trim() : undefined;
+  const search = typeof req.query.search === 'string' ? req.query.search.trim() : undefined;
+  const page = req.query.page ? Math.max(1, Number(req.query.page) || 1) : 1;
+  const limit = req.query.limit ? Math.min(5000, Math.max(1, Number(req.query.limit) || defaultLimit)) : defaultLimit;
+
+  const opts = { user, action, fromDate, toDate, search, page, limit };
+  if (isMongoConnected()) {
+    const mongoRes = await mongoQueryActivityLogs(opts);
+    if (mongoRes) return mongoRes;
+  }
+  return db.queryActivityLogs(opts);
+}
+
+app.get('/api/activity-logs', requireAuth(ACTIVITY_LOG_VIEWER_ROLES), async (req, res) => {
+  try {
+    const result = await queryServerActivityLogs(req, 100);
+    if (req.query.includeMeta === 'true') {
+      return res.json(result);
+    }
+    return res.json(result.logs);
+  } catch (err: any) {
+    return res.status(500).json({ error: safeErrorMessage(err, 'Failed to load activity logs.') });
+  }
+});
+
+app.get('/api/activity-logs/export', requireAuth(ACTIVITY_LOG_VIEWER_ROLES), async (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const exportReq = Object.create(req);
+    exportReq.query = { ...req.query, page: '1', limit: '5000' };
+    const result = await queryServerActivityLogs(exportReq, 5000);
+
+    const headers = [
+      'Log ID',
+      'Timestamp (ISO UTC)',
+      'User ID',
+      'User Name',
+      'User Role',
+      'Action',
+      'Entity Type',
+      'Entity ID',
+      'IP Address',
+      'Details'
+    ];
+    const rows = result.logs.map((log: any) => [
+      escapeCsvCell(log.id),
+      escapeCsvCell(log.timestamp),
+      escapeCsvCell(log.userId),
+      escapeCsvCell(log.userName),
+      escapeCsvCell(log.userRole),
+      escapeCsvCell(log.action),
+      escapeCsvCell(log.entityType || 'System'),
+      escapeCsvCell(log.entityId || ''),
+      escapeCsvCell(log.ipAddress || ''),
+      escapeCsvCell(log.details || '')
+    ].join(','));
+
+    const csvContent = '\uFEFF' + [headers.map(escapeCsvCell).join(','), ...rows].join('\r\n');
+    const dateStamp = new Date().toISOString().slice(0, 10);
+
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'AUDIT_LOGS_EXPORTED',
+      entityType: 'ActivityLog',
+      details: `Exported ${result.logs.length} audit log row(s) to CSV${req.query.action && req.query.action !== 'ALL' ? ` (action=${String(req.query.action)})` : ''}${req.query.user && req.query.user !== 'ALL' ? ` (user=${String(req.query.user)})` : ''}.`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="nexgen-activity-logs-${dateStamp}.csv"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(csvContent);
+  } catch (err: any) {
+    return res.status(500).json({ error: safeErrorMessage(err, 'Failed to export activity logs.') });
+  }
 });
 
 // 14. Real-time Image & Visual Asset Uploader (Hardened against SVG XSS & oversized payloads + Auto SEO Naming)
@@ -7769,6 +7898,16 @@ app.post('/api/system/database-connect', requireAuth(['SUPER_ADMIN']), async (re
         action: 'DB_MONGODB_CONNECTED',
         entityType: 'DATABASE',
         details: 'Connected & hydrated live MongoDB connection',
+        ipAddress: getClientIp(req)
+      });
+    } else {
+      db.logActivity({
+        userId: session.userId,
+        userName: session.name,
+        userRole: session.role,
+        action: 'DB_MONGODB_CONNECT_FAILED',
+        entityType: 'DATABASE',
+        details: `MongoDB connection configuration attempt failed: ${String(result.message || 'Invalid URI').slice(0, 200)}`,
         ipAddress: getClientIp(req)
       });
     }
@@ -8567,6 +8706,16 @@ app.post('/api/system/admin-credentials', passwordChangeLimiter, requireAuth(['S
     return res.status(400).json({ success: false, message: 'Current admin password is required to confirm this change.' });
   }
   if (!db.verifyUserPassword(session.userId, currentPassword)) {
+    db.logActivity({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      action: 'ADMIN_CREDENTIALS_FAILED',
+      entityType: 'Security',
+      entityId: session.userId,
+      details: `Rejected Super Admin credential update for @${session.username}: incorrect current password from IP ${getClientIp(req)}.`,
+      ipAddress: getClientIp(req)
+    });
     return res.status(401).json({ success: false, message: 'Current admin password is incorrect.' });
   }
   const strengthErr = validatePasswordStrength(password);

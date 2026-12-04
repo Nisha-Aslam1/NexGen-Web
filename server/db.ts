@@ -7048,7 +7048,7 @@ class Database {
       timestamp: new Date().toISOString()
     };
     this.data.activityLogs.unshift(item);
-    if (this.data.activityLogs.length > 200) {
+    if (this.data.activityLogs.length > 2000) {
       this.data.activityLogs.pop();
     }
     this.save();
@@ -7058,6 +7058,106 @@ class Database {
 
   getActivityLogs(limit = 50) {
     return this.data.activityLogs.slice(0, limit);
+  }
+
+  queryActivityLogs(options: {
+    user?: string;
+    action?: string;
+    fromDate?: string;
+    toDate?: string;
+    search?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const cleanUser = typeof options.user === 'string' ? options.user.trim() : '';
+    const cleanAction = typeof options.action === 'string' ? options.action.trim() : '';
+    const cleanSearch = typeof options.search === 'string' ? options.search.trim().toLowerCase() : '';
+
+    const parseBound = (raw: string | undefined, endOfDay: boolean): number | null => {
+      if (!raw || typeof raw !== 'string') return null;
+      const trimmed = raw.trim();
+      if (!trimmed) return null;
+      const iso = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+        ? `${trimmed}${endOfDay ? 'T23:59:59.999Z' : 'T00:00:00.000Z'}`
+        : trimmed;
+      const ms = new Date(iso).getTime();
+      return Number.isNaN(ms) ? null : ms;
+    };
+
+    const fromMs = parseBound(options.fromDate, false);
+    const toMs = parseBound(options.toDate, true);
+
+    const all = this.data.activityLogs;
+    const actionSet = new Set<string>();
+    const userMap = new Map<string, { userId: string; userName: string; userRole: string }>();
+
+    for (const l of all) {
+      if (l.action) actionSet.add(l.action);
+      const uid = String(l.userId || '').trim();
+      const uname = String(l.userName || '').trim();
+      if (uid || uname) {
+        const key = `${uid}::${uname.toLowerCase()}`;
+        if (!userMap.has(key)) {
+          userMap.set(key, {
+            userId: uid || uname,
+            userName: uname || uid,
+            userRole: String(l.userRole || '').trim()
+          });
+        }
+      }
+    }
+
+    const filtered = all.filter(l => {
+      if (cleanUser && cleanUser.toUpperCase() !== 'ALL') {
+        const matchId = String(l.userId || '').trim() === cleanUser;
+        const matchName = String(l.userName || '').trim().toLowerCase() === cleanUser.toLowerCase();
+        if (!matchId && !matchName) return false;
+      }
+      if (cleanAction && cleanAction.toUpperCase() !== 'ALL') {
+        if (String(l.action || '').trim() !== cleanAction) return false;
+      }
+      if (fromMs !== null || toMs !== null) {
+        const tsMs = new Date(l.timestamp).getTime();
+        if (Number.isNaN(tsMs)) return false;
+        if (fromMs !== null && tsMs < fromMs) return false;
+        if (toMs !== null && tsMs > toMs) return false;
+      }
+      if (cleanSearch) {
+        const haystack = [
+          l.userName,
+          l.userRole,
+          l.userId,
+          l.action,
+          l.entityType,
+          l.entityId,
+          l.details,
+          l.ipAddress
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(cleanSearch)) return false;
+      }
+      return true;
+    });
+
+    const limit = Math.min(5000, Math.max(1, Number(options.limit || 100)));
+    const page = Math.max(1, Number(options.page || 1));
+    const start = (page - 1) * limit;
+    const logs = filtered.slice(start, start + limit);
+    const total = filtered.length;
+
+    return {
+      logs,
+      total,
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
+      facets: {
+        users: Array.from(userMap.values()).sort((a, b) => a.userName.localeCompare(b.userName)),
+        actions: Array.from(actionSet).sort((a, b) => a.localeCompare(b))
+      }
+    };
   }
 
   // --- Email Sender Config & Sent History ---

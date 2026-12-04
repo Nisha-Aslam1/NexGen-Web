@@ -305,7 +305,7 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const faqsDocs = await dbInstance.collection('faqs').find({}).toArray();
     const faqsSeededMarker = await metaCol.findOne({ _id: 'faqs_seeded' as any });
     const contacts = await dbInstance.collection('contacts').find({}).sort({ createdAt: -1 }).toArray();
-    const activityLogs = await dbInstance.collection('activityLogs').find({}).sort({ timestamp: -1 }).limit(200).toArray();
+    const activityLogs = await dbInstance.collection('activityLogs').find({}).sort({ timestamp: -1 }).limit(2000).toArray();
     const emailLogs = await dbInstance.collection('emailLogs').find({}).sort({ sentAt: -1 }).limit(500).toArray();
     const supportConversations = await dbInstance.collection('supportConversations').find({}).sort({ updatedAt: -1 }).limit(500).toArray();
     const meetings = await dbInstance.collection('meetings').find({}).toArray();
@@ -1768,6 +1768,8 @@ export async function ensureMongoIndexes(): Promise<{
   await ensure('contacts', { id: 1 }, { unique: true });
   await ensure('contacts', { createdAt: -1 });
   await ensure('activityLogs', { timestamp: -1 });
+  await ensure('activityLogs', { action: 1, timestamp: -1 });
+  await ensure('activityLogs', { userId: 1, timestamp: -1 });
   await ensure('emailLogs', { sentAt: -1 });
   await ensure('emailLogs', { id: 1 }, { unique: true });
   await ensure('analytics_events', { timestamp: -1 });
@@ -1960,4 +1962,159 @@ export async function listMongoMediaMetadata(): Promise<Array<{
 
   return Array.from(results.values()).sort((a, b) => (b.uploadedAt || '').localeCompare(a.uploadedAt || ''));
 }
+
+export interface ActivityLogQueryOptions {
+  user?: string;
+  action?: string;
+  fromDate?: string;
+  toDate?: string;
+  search?: string;
+  page?: number;
+  limit?: number;
+}
+
+export interface ActivityLogFacetUser {
+  userId: string;
+  userName: string;
+  userRole: string;
+}
+
+export interface ActivityLogQueryResult {
+  logs: any[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  facets: {
+    users: ActivityLogFacetUser[];
+    actions: string[];
+  };
+}
+
+function escapeMongoRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeDateBound(raw: string | undefined, bound: 'start' | 'end'): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return bound === 'start' ? `${trimmed}T00:00:00.000Z` : `${trimmed}T23:59:59.999Z`;
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString();
+}
+
+/**
+ * Parameterized server-side query & facet aggregation for MongoDB activityLogs.
+ */
+export async function mongoQueryActivityLogs(options: ActivityLogQueryOptions): Promise<ActivityLogQueryResult | null> {
+  if (!isMongoConnected() || !dbInstance) return null;
+  try {
+    const col = dbInstance.collection('activityLogs');
+    const clauses: Record<string, any>[] = [];
+
+    const cleanUser = typeof options.user === 'string' ? options.user.trim().slice(0, 120) : '';
+    if (cleanUser && cleanUser.toUpperCase() !== 'ALL') {
+      const exactUserRx = new RegExp(`^${escapeMongoRegex(cleanUser)}$`, 'i');
+      clauses.push({
+        $or: [
+          { userId: cleanUser },
+          { userName: exactUserRx }
+        ]
+      });
+    }
+
+    const cleanAction = typeof options.action === 'string' ? options.action.trim().slice(0, 100) : '';
+    if (cleanAction && cleanAction.toUpperCase() !== 'ALL') {
+      clauses.push({ action: cleanAction });
+    }
+
+    const fromIso = normalizeDateBound(options.fromDate, 'start');
+    const toIso = normalizeDateBound(options.toDate, 'end');
+    if (fromIso || toIso) {
+      const tsRange: Record<string, string> = {};
+      if (fromIso) tsRange.$gte = fromIso;
+      if (toIso) tsRange.$lte = toIso;
+      clauses.push({ timestamp: tsRange });
+    }
+
+    const cleanSearch = typeof options.search === 'string' ? options.search.trim().slice(0, 160) : '';
+    if (cleanSearch) {
+      const rx = new RegExp(escapeMongoRegex(cleanSearch), 'i');
+      clauses.push({
+        $or: [
+          { userName: rx },
+          { userRole: rx },
+          { userId: rx },
+          { action: rx },
+          { entityType: rx },
+          { entityId: rx },
+          { details: rx },
+          { ipAddress: rx }
+        ]
+      });
+    }
+
+    const filter = clauses.length > 0 ? { $and: clauses } : {};
+    const limit = Math.min(5000, Math.max(1, Number(options.limit || 100)));
+    const page = Math.max(1, Number(options.page || 1));
+    const skip = (page - 1) * limit;
+
+    const [total, rawDocs, distinctActions, userGroups] = await Promise.all([
+      col.countDocuments(filter),
+      col.find(filter, { projection: { _id: 0 } }).sort({ timestamp: -1 }).skip(skip).limit(limit).toArray(),
+      col.distinct('action'),
+      col.aggregate([
+        { $sort: { timestamp: -1 } },
+        {
+          $group: {
+            _id: { userId: '$userId', userName: '$userName' },
+            userRole: { $first: '$userRole' }
+          }
+        },
+        { $limit: 250 }
+      ]).toArray()
+    ]);
+
+    const userMap = new Map<string, ActivityLogFacetUser>();
+    for (const g of userGroups) {
+      const uid = String(g?._id?.userId || '').trim();
+      const uname = String(g?._id?.userName || '').trim();
+      const urole = String(g?.userRole || '').trim();
+      if (!uid && !uname) continue;
+      const key = `${uid}::${uname.toLowerCase()}`;
+      if (!userMap.has(key)) {
+        userMap.set(key, {
+          userId: uid || uname,
+          userName: uname || uid,
+          userRole: urole
+        });
+      }
+    }
+
+    const actions = (Array.isArray(distinctActions) ? distinctActions : [])
+      .map(a => String(a || '').trim())
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b));
+
+    const users = Array.from(userMap.values()).sort((a, b) => a.userName.localeCompare(b.userName));
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+
+    return {
+      logs: rawDocs,
+      total,
+      page,
+      limit,
+      totalPages,
+      facets: { users, actions }
+    };
+  } catch (err: any) {
+    console.warn('[MongoDB] Failed to query activityLogs:', err?.message || err);
+    return null;
+  }
+}
+
 
