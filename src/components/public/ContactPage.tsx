@@ -11,6 +11,7 @@ import {
   HelpCircle,
   MessageSquare
 } from 'lucide-react';
+import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
 
 export const ContactPage: React.FC = () => {
   const { settings, addToast } = useApp();
@@ -23,6 +24,9 @@ export const ContactPage: React.FC = () => {
   });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [turnstileStrictRequired, setTurnstileStrictRequired] = useState(false);
 
   useDocumentSEO({
     title: 'Contact NexGen Secretariat | NexGen Council',
@@ -60,6 +64,11 @@ export const ContactPage: React.FC = () => {
       return;
     }
 
+    if (turnstileStrictRequired && !turnstileToken) {
+      addToast('Please complete the Cloudflare Turnstile security verification before submitting.', 'error');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/contact?source=contact-page', {
@@ -76,7 +85,8 @@ export const ContactPage: React.FC = () => {
           subject: formData.subject,
           message: formData.message.trim(),
           source: 'Contact Page',
-          channel: 'contact_page'
+          channel: 'contact_page',
+          cfTurnstileToken: turnstileToken || undefined
         })
       });
 
@@ -105,6 +115,8 @@ export const ContactPage: React.FC = () => {
       addToast(err.message || 'Error transmitting inquiry.', 'error');
     } finally {
       setIsSubmitting(false);
+      setTurnstileToken('');
+      setTurnstileResetSignal((n) => n + 1);
     }
   };
 
@@ -332,6 +344,15 @@ export const ContactPage: React.FC = () => {
                     onChange={e => setFormData({ ...formData, message: e.target.value })}
                     placeholder="Describe your query or partnership proposal in detail..."
                     className="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-indigo-200 focus:border-indigo-600"
+                  />
+                </div>
+
+                <div className="pt-1">
+                  <TurnstileWidget
+                    action="contact_page"
+                    onTokenChange={setTurnstileToken}
+                    resetSignal={turnstileResetSignal}
+                    onStatusChange={(s) => setTurnstileStrictRequired(s.serverConfigured)}
                   />
                 </div>
 

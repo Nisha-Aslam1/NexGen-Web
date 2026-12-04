@@ -16,6 +16,7 @@ import {
   Smartphone,
   KeyRound
 } from 'lucide-react';
+import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
 
 export const AdminLogin: React.FC = () => {
   const { login, setupInitialAdmin, verifyTwoFactorLogin, setActivePage } = useApp();
@@ -26,6 +27,9 @@ export const AdminLogin: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lockoutSeconds, setLockoutSeconds] = useState<number>(0);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [turnstileStrictRequired, setTurnstileStrictRequired] = useState(false);
 
   // First-Run Initial Super Admin Setup state
   const [needsInitialSetup, setNeedsInitialSetup] = useState(false);
@@ -117,9 +121,16 @@ export const AdminLogin: React.FC = () => {
       return;
     }
 
+    if (turnstileStrictRequired && !turnstileToken) {
+      setErrorMessage('Please complete the Cloudflare Turnstile security verification before signing in.');
+      return;
+    }
+
     setIsSubmitting(true);
-    const result = await login(trimmedUser, trimmedPass);
+    const result = await login(trimmedUser, trimmedPass, turnstileToken || undefined);
     setIsSubmitting(false);
+    setTurnstileToken('');
+    setTurnstileResetSignal((n) => n + 1);
 
     if (result.requires2FA && result.temp2faToken) {
       setPassword('');
@@ -557,6 +568,15 @@ export const AdminLogin: React.FC = () => {
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+          </div>
+
+          <div className="pt-1">
+            <TurnstileWidget
+              action="admin_login"
+              onTokenChange={setTurnstileToken}
+              resetSignal={turnstileResetSignal}
+              onStatusChange={(s) => setTurnstileStrictRequired(s.serverConfigured)}
+            />
           </div>
 
           <button

@@ -22,6 +22,7 @@ import {
   RefreshCw,
   AlertCircle
 } from 'lucide-react';
+import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
 
 const SUPPORT_SESSION_STORAGE_KEY = 'nexgen_support_ai_session';
 const SUPPORT_LIVE_MODE_KEY = 'nexgen_support_live_mode';
@@ -248,6 +249,9 @@ export const SupportWidget: React.FC = () => {
   const [lookedUpTicket, setLookedUpTicket] = useState<TicketDetails | null>(null);
   const [followUpMessage, setFollowUpMessage] = useState('');
   const [sendingFollowUp, setSendingFollowUp] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [turnstileStrictRequired, setTurnstileStrictRequired] = useState(false);
   const lookedUpTicketRef = useRef<TicketDetails | null>(null);
 
   useEffect(() => {
@@ -732,6 +736,11 @@ export const SupportWidget: React.FC = () => {
       return;
     }
 
+    if (turnstileStrictRequired && !turnstileToken) {
+      addToast('Please complete the security verification check before submitting your ticket.', 'error');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const res = await fetch('/api/support-widget', {
@@ -751,7 +760,8 @@ export const SupportWidget: React.FC = () => {
           message: cleanMessage,
           source: 'Support Widget',
           channel: 'support_widget',
-          sessionId
+          sessionId,
+          cfTurnstileToken: turnstileToken || undefined
         })
       });
 
@@ -790,6 +800,8 @@ export const SupportWidget: React.FC = () => {
       addToast(err.message || 'Error submitting support ticket.', 'error');
     } finally {
       setIsSubmitting(false);
+      setTurnstileToken('');
+      setTurnstileResetSignal((n) => n + 1);
     }
   };
 
@@ -1608,6 +1620,14 @@ export const SupportWidget: React.FC = () => {
                           className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs focus:ring-2 focus:ring-indigo-200 focus:border-indigo-600 focus:outline-none"
                         />
                       </div>
+
+                      <TurnstileWidget
+                        action="support_widget"
+                        size="compact"
+                        onTokenChange={setTurnstileToken}
+                        resetSignal={turnstileResetSignal}
+                        onStatusChange={(s) => setTurnstileStrictRequired(s.serverConfigured)}
+                      />
 
                       <button
                         type="submit"

@@ -28,6 +28,7 @@ import {
 import { MasonryGrid } from '../common/MasonryGrid.tsx';
 import { FormattedText } from '../shared/FormattedText.tsx';
 import { stripRichTextToPlain } from '../../lib/richText.ts';
+import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
 
 export const EventsPage: React.FC = () => {
   const { events, setActivePage, addToast, selectedEventSlug, isLoadingPublicData, refreshData } = useApp();
@@ -52,6 +53,9 @@ export const EventsPage: React.FC = () => {
   } | null>(null);
   const [activeCertificate, setActiveCertificate] = useState<EventCertificate | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [turnstileStrictRequired, setTurnstileStrictRequired] = useState(false);
   const registrationSectionRef = useRef<HTMLDivElement>(null);
   const shouldJumpToRegistrationRef = useRef<boolean>(false);
   const jumpedAtRef = useRef<number>(0);
@@ -367,6 +371,11 @@ export const EventsPage: React.FC = () => {
       return;
     }
 
+    if (turnstileStrictRequired && !turnstileToken) {
+      addToast('Please complete the Cloudflare Turnstile security check before submitting.', 'error');
+      return;
+    }
+
     setSubmittingRsvp(true);
     try {
       const res = await fetch(`/api/events/${selectedEvent.id}/rsvp`, {
@@ -374,7 +383,8 @@ export const EventsPage: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           answers: formAnswers,
-          termsAccepted
+          termsAccepted,
+          cfTurnstileToken: turnstileToken || undefined
         })
       });
       const data = await res.json();
@@ -400,6 +410,8 @@ export const EventsPage: React.FC = () => {
       addToast(err.message || 'Unable to register right now.', 'error');
     } finally {
       setSubmittingRsvp(false);
+      setTurnstileToken('');
+      setTurnstileResetSignal((n) => n + 1);
     }
   };
 
@@ -879,6 +891,14 @@ export const EventsPage: React.FC = () => {
                           </span>
                         </label>
                       )}
+
+                      <TurnstileWidget
+                        action="event_rsvp"
+                        size="compact"
+                        onTokenChange={setTurnstileToken}
+                        resetSignal={turnstileResetSignal}
+                        onStatusChange={(s) => setTurnstileStrictRequired(s.serverConfigured)}
+                      />
 
                       <button
                         type="submit"

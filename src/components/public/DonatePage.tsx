@@ -26,6 +26,7 @@ import {
   HandHeart,
   ArrowRight
 } from 'lucide-react';
+import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
 
 type CauseId =
   | 'Education'
@@ -159,6 +160,9 @@ export const DonatePage: React.FC = () => {
   const [donorNote, setDonorNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [receiptRef, setReceiptRef] = useState<string | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [turnstileStrictRequired, setTurnstileStrictRequired] = useState(false);
 
   const canonicalBase =
     typeof window !== 'undefined' &&
@@ -363,6 +367,11 @@ export const DonatePage: React.FC = () => {
       return;
     }
 
+    if (turnstileStrictRequired && !turnstileToken) {
+      addToast('Please complete the Cloudflare Turnstile security check before submitting.', 'error');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const matchedCause = CAUSES.find(c => c.id === selectedCause);
@@ -382,7 +391,8 @@ export const DonatePage: React.FC = () => {
           amountPkr: Number(cleanAmount),
           paymentMethod,
           transactionId: transactionId.trim(),
-          donorNote: donorNote.trim()
+          donorNote: donorNote.trim(),
+          cfTurnstileToken: turnstileToken || undefined
         })
       });
 
@@ -409,6 +419,8 @@ export const DonatePage: React.FC = () => {
       addToast(err.message || 'Failed to submit donation confirmation.', 'error');
     } finally {
       setIsSubmitting(false);
+      setTurnstileToken('');
+      setTurnstileResetSignal((n) => n + 1);
     }
   };
 
@@ -1319,6 +1331,15 @@ export const DonatePage: React.FC = () => {
                     onChange={(e) => setDonorNote(e.target.value)}
                     placeholder="Share a message of hope or request an official acknowledgment receipt..."
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/25 focus:border-emerald-700 resize-none"
+                  />
+                </div>
+
+                <div className="pt-1">
+                  <TurnstileWidget
+                    action="donation_submit"
+                    onTokenChange={setTurnstileToken}
+                    resetSignal={turnstileResetSignal}
+                    onStatusChange={(s) => setTurnstileStrictRequired(s.serverConfigured)}
                   />
                 </div>
 

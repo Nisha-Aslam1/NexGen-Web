@@ -264,7 +264,7 @@ interface AppContextType {
   // Auth
   currentUser: User | null;
   authToken: string | null;
-  login: (username: string, password: string) => Promise<LoginResult>;
+  login: (username: string, password: string, cfTurnstileToken?: string) => Promise<LoginResult>;
   setupInitialAdmin: (payload: {
     username: string;
     password: string;
@@ -628,12 +628,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     setCurrentUser(user);
   };
 
-  const login = async (username: string, password: string): Promise<LoginResult> => {
+  const login = async (
+    username: string,
+    password: string,
+    cfTurnstileToken?: string
+  ): Promise<LoginResult> => {
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({
+          username,
+          password,
+          cfTurnstileToken: cfTurnstileToken || undefined
+        }),
         credentials: 'include'
       });
       const data = await res.json();

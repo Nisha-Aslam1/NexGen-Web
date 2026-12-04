@@ -33,6 +33,7 @@ import {
   X
 } from 'lucide-react';
 import { PaymentReceiptModal, PrintablePaymentReceiptData } from '../shared/PaymentReceiptModal.tsx';
+import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
 import {
   PAKISTAN_PAYMENT_APPS,
   MobileWalletAppOption,
@@ -316,6 +317,9 @@ export const MembershipForm: React.FC = () => {
   const [isAutoPolling, setIsAutoPolling] = useState<boolean>(false);
   const [copiedAccountKey, setCopiedAccountKey] = useState<string | null>(null);
   const [receiptModalData, setReceiptModalData] = useState<PrintablePaymentReceiptData | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [turnstileStrictRequired, setTurnstileStrictRequired] = useState(false);
 
   useEffect(() => {
     fetch('/api/payments/public-config')
@@ -656,6 +660,13 @@ export const MembershipForm: React.FC = () => {
     setSubmitError(null);
     if (!validateStep(4)) return;
 
+    if (turnstileStrictRequired && !turnstileToken) {
+      const msg = 'Please complete the Cloudflare Turnstile security check before submitting.';
+      setSubmitError({ message: msg });
+      addToast(msg, 'error');
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -699,7 +710,8 @@ export const MembershipForm: React.FC = () => {
         paymentTransactionId: paymentTransactionId.trim() || undefined,
         paymentChannel,
         paymentProofUrl: paymentProofUrl || undefined,
-        paymentNote: paymentNote.trim() || undefined
+        paymentNote: paymentNote.trim() || undefined,
+        cfTurnstileToken: turnstileToken || undefined
       };
 
       const res = await fetch('/api/memberships/apply', {
@@ -742,6 +754,8 @@ export const MembershipForm: React.FC = () => {
       addToast(msg, 'error');
     } finally {
       setIsSubmitting(false);
+      setTurnstileToken('');
+      setTurnstileResetSignal((n) => n + 1);
     }
   };
 
@@ -2459,6 +2473,15 @@ export const MembershipForm: React.FC = () => {
                       </span>
                     </label>
                     {errors.confirmedAccurate && <p className="text-rose-600 text-xs pl-7">{errors.confirmedAccurate}</p>}
+                  </div>
+
+                  <div className="pt-2">
+                    <TurnstileWidget
+                      action="membership_application"
+                      onTokenChange={setTurnstileToken}
+                      resetSignal={turnstileResetSignal}
+                      onStatusChange={(s) => setTurnstileStrictRequired(s.serverConfigured)}
+                    />
                   </div>
                 </div>
               )}

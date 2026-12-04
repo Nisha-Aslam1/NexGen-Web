@@ -79,6 +79,11 @@ import { generateAppointmentLetterPdfBuffer } from './server/appointmentPdf.ts';
 import { generateEventCertificatePdfBuffer } from './server/certificatePdf.ts';
 import { handleSupportAiChat, SUPPORT_AI_MODEL } from './server/supportAi.ts';
 import { parsePaymentEmailText, normalizeTid, buildPaymentReceiptEmail } from './server/paymentParser.ts';
+import {
+  createTurnstileMiddleware,
+  getTurnstileSiteKey,
+  isTurnstileServerConfigured
+} from './server/turnstile.ts';
 // android download zip packaging handled dynamically or via prebuilt assets
 
 const app = express();
@@ -645,10 +650,34 @@ function broadcastAdminChatPresence() {
 // API ROUTES
 // ----------------------------------------------------
 
-// 1. Health check
+// 1. Health check & Turnstile public configuration
 app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', time: new Date().toISOString() });
 });
+
+app.get('/api/turnstile/config', (_req, res) => {
+  res.json({
+    siteKey: getTurnstileSiteKey(),
+    serverConfigured: isTurnstileServerConfigured()
+  });
+});
+
+const requireTurnstile = (action: string) =>
+  createTurnstileMiddleware({
+    action,
+    getClientIp,
+    onFailure: (req, resInfo) => {
+      db.logActivity({
+        userId: 'security_shield',
+        userName: 'Security Shield',
+        userRole: 'SYSTEM',
+        action: 'TURNSTILE_FAILED',
+        entityType: 'Security',
+        details: `Turnstile verification failed for ${action} (${(resInfo.errorCodes || []).join(', ') || resInfo.error || 'missing/invalid'}).`,
+        ipAddress: getClientIp(req)
+      });
+    }
+  });
 
 // 2. First-Run Super Admin Setup & Authentication (Protected by Brute-Force Lockout Shield + Rate Limiter)
 app.get('/api/auth/setup-status', (_req, res) => {
@@ -693,7 +722,7 @@ app.post('/api/auth/setup-admin', authLoginLimiter, (req, res) => {
   }
 });
 
-app.post('/api/auth/login', authLoginLimiter, async (req, res) => {
+app.post('/api/auth/login', authLoginLimiter, requireTurnstile('admin_login'), async (req, res) => {
   const username = String(req.body?.username || req.body?.usernameOrEmail || '').trim();
   const password = String(req.body?.password || '').trim();
 
@@ -1412,7 +1441,7 @@ app.get('/api/auth/session', (req, res) => {
 });
 
 // 3. Public Volunteer Application Submission
-app.post('/api/applications', publicIntakeLimiter, (req, res) => {
+app.post('/api/applications', publicIntakeLimiter, requireTurnstile('volunteer_application'), (req, res) => {
   const body = req.body || {};
 
   // Server-side validations
@@ -1494,7 +1523,7 @@ app.post('/api/applications', publicIntakeLimiter, (req, res) => {
 });
 
 // 3b. Public Official Membership Application Submission
-app.post('/api/memberships/apply', publicIntakeLimiter, async (req, res) => {
+app.post('/api/memberships/apply', publicIntakeLimiter, requireTurnstile('membership_application'), async (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
 
   if (!body.fullName || String(body.fullName).trim().length < 2) {
@@ -3998,7 +4027,7 @@ function escapeCsvCell(raw: unknown): string {
   return `"${safe.replace(/"/g, '""')}"`;
 }
 
-app.post('/api/events/:id/rsvp', eventRsvpLimiter, (req, res) => {
+app.post('/api/events/:id/rsvp', eventRsvpLimiter, requireTurnstile('event_rsvp'), (req, res) => {
   const targetEvent = db.getEventBySlug(req.params.id);
   if (!targetEvent || targetEvent.status === 'Draft') {
     return res.status(404).json({ error: 'Event not found.' });
@@ -5103,7 +5132,7 @@ app.delete('/api/faqs/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICAT
 });
 
 // 10. Contact & Support Widget Inquiries (Structured Helpdesk Queue)
-app.post(['/api/contact', '/api/contacts', '/api/support-widget'], publicIntakeLimiter, (req, res) => {
+app.post(['/api/contact', '/api/contacts', '/api/support-widget'], publicIntakeLimiter, requireTurnstile('contact_support'), (req, res) => {
   const { name, email, phone, whatsapp, source, channel, subject, message, priority, sessionId } = req.body || {};
   const cleanName = typeof name === 'string' ? name.trim() : '';
   const cleanEmail = typeof email === 'string' ? email.trim() : '';
@@ -5277,7 +5306,7 @@ app.get(['/api/contact', '/api/contacts'], requireAuth(['ADMIN', 'CONTENT_MANAGE
 // 10b. Donations Submission & Secretariat Verification Registry
 const donationSubmitLimiter = rateLimit(20, 15 * 60 * 1000, 'donation_submit');
 
-app.post('/api/donations', donationSubmitLimiter, (req, res) => {
+app.post('/api/donations', donationSubmitLimiter, requireTurnstile('donation_submit'), (req, res) => {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const donorName = typeof body.donorName === 'string' ? body.donorName.trim().slice(0, 120) : '';
   const donorEmail = typeof body.donorEmail === 'string' ? body.donorEmail.trim().toLowerCase().slice(0, 160) : '';
@@ -8822,7 +8851,7 @@ app.get('/api/program-registrations', requireAuth(['ADMIN', 'CONTENT_MANAGER', '
   res.json({ registrations: db.getProgramRegistrations() });
 });
 
-app.post('/api/programs/:id/register', publicIntakeLimiter, (req, res) => {
+app.post('/api/programs/:id/register', publicIntakeLimiter, requireTurnstile('program_register'), (req, res) => {
   const programId = req.params.id;
   const program = db.getProgramBySlugOrId(programId);
   if (!program) {

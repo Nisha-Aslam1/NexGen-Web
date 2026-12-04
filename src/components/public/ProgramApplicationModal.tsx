@@ -6,6 +6,7 @@ import {
   getProgramApplicationAvailability
 } from '../../lib/programFormDefaults.ts';
 import { FormattedText } from '../shared/FormattedText.tsx';
+import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
 
 interface ProgramApplicationModalProps {
   program: Program;
@@ -26,6 +27,9 @@ export const ProgramApplicationModal: React.FC<ProgramApplicationModalProps> = (
     registrationCode: string;
     successConfirmationMessage: string;
   } | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [turnstileStrictRequired, setTurnstileStrictRequired] = useState(false);
 
   const handleInputChange = (fieldId: string, value: any) => {
     setFormData(prev => ({ ...prev, [fieldId]: value }));
@@ -51,6 +55,11 @@ export const ProgramApplicationModal: React.FC<ProgramApplicationModalProps> = (
       return;
     }
 
+    if (turnstileStrictRequired && !turnstileToken) {
+      setError('Please complete the Cloudflare Turnstile security check before submitting.');
+      return;
+    }
+
     try {
       setSubmitting(true);
       // Map system keys or answers
@@ -68,7 +77,8 @@ export const ProgramApplicationModal: React.FC<ProgramApplicationModalProps> = (
           phone,
           city,
           answers: formData,
-          notes: formData['pfld_motivation'] || formData['notes'] || ''
+          notes: formData['pfld_motivation'] || formData['notes'] || '',
+          cfTurnstileToken: turnstileToken || undefined
         })
       });
 
@@ -85,6 +95,8 @@ export const ProgramApplicationModal: React.FC<ProgramApplicationModalProps> = (
       setError(err.message || 'Submission failed.');
     } finally {
       setSubmitting(false);
+      setTurnstileToken('');
+      setTurnstileResetSignal((n) => n + 1);
     }
   };
 
@@ -243,6 +255,14 @@ export const ProgramApplicationModal: React.FC<ProgramApplicationModalProps> = (
                 <span>{config.termsText || 'I agree to the organizational terms and active commitment policy.'}</span>
               </label>
             )}
+
+            <TurnstileWidget
+              action="program_register"
+              size="compact"
+              onTokenChange={setTurnstileToken}
+              resetSignal={turnstileResetSignal}
+              onStatusChange={(s) => setTurnstileStrictRequired(s.serverConfigured)}
+            />
 
             <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
               <button

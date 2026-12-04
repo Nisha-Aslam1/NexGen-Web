@@ -21,6 +21,7 @@ import {
   MessageCircle,
   Award
 } from 'lucide-react';
+import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
 
 interface FormData {
   // Step 1: Personal Information
@@ -227,6 +228,9 @@ export const VolunteerForm: React.FC = () => {
         !isPresetVolunteerRole(initialDraft.formData.preferredRole)
     )
   );
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileResetSignal, setTurnstileResetSignal] = useState(0);
+  const [turnstileStrictRequired, setTurnstileStrictRequired] = useState(false);
 
   useDocumentSEO({
     title: 'Volunteer Application & Civic Enrollment | NexGen Council',
@@ -431,6 +435,13 @@ export const VolunteerForm: React.FC = () => {
     setSubmitError(null);
     if (!validateStep(4)) return;
 
+    if (turnstileStrictRequired && !turnstileToken) {
+      const msg = 'Please complete the Cloudflare Turnstile security check before submitting.';
+      setSubmitError({ message: msg });
+      addToast(msg, 'error');
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -468,7 +479,8 @@ export const VolunteerForm: React.FC = () => {
         emergencyContactPhone: formData.emergencyContactPhone,
         additionalMessage: formattedAdditionalNote,
         agreedToTerms: formData.agreedToTerms,
-        confirmedAccurate: formData.confirmedAccurate
+        confirmedAccurate: formData.confirmedAccurate,
+        cfTurnstileToken: turnstileToken || undefined
       };
 
       const res = await fetch('/api/applications', {
@@ -508,6 +520,8 @@ export const VolunteerForm: React.FC = () => {
       addToast(msg, 'error');
     } finally {
       setIsSubmitting(false);
+      setTurnstileToken('');
+      setTurnstileResetSignal((n) => n + 1);
     }
   };
 
@@ -1482,6 +1496,15 @@ export const VolunteerForm: React.FC = () => {
                       </span>
                     </label>
                     {errors.confirmedAccurate && <p className="text-rose-600 text-xs pl-7">{errors.confirmedAccurate}</p>}
+                  </div>
+
+                  <div className="pt-2">
+                    <TurnstileWidget
+                      action="volunteer_application"
+                      onTokenChange={setTurnstileToken}
+                      resetSignal={turnstileResetSignal}
+                      onStatusChange={(s) => setTurnstileStrictRequired(s.serverConfigured)}
+                    />
                   </div>
                 </div>
               )}

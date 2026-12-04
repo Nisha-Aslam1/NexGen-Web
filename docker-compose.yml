@@ -22,6 +22,9 @@ services:
       - PAYMENT_WEBHOOK_SECRET=${PAYMENT_WEBHOOK_SECRET:-}
       - SITE_URL=${SITE_URL:-https://nexgencouncil.bond}
       - JITSI_DOMAIN=${JITSI_DOMAIN:-meet.nexgencouncil.bond}
+      - TURNSTILE_SITE_KEY=${TURNSTILE_SITE_KEY:-0x4AAAAAAGfx6RuOYb_qscTu}
+      - TURNSTILE_SECRET_KEY=${TURNSTILE_SECRET_KEY:-}
+      - TURNSTILE_REQUIRE_VERIFY=${TURNSTILE_REQUIRE_VERIFY:-false}
     depends_on:
       mongodb:
         condition: service_healthy
