@@ -1,7 +1,7 @@
 # Security Summary
 
-**Reviewed Files**: 22
-**Issues Resolved**: 14
+**Reviewed Files**: 24
+**Issues Resolved**: 18
 
 ### Issues Resolved
 | Area | File | Line | What Was Happening | Impact | Status | How It Was Fixed |
@@ -20,6 +20,10 @@
 | Missing `object-src` / `base-uri` CSP Directives | `server.ts` | 248 | Default CSP header set `frame-ancestors` without restricting plugin execution or base URI hijacking. | Medium | Fixed | Added `object-src 'none'; base-uri 'self'; form-action 'self'` to the response `Content-Security-Policy` header. |
 | Exposed Unauthenticated MongoDB & Public Port 3000 | `docker-compose.yml`, `deploy-oracle.sh`, `Dockerfile`, `nginx-meet.conf` | 12, 34 | Docker deployment exposed port `3000` publicly, ran Node as `root`, launched MongoDB without `--auth`, and Nginx lacked dotfile/backup deny rules and rate limits. | High | Fixed | Bound app port to `127.0.0.1:3000`, dropped container privileges to `USER node`, enabled MongoDB `--auth`, blocked `.env`/`.git`/backups in Nginx, and closed public port `3000` in deploy scripts. |
 | Vulnerable Transitive npm/Bun Dependencies | `package.json`, `bun.lock` | 1 | Outdated packages (`express`, `vite`, `ws`, `qs`, `body-parser`, `proxy-addr`) carried known advisories. | High | Fixed | Upgraded packages to patched releases; `bun audit` verified 0 vulnerabilities across 472 audited packages. |
+| Missing Global NoSQL Operator & Prototype Sanitizer | `server.ts` | 321 | Request JSON bodies and query strings were not stripped at the API perimeter for MongoDB operator (`$ne`, `$gt`, `$where`) or prototype keys. | High | Fixed | Added `sanitizeIncomingPayload()` across `/api/*` to recursively strip `$`-prefixed and prototype-pollution keys and log probe attempts. |
+| Unenforced `ALLOWED_CORS_ORIGINS` on `/api/*` | `server.ts` | 350 | `.env.example` declared `ALLOWED_CORS_ORIGINS`, but `/api/*` had no explicit origin allowlist middleware enforcing it. | Medium | Fixed | Added `isCorsOriginAllowed()` middleware validating `Origin` against `ALLOWED_CORS_ORIGINS`, same-host, and dev/preview hosts, blocking unauthorized cross-origin calls (`403`). |
+| Unthrottled Ticket, Support-Live & Telemetry Routes | `server.ts` | 334, 5216, 6853, 7734 | Public ticket lookup/reply, support rating/mode switches, and analytics telemetry relied solely on the 240 req/min general bucket. | Medium | Fixed | Added `ticketLookupLimiter`, `supportTypingLimiter`, `telemetryLimiter`, and applied `supportChatLimiter` to live support rating/mode endpoints. |
+| Raw Error Messages, Missing Global Error Handler & `/uploads` Sandbox | `server.ts` | 8028, 8980, 9402 | Several system database catch blocks returned `err.message`, `/uploads/*` lacked a `default-src 'none'; sandbox` CSP header, and malformed JSON lacked a global JSON error handler. | Medium | Fixed | Masked errors with `safeErrorMessage()`, enforced `path.resolve()` prefix checks + sandbox CSP + `nosniff` on `/uploads/*`, and added a global Express error handler. |
 
 ### Safeguards Verified
 | Area | File | How It's Protected |
@@ -127,3 +131,22 @@ WebSocket upgrade handlers reject requests containing a `token` query parameter 
 | 1 | Upgrade request hits `httpServer.on('upgrade')` (`server.ts:9465`) | Parses URL search params |
 | 2 | `parsedUrl.searchParams.has('token')` matches at `server.ts:9468` | Writes `HTTP/1.1 401 Unauthorized` and destroys socket |
 | 3 | Verified live against running server via WebSocket handshake test | **Handled Safely** (returned `HTTP/1.1 401 Unauthorized`) |
+
+### 6. NoSQL Operator & Prototype-Pollution API Payload Sanitization + CORS Allowlist
+#### Summary
+| Field | Value |
+|---|---|
+| Issue Type | Operator Injection & Disallowed Cross-Origin Access |
+| Impact | High |
+| Affected File | `server.ts:321` |
+| Test Scenario | Sending `{"$gt": ""}` / `__proto__` keys or `Origin: https://evil-attacker.example` to `/api/*`, plus malformed JSON payload `{bad`. |
+
+#### How It Was Fixed
+`/api/*` middleware rejects non-allowlisted `Origin` headers with `403`, strips `$`-prefixed and prototype-pollution keys from `req.body` and `req.query`, and routes malformed JSON/runtime exceptions through a global error handler that masks stack details.
+
+#### Step-by-Step Trace
+| Step | What Happens in the Code | Outcome |
+|---|---|---|
+| 1 | Cross-origin request from `https://evil-attacker.example` enters `/api/*` (`server.ts:381`) | Fails `isCorsOriginAllowed()` and returns `403` |
+| 2 | Nested `{"$ne": null}` key reaches `sanitizeIncomingPayload()` (`server.ts:324`) | Key deleted before route handler runs; security event logged |
+| 3 | Malformed JSON body hits global error handler (`server.ts:9403`) | **Handled Safely** (returns clean `400` JSON without stack trace) |

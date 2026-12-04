@@ -317,6 +317,104 @@ function clearLoginFailures(req: Request, username: string) {
 
 app.use(express.json({ limit: '15mb' }));
 app.use(express.urlencoded({ extended: true, limit: '15mb' }));
+
+// Global NoSQL Operator & Prototype-Pollution Input Sanitizer
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeIncomingPayload(value: unknown, depth = 0): boolean {
+  if (depth > 20 || value === null || typeof value !== 'object') return false;
+  let strippedAny = false;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (sanitizeIncomingPayload(item, depth + 1)) strippedAny = true;
+    }
+    return strippedAny;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (key.startsWith('$') || FORBIDDEN_OBJECT_KEYS.has(key)) {
+      delete obj[key];
+      strippedAny = true;
+      continue;
+    }
+    if (sanitizeIncomingPayload(obj[key], depth + 1)) strippedAny = true;
+  }
+  return strippedAny;
+}
+
+const DEFAULT_ALLOWED_CORS_ORIGINS = [
+  'https://nexgencouncil.bond',
+  'https://www.nexgencouncil.bond',
+  'https://meet.nexgencouncil.bond'
+];
+
+function isCorsOriginAllowed(origin: string, reqHost: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const originHost = parsed.host.toLowerCase();
+    if (reqHost && originHost === reqHost) return true;
+
+    const envList = (process.env.ALLOWED_CORS_ORIGINS || '')
+      .split(',')
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean);
+    const allowlist = envList.length > 0 ? envList : DEFAULT_ALLOWED_CORS_ORIGINS;
+    if (allowlist.includes(parsed.origin.toLowerCase())) return true;
+
+    const hostname = parsed.hostname.toLowerCase();
+    const isLocalOrPreview =
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname.endsWith('.run.app') ||
+      hostname === 'aistudio.google.com' ||
+      hostname.endsWith('.usercontent.goog');
+    if (isLocalOrPreview && (process.env.NODE_ENV !== 'production' || reqHost.endsWith('.run.app') || reqHost.includes('localhost'))) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+app.use('/api', (req, res, next) => {
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const reqHost = (req.headers['x-forwarded-host'] as string || req.headers.host || '').split(',')[0].trim().toLowerCase();
+
+  if (originHeader) {
+    res.setHeader('Vary', 'Origin');
+    if (!isCorsOriginAllowed(originHeader, reqHost)) {
+      return res.status(403).json({ error: 'Cross-origin API request blocked by CORS policy.' });
+    }
+    res.setHeader('Access-Control-Allow-Origin', originHeader);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Requested-With, X-Auth-Token, X-Turnstile-Token, X-Meeting-Token, X-Webhook-Secret'
+    );
+    if (req.method === 'OPTIONS') {
+      return res.status(204).end();
+    }
+  }
+
+  const strippedBody = sanitizeIncomingPayload(req.body);
+  const strippedQuery = sanitizeIncomingPayload(req.query);
+  if (strippedBody || strippedQuery) {
+    db.logActivity({
+      userId: 'security_shield',
+      userName: 'Security Shield',
+      userRole: 'SYSTEM',
+      action: 'NOSQL_OPERATOR_STRIPPED',
+      entityType: 'Security',
+      details: `Stripped disallowed operator/prototype key(s) on ${req.method} ${req.path}`,
+      ipAddress: getClientIp(req)
+    });
+  }
+  next();
+});
+
 const generalApiLimiter = rateLimit(240, 60 * 1000, 'global_api');
 const meetingRealtimeLimiter = rateLimit(2400, 60 * 1000, 'meetings_live_api');
 const authLoginLimiter = rateLimit(20, 15 * 60 * 1000, 'auth_login');
@@ -325,7 +423,10 @@ const passwordChangeLimiter = rateLimit(15, 15 * 60 * 1000, 'pwd_change');
 const appointmentVerifyLimiter = rateLimit(30, 5 * 60 * 1000, 'apt_verify');
 const publicIntakeLimiter = rateLimit(20, 15 * 60 * 1000, 'public_intake');
 const verifyLookupLimiter = rateLimit(60, 5 * 60 * 1000, 'verify_lookup');
+const ticketLookupLimiter = rateLimit(40, 5 * 60 * 1000, 'ticket_lookup');
 const supportChatLimiter = rateLimit(40, 5 * 60 * 1000, 'support_chat');
+const supportTypingLimiter = rateLimit(120, 60 * 1000, 'support_typing');
+const telemetryLimiter = rateLimit(120, 60 * 1000, 'analytics_telemetry');
 const meetingJoinLimiter = rateLimit(30, 5 * 60 * 1000, 'meeting_join');
 
 app.use('/api', (req, res, next) => {
@@ -1406,7 +1507,10 @@ app.get('/api/system/security-status', requireAuth(['SUPER_ADMIN']), (req, res) 
     inMemoryWebTokens: true,
     passwordPolicyMinLength: 8,
     twoFactorBruteForceProtection: true,
-    svgUploadBlocked: true
+    svgUploadBlocked: true,
+    nosqlOperatorSanitizerActive: true,
+    corsAllowlistActive: true,
+    turnstileConfigured: isTurnstileServerConfigured()
   });
 });
 
@@ -5216,7 +5320,7 @@ app.post(['/api/contact', '/api/contacts', '/api/support-widget'], publicIntakeL
 });
 
 // Public Visitor: Look up Helpdesk Ticket Status & Replies by Ticket Number
-app.get('/api/support-tickets/lookup/:ticketNumber', (req, res) => {
+app.get('/api/support-tickets/lookup/:ticketNumber', ticketLookupLimiter, (req, res) => {
   const ticket = db.getContactByTicketNumber(req.params.ticketNumber);
   if (!ticket) {
     return res.status(404).json({
@@ -5241,7 +5345,7 @@ app.get('/api/support-tickets/lookup/:ticketNumber', (req, res) => {
 });
 
 // Public Visitor: Post Follow-up Reply to Existing Support Ticket
-app.post('/api/support-tickets/:ticketNumber/visitor-reply', (req, res) => {
+app.post('/api/support-tickets/:ticketNumber/visitor-reply', ticketLookupLimiter, (req, res) => {
   const cleanMessage = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
   const cleanName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   if (!cleanMessage || cleanMessage.length > 2000) {
@@ -6855,7 +6959,7 @@ app.post('/api/support-live/visitor-message', supportChatLimiter, (req, res) => 
 });
 
 // Public Visitor & Agent: Broadcast visitor typing indicator
-app.post('/api/support-live/typing', (req, res) => {
+app.post('/api/support-live/typing', supportTypingLimiter, (req, res) => {
   const { sessionId, isTyping, visitorName } = req.body || {};
   const cleanSession = typeof sessionId === 'string' ? sessionId.trim() : '';
   if (cleanSession) {
@@ -6870,7 +6974,7 @@ app.post('/api/support-live/typing', (req, res) => {
 });
 
 // Public Visitor: Submit CSAT Rating & Feedback
-app.post('/api/support-live/rate', (req, res) => {
+app.post('/api/support-live/rate', supportChatLimiter, (req, res) => {
   const { sessionId, rating, feedback } = req.body || {};
   const cleanSession = typeof sessionId === 'string' ? sessionId.trim() : '';
   const numRating = Number(rating);
@@ -6887,7 +6991,7 @@ app.post('/api/support-live/rate', (req, res) => {
 });
 
 // Public Visitor: Switch chat mode between AI and Live Human
-app.post('/api/support-live/switch-mode', (req, res) => {
+app.post('/api/support-live/switch-mode', supportChatLimiter, (req, res) => {
   const { sessionId, mode } = req.body || {};
   const cleanSession = typeof sessionId === 'string' ? sessionId.trim() : '';
   const targetMode = mode === 'human' ? 'human' : 'ai';
@@ -7739,7 +7843,7 @@ function parseAnalyticsQuery(req: Request): { range: AnalyticsRange; includeAdmi
   return { range, includeAdmin };
 }
 
-app.post('/api/analytics/track', async (req, res) => {
+app.post('/api/analytics/track', telemetryLimiter, async (req, res) => {
   try {
     const body = req.body || {};
     const sessionId = sanitizeTelemetryStr(body.sessionId, 80);
@@ -7774,7 +7878,7 @@ app.post('/api/analytics/track', async (req, res) => {
   }
 });
 
-app.post('/api/analytics/heartbeat', async (req, res) => {
+app.post('/api/analytics/heartbeat', telemetryLimiter, async (req, res) => {
   try {
     const body = req.body || {};
     const sessionId = sanitizeTelemetryStr(body.sessionId, 80);
@@ -8035,7 +8139,7 @@ app.get('/api/system/database/collections/:name', requireAuth(['SUPER_ADMIN']), 
     const result = db.queryCollectionRecords(name, { search, page, limit, sortBy, sortDir });
     res.json(result);
   } catch (err: any) {
-    res.status(400).json({ error: err.message || 'Could not query collection.' });
+    res.status(400).json({ error: safeErrorMessage(err, 'Could not query collection.') });
   }
 });
 
@@ -8059,7 +8163,7 @@ app.post('/api/system/database/collections/:name', requireAuth(['SUPER_ADMIN']),
     });
     res.status(201).json({ success: true, item: created });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message || 'Could not create record.' });
+    res.status(400).json({ success: false, error: safeErrorMessage(err, 'Could not create record.') });
   }
 });
 
@@ -8084,7 +8188,7 @@ app.put('/api/system/database/collections/:name/:id', requireAuth(['SUPER_ADMIN'
     });
     res.json({ success: true, item: updated });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message || 'Could not update record.' });
+    res.status(400).json({ success: false, error: safeErrorMessage(err, 'Could not update record.') });
   }
 });
 
@@ -8133,7 +8237,7 @@ app.delete('/api/system/database/collections/:name/:id', requireAuth(['SUPER_ADM
     });
     res.json({ success: true, ...result });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message || 'Could not delete record.' });
+    res.status(400).json({ success: false, error: safeErrorMessage(err, 'Could not delete record.') });
   }
 });
 
@@ -8176,7 +8280,7 @@ app.post('/api/system/database/collections/:name/bulk-delete', requireAuth(['SUP
     });
     res.json({ success: true, ...result });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message || 'Bulk delete failed.' });
+    res.status(400).json({ success: false, error: safeErrorMessage(err, 'Bulk delete failed.') });
   }
 });
 
@@ -8200,7 +8304,7 @@ app.post('/api/system/database/collections/:name/clear', requireAuth(['SUPER_ADM
     });
     res.json({ success: true, ...result });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message || 'Could not clear collection.' });
+    res.status(400).json({ success: false, error: safeErrorMessage(err, 'Could not clear collection.') });
   }
 });
 
@@ -8251,7 +8355,7 @@ app.post('/api/system/database/import', requireAuth(['SUPER_ADMIN']), async (req
     });
     res.json({ success: true, ...result });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message || 'Import failed.' });
+    res.status(400).json({ success: false, error: safeErrorMessage(err, 'Import failed.') });
   }
 });
 
@@ -8308,7 +8412,7 @@ app.post('/api/system/database/snapshots/:filename/restore', requireAuth(['SUPER
     });
     res.json({ success: true, ...result });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message || 'Failed to restore snapshot.' });
+    res.status(400).json({ success: false, error: safeErrorMessage(err, 'Failed to restore snapshot.') });
   }
 });
 
@@ -8329,7 +8433,7 @@ app.delete('/api/system/database/snapshots/:filename', requireAuth(['SUPER_ADMIN
     });
     res.json({ success: true });
   } catch (err: any) {
-    res.status(400).json({ success: false, error: err.message || 'Could not delete snapshot.' });
+    res.status(400).json({ success: false, error: safeErrorMessage(err, 'Could not delete snapshot.') });
   }
 });
 
@@ -8791,7 +8895,7 @@ app.post('/api/system/admin-credentials', passwordChangeLimiter, requireAuth(['S
       user: updatedUser
     });
   } catch (err: any) {
-    res.status(400).json({ success: false, message: err.message });
+    res.status(400).json({ success: false, message: safeErrorMessage(err, 'Could not update administrator credentials.') });
   }
 });
 
@@ -8991,14 +9095,26 @@ async function startServer() {
     console.warn('[Storage] Uploads sync error on startup:', syncErr);
   }
 
-  // Dedicated /uploads/meetings/:filename serving handler with Range playback & backup restore
+  // Dedicated /uploads/meetings/:filename serving handler with Range playback, path confinement & sandbox CSP
   app.get('/uploads/meetings/:filename', (req, res) => {
     const safeFilename = path.basename(req.params.filename);
-    const publicPath = path.join(publicMeetingsDir, safeFilename);
-    const backupPath = path.join(persistentMeetingsDir, safeFilename);
+    const resolvedPublicDir = path.resolve(publicMeetingsDir);
+    const resolvedBackupDir = path.resolve(persistentMeetingsDir);
+    const publicPath = path.resolve(resolvedPublicDir, safeFilename);
+    const backupPath = path.resolve(resolvedBackupDir, safeFilename);
+
+    if (
+      !safeFilename ||
+      !publicPath.startsWith(resolvedPublicDir + path.sep) ||
+      !backupPath.startsWith(resolvedBackupDir + path.sep)
+    ) {
+      return res.status(400).send('Invalid file path');
+    }
 
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Cache-Control', 'public, max-age=259200');
 
@@ -9018,15 +9134,27 @@ async function startServer() {
     return res.status(404).send('Meeting capture not found');
   });
 
-  // Resilient /uploads/:filename serving handler with auto-restoration from data/uploads and MongoDB
+  // Resilient /uploads/:filename serving handler with auto-restoration, path confinement & sandbox CSP
   app.get('/uploads/:filename', async (req, res, next) => {
     const rawFilename = req.params.filename;
-    // Sanitize filename to prevent directory traversal
     const safeFilename = path.basename(rawFilename);
-    const publicPath = path.join(publicUploadsDir, safeFilename);
+    const resolvedPublicDir = path.resolve(publicUploadsDir);
+    const resolvedBackupDir = path.resolve(persistentUploadsDir);
+    const publicPath = path.resolve(resolvedPublicDir, safeFilename);
+    const backupPath = path.resolve(resolvedBackupDir, safeFilename);
+
+    if (
+      !safeFilename ||
+      !publicPath.startsWith(resolvedPublicDir + path.sep) ||
+      !backupPath.startsWith(resolvedBackupDir + path.sep)
+    ) {
+      return res.status(400).send('Invalid file path');
+    }
 
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Cache-Control', 'public, max-age=31536000');
     res.setHeader('X-Robots-Tag', 'index, follow');
 
@@ -9036,7 +9164,6 @@ async function startServer() {
     }
 
     // 2. Check local data/uploads backup
-    const backupPath = path.join(persistentUploadsDir, safeFilename);
     if (fs.existsSync(backupPath) && fs.statSync(backupPath).isFile()) {
       try {
         fs.copyFileSync(backupPath, publicPath);
@@ -9075,6 +9202,8 @@ async function startServer() {
     setHeaders: (res) => {
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
     }
   }));
@@ -9416,6 +9545,24 @@ async function startServer() {
       }
     });
   }
+
+  // Global Express Error Handler (prevents stack-trace / HTML error leakage on malformed JSON or runtime errors)
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+      return res.status(400).json({ error: 'Malformed JSON request payload.' });
+    }
+    if (err?.type === 'entity.too.large') {
+      return res.status(413).json({ error: 'Request payload exceeds the maximum allowed size.' });
+    }
+    console.error('[Server] Request error:', req.method, req.path, err?.message || err);
+    if (req.path.startsWith('/api/')) {
+      return res.status(err?.status || 500).json({
+        error: safeErrorMessage(err, 'An unexpected server error occurred.')
+      });
+    }
+    return res.status(err?.status || 500).send(safeErrorMessage(err, 'Internal Server Error'));
+  });
 
   // Hydrate MongoDB before accepting SSR/API traffic (bounded wait so server always boots cleanly)
   try {
