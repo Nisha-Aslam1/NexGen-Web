@@ -643,12 +643,15 @@ export interface TeamMember {
 export interface GalleryItem {
   id: string;
   title: string;
+  slug?: string;
   category: string;
   imageUrl: string;
   date: string;
   displayOrder: number;
   caption?: string;
   imageAlt?: string;
+  seoTitle?: string;
+  seoDescription?: string;
 }
 
 export interface FaqItem {

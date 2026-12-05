@@ -6146,9 +6146,28 @@ class Database {
     return [...this.data.gallery].sort((a, b) => a.displayOrder - b.displayOrder);
   }
 
+  getGalleryBySlug(slug: string) {
+    const clean = (slug || '').trim().toLowerCase();
+    return this.data.gallery.find(
+      g => (g.slug && g.slug.toLowerCase() === clean) || g.id.toLowerCase() === clean
+    ) || null;
+  }
+
+  private slugifyTitle(title: string): string {
+    return (title || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+  }
+
   createGalleryItem(item: Omit<GalleryItem, 'id'>) {
+    const title = (item.title || 'Untitled Photo').trim();
+    const slug = (item.slug && item.slug.trim()) ? this.slugifyTitle(item.slug) : this.slugifyTitle(title);
     const newItem: GalleryItem = {
       ...item,
+      title,
+      slug,
       date: item.date || new Date().toISOString().split('T')[0],
       displayOrder: typeof item.displayOrder === 'number' ? item.displayOrder : this.data.gallery.length + 1,
       id: `gal_${Date.now()}`
@@ -6163,9 +6182,15 @@ class Database {
     const idx = this.data.gallery.findIndex(g => g.id === id);
     if (idx === -1) return null;
     const current = this.data.gallery[idx];
+    const newTitle = typeof updates.title === 'string' && updates.title.trim() ? updates.title.trim() : current.title;
+    const newSlug = updates.slug !== undefined
+      ? (updates.slug ? this.slugifyTitle(updates.slug) : this.slugifyTitle(newTitle))
+      : (updates.title ? this.slugifyTitle(newTitle) : current.slug);
+
     const updated: GalleryItem = {
       ...current,
-      ...(typeof updates.title === 'string' && updates.title.trim() ? { title: updates.title.trim() } : {}),
+      title: newTitle,
+      slug: newSlug,
       ...(typeof updates.category === 'string' && updates.category.trim() ? { category: updates.category.trim() } : {}),
       ...(typeof updates.imageUrl === 'string' && updates.imageUrl.trim() ? { imageUrl: updates.imageUrl.trim() } : {}),
       ...(typeof updates.imageAlt === 'string'
@@ -6173,6 +6198,8 @@ class Database {
         : {}),
       ...(typeof updates.caption === 'string' ? { caption: updates.caption.trim() } : {}),
       ...(typeof updates.date === 'string' && updates.date.trim() ? { date: updates.date.trim() } : {}),
+      ...(typeof updates.seoTitle === 'string' ? { seoTitle: updates.seoTitle.trim().slice(0, 120) } : {}),
+      ...(typeof updates.seoDescription === 'string' ? { seoDescription: updates.seoDescription.trim().slice(0, 320) } : {}),
       ...(typeof updates.displayOrder === 'number' && !Number.isNaN(updates.displayOrder)
         ? { displayOrder: updates.displayOrder }
         : {})

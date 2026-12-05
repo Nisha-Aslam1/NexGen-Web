@@ -1061,6 +1061,73 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     };
   }
 
+  // Handle Dynamic Gallery Item (/gallery/:slug)
+  if (cleanPath.startsWith('/gallery/')) {
+    const slug = safeDecodeSlug(rawCleanPath.slice('/gallery/'.length));
+    const galleryItem = typeof db.getGalleryBySlug === 'function' ? db.getGalleryBySlug(slug) : null;
+
+    if (galleryItem) {
+      const itemSlug = galleryItem.slug || galleryItem.id;
+      const rawImg = (galleryItem.imageUrl || '').trim();
+      const resolvedImg = rawImg ? resolvePublicImageUrl(rawImg, siteUrl, { allowDataUrl: false }) || '' : '';
+      const hasImg = Boolean(resolvedImg);
+      const imgAlt = hasImg
+        ? buildAutoImageAlt({
+            type: 'gallery',
+            customAlt: galleryItem.imageAlt,
+            title: galleryItem.title,
+            category: galleryItem.category,
+            caption: galleryItem.caption
+          })
+        : '';
+      const imgCaption = buildAutoImageCaption({
+        type: 'gallery',
+        customAlt: galleryItem.imageAlt,
+        title: galleryItem.title,
+        category: galleryItem.category,
+        caption: galleryItem.caption
+      });
+      const itemTitle = (galleryItem.seoTitle || '').trim() || `${galleryItem.title} | Media Gallery | ${shortBrand}`;
+      const itemDesc = (galleryItem.seoDescription || '').trim() || galleryItem.caption || `Photo highlight: ${galleryItem.title} (${galleryItem.category}) organized by ${shortBrand}.`;
+      const resolvedCanonical = `${siteUrl}/gallery/${itemSlug}`;
+
+      const imageObject = hasImg
+        ? {
+            '@context': 'https://schema.org',
+            ...buildImageObjectSchema({
+              url: resolvedImg,
+              alt: imgAlt,
+              name: galleryItem.title,
+              caption: imgCaption,
+              pageUrl: resolvedCanonical,
+              orgName,
+              representativeOfPage: true
+            })
+          }
+        : null;
+
+      return {
+        title: itemTitle,
+        description: itemDesc.slice(0, 160),
+        canonicalUrl: resolvedCanonical,
+        ogType: 'website',
+        ogImage: resolvedImg,
+        ogImageAlt: imgAlt,
+        keywords: [...CORE_NEXGEN_KEYWORDS, galleryItem.title, galleryItem.category, 'NexGen gallery photo'],
+        noscriptImages: hasImg ? [{ url: resolvedImg, alt: imgAlt, title: galleryItem.title }] : [],
+        jsonLd: [
+          orgSchema,
+          ...(imageObject ? [imageObject] : []),
+          createBreadcrumbs([
+            { name: 'Home', url: `${siteUrl}/` },
+            { name: 'Media Gallery', url: `${siteUrl}/gallery` },
+            { name: galleryItem.title, url: resolvedCanonical }
+          ])
+        ]
+      };
+    }
+  }
+
   // Handle Gallery
   if (cleanPath === '/gallery') {
     const galleryItems = typeof db.getGallery === 'function' ? db.getGallery() : [];
@@ -1776,17 +1843,6 @@ export function generateSitemapXml(siteUrl: string): string {
         }))
     },
     {
-      url: `${siteUrl}/gallery`,
-      priority: '0.8',
-      changefreq: 'weekly',
-      lastmod: currentDate,
-      images: galleryItems.map(g => ({
-        url: g.imageUrl,
-        title: buildAutoImageAlt({ type: 'gallery', customAlt: g.imageAlt, title: g.title, category: g.category, caption: g.caption }),
-        caption: buildAutoImageCaption({ type: 'gallery', customAlt: g.imageAlt, title: g.title, category: g.category, caption: g.caption })
-      }))
-    },
-    {
       url: `${siteUrl}/contact`,
       priority: '0.8',
       changefreq: 'monthly',
@@ -1926,7 +1982,24 @@ export function generateSitemapXml(siteUrl: string): string {
       : []
   }));
 
-  const allUrls = [...staticRoutes, ...dynamicPrograms, ...dynamicEvents, ...dynamicNews];
+  // Dynamic Gallery
+  const dynamicGallery = galleryItems.map(g => ({
+    url: `${siteUrl}/gallery/${encodeURIComponent(g.slug || g.id)}`,
+    priority: '0.8',
+    changefreq: 'monthly',
+    lastmod: formatSitemapDate(g.date),
+    images: (g.imageUrl || '').trim()
+      ? [
+          {
+            url: g.imageUrl,
+            title: g.title,
+            caption: g.caption || g.title
+          }
+        ]
+      : []
+  }));
+
+  const allUrls = [...staticRoutes, ...dynamicPrograms, ...dynamicEvents, ...dynamicNews, ...dynamicGallery];
 
   const xmlEntries = allUrls
     .map(item => {
@@ -2007,14 +2080,18 @@ export function generateImageSitemapXml(siteUrl: string): string {
           caption: buildAutoImageCaption({ type: 'team', customAlt: m.imageAlt, name: m.name, role: m.position, department: m.department, caption: m.bio })
         }))
     },
-    {
-      url: `${siteUrl}/gallery`,
-      images: galleryItems.map(g => ({
-        url: g.imageUrl,
-        title: buildAutoImageAlt({ type: 'gallery', customAlt: g.imageAlt, title: g.title, category: g.category, caption: g.caption }),
-        caption: buildAutoImageCaption({ type: 'gallery', customAlt: g.imageAlt, title: g.title, category: g.category, caption: g.caption })
-      }))
-    },
+    ...galleryItems
+      .filter(g => Boolean((g.imageUrl || '').trim()))
+      .map(g => ({
+        url: `${siteUrl}/gallery/${encodeURIComponent(g.slug || g.id)}`,
+        images: [
+          {
+            url: g.imageUrl,
+            title: g.title,
+            caption: g.caption || g.title
+          }
+        ]
+      })),
     {
       url: `${siteUrl}/donate`,
       images: [

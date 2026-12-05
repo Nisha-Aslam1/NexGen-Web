@@ -135,6 +135,7 @@ export function parsePathname(pathname: string, hash?: string): {
   eventSlug?: string;
   newsSlug?: string;
   meetingCode?: string;
+  gallerySlug?: string;
   adminTab?: AdminTab;
 } {
   let clean = pathname.split('?')[0].replace(/\/$/, '').toLowerCase() || '/';
@@ -180,6 +181,9 @@ export function parsePathname(pathname: string, hash?: string): {
     return { page: 'news', newsSlug: clean.replace('/news/', '') };
   }
   if (clean === '/gallery') return { page: 'gallery' };
+  if (clean.startsWith('/gallery/')) {
+    return { page: 'gallery', gallerySlug: clean.replace('/gallery/', '') };
+  }
   if (clean === '/team' || clean === '/leadership') return { page: 'team' };
   if (clean === '/volunteer' || clean === '/volunteer-with-us' || clean === '/volunteer-apply') return { page: 'volunteer' };
   if (clean === '/membership' || clean === '/membership-apply' || clean === '/join-membership') return { page: 'membership' };
@@ -222,14 +226,15 @@ export function getPathForPage(
   programSlug?: string | null,
   eventSlug?: string | null,
   newsSlug?: string | null,
-  meetingCode?: string | null
+  meetingCode?: string | null,
+  gallerySlug?: string | null
 ): string {
   if (page === 'home') return '/';
   if (page === 'about') return '/about';
   if (page === 'programs') return programSlug ? `/programs/${programSlug}` : '/programs';
   if (page === 'events') return eventSlug ? `/events/${eventSlug}` : '/events';
   if (page === 'news') return newsSlug ? `/news/${newsSlug}` : '/news';
-  if (page === 'gallery') return '/gallery';
+  if (page === 'gallery') return gallerySlug ? `/gallery/${gallerySlug}` : '/gallery';
   if (page === 'team') return '/team';
   if (page === 'volunteer' || page === 'volunteer-apply') return '/volunteer';
   if (page === 'membership' || page === 'membership-apply') return '/membership';
@@ -264,6 +269,8 @@ interface AppContextType {
   setSelectedNewsSlug: (slug: string | null) => void;
   selectedMeetingCode: string | null;
   setSelectedMeetingCode: (code: string | null) => void;
+  selectedGallerySlug: string | null;
+  setSelectedGallerySlug: (slug: string | null) => void;
 
   // Auth
   currentUser: User | null;
@@ -341,6 +348,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [selectedEventSlug, setSelectedEventSlug] = useState<string | null>(initialNav.eventSlug || null);
   const [selectedNewsSlug, setSelectedNewsSlug] = useState<string | null>(initialNav.newsSlug || null);
   const [selectedMeetingCode, setSelectedMeetingCode] = useState<string | null>(initialNav.meetingCode || null);
+  const [selectedGallerySlug, setSelectedGallerySlug] = useState<string | null>(initialNav.gallerySlug || null);
 
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -357,6 +365,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setSelectedEventSlug(parsed.eventSlug || null);
       setSelectedNewsSlug(parsed.newsSlug || null);
       setSelectedMeetingCode(parsed.meetingCode || null);
+      setSelectedGallerySlug(parsed.gallerySlug || null);
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -374,6 +383,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     let eSlug = selectedEventSlug;
     let nSlug = selectedNewsSlug;
     let mCode = selectedMeetingCode;
+    let gSlug = selectedGallerySlug;
 
     if (page === 'programs') {
       pSlug = slug !== undefined ? slug : null;
@@ -381,17 +391,27 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setSelectedEventSlug(null);
       setSelectedNewsSlug(null);
       setSelectedMeetingCode(null);
+      setSelectedGallerySlug(null);
     } else if (page === 'events') {
       eSlug = slug !== undefined ? slug : null;
       setSelectedEventSlug(eSlug);
       setSelectedProgramSlug(null);
       setSelectedNewsSlug(null);
       setSelectedMeetingCode(null);
+      setSelectedGallerySlug(null);
     } else if (page === 'news') {
       nSlug = slug !== undefined ? slug : null;
       setSelectedNewsSlug(nSlug);
       setSelectedProgramSlug(null);
       setSelectedEventSlug(null);
+      setSelectedMeetingCode(null);
+      setSelectedGallerySlug(null);
+    } else if (page === 'gallery') {
+      gSlug = slug !== undefined ? slug : null;
+      setSelectedGallerySlug(gSlug);
+      setSelectedProgramSlug(null);
+      setSelectedEventSlug(null);
+      setSelectedNewsSlug(null);
       setSelectedMeetingCode(null);
     } else if (page === 'room') {
       mCode = slug !== undefined ? slug : null;
@@ -399,19 +419,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setSelectedProgramSlug(null);
       setSelectedEventSlug(null);
       setSelectedNewsSlug(null);
+      setSelectedGallerySlug(null);
     } else {
       setSelectedProgramSlug(null);
       setSelectedEventSlug(null);
       setSelectedNewsSlug(null);
       setSelectedMeetingCode(null);
+      setSelectedGallerySlug(null);
       pSlug = null;
       eSlug = null;
       nSlug = null;
       mCode = null;
+      gSlug = null;
     }
 
     if (typeof window !== 'undefined') {
-      const targetUrl = getPathForPage(page, pSlug, eSlug, nSlug, mCode);
+      const targetUrl = getPathForPage(page, pSlug, eSlug, nSlug, mCode, gSlug);
       if (window.location.pathname !== targetUrl) {
         window.history.pushState(null, '', targetUrl);
       }
@@ -813,6 +836,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         setSelectedNewsSlug,
         selectedMeetingCode,
         setSelectedMeetingCode,
+        selectedGallerySlug,
+        setSelectedGallerySlug,
         currentUser,
         authToken,
         login,
