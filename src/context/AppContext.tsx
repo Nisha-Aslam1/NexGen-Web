@@ -70,7 +70,8 @@ export type AdminTab =
   | 'database'
   | 'meetings'
   | 'team-chat'
-  | 'short-links';
+  | 'short-links'
+  | 'drafts';
 
 interface Toast {
   id: string;
@@ -111,13 +112,13 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'payments', 'donations', 'id-cards', 'appointment-letters', 'contacts', 'email', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'CONTENT_MANAGER') {
-    return ['dashboard', 'meetings', 'analytics', 'programs', 'events', 'news', 'team', 'gallery', 'faqs', 'donations', 'contacts', 'email', 'settings', 'activity', 'short-links'].includes(tab);
+    return ['dashboard', 'drafts', 'meetings', 'analytics', 'programs', 'events', 'news', 'team', 'gallery', 'faqs', 'donations', 'contacts', 'email', 'settings', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'COMMUNICATIONS_OFFICER') {
-    return ['dashboard', 'contacts', 'email', 'news', 'gallery', 'faqs', 'analytics', 'activity', 'short-links'].includes(tab);
+    return ['dashboard', 'drafts', 'contacts', 'email', 'news', 'gallery', 'faqs', 'analytics', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'EVENT_COORDINATOR') {
-    return ['dashboard', 'programs', 'events', 'gallery', 'meetings', 'analytics', 'activity', 'short-links'].includes(tab);
+    return ['dashboard', 'drafts', 'programs', 'events', 'gallery', 'meetings', 'analytics', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'MEETING_HOST') {
     return ['dashboard', 'meetings', 'analytics', 'activity', 'short-links'].includes(tab);
@@ -193,6 +194,8 @@ export function parsePathname(pathname: string, hash?: string): {
   if (clean === '/donation-policy' || clean === '/refund-policy' || clean === '/donations-policy' || clean === '/payment-policy') return { page: 'donation-policy' };
   if (clean === '/disclaimer' || clean === '/legal' || clean === '/legal-disclaimer' || clean === '/governance-notice') return { page: 'disclaimer' };
   if (clean === '/admin-login' || clean === '/login') return { page: 'admin-login' };
+  if (clean === '/admin/drafts') return { page: 'admin', adminTab: 'drafts' };
+  if (clean === '/admin/admin-ai') return { page: 'admin', adminTab: 'admin-ai' };
   if (clean === '/admin/meetings') return { page: 'admin', adminTab: 'meetings' };
   if (clean === '/admin/memberships') return { page: 'admin', adminTab: 'memberships' };
   if (clean === '/admin/payments') return { page: 'admin', adminTab: 'payments' };
@@ -301,17 +304,39 @@ interface AppContextType {
   pendingPaymentsCount: number;
   pendingDonationsCount: number;
   unreadContactsCount: number;
+  draftsCount: number;
   triggerRealtimeSync: (forceFullRefresh?: boolean) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
+
+const DEDICATED_ADMIN_TAB_PATHS: Partial<Record<AdminTab, string>> = {
+  drafts: '/admin/drafts',
+  'admin-ai': '/admin/admin-ai',
+  meetings: '/admin/meetings',
+  memberships: '/admin/memberships',
+  payments: '/admin/payments',
+  donations: '/admin/donations',
+  'id-cards': '/admin/id-cards',
+  'appointment-letters': '/admin/appointment-letters',
+  'team-chat': '/admin/team-chat'
+};
 
 export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const initialNav = typeof window !== 'undefined'
     ? parsePathname(window.location.pathname, window.location.hash)
     : { page: 'home' as ActivePage };
   const [activePage, setActivePageState] = useState<ActivePage>(initialNav.page);
-  const [adminTab, setAdminTab] = useState<AdminTab>(initialNav.adminTab || 'dashboard');
+  const [adminTab, setAdminTabState] = useState<AdminTab>(initialNav.adminTab || 'dashboard');
+  const setAdminTab = useCallback((tab: AdminTab) => {
+    setAdminTabState(tab);
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) {
+      const targetUrl = DEDICATED_ADMIN_TAB_PATHS[tab] || '/admin';
+      if (window.location.pathname !== targetUrl) {
+        window.history.pushState(null, '', targetUrl);
+      }
+    }
+  }, []);
   const [selectedProgramSlug, setSelectedProgramSlug] = useState<string | null>(initialNav.programSlug || null);
   const [selectedEventSlug, setSelectedEventSlug] = useState<string | null>(initialNav.eventSlug || null);
   const [selectedNewsSlug, setSelectedNewsSlug] = useState<string | null>(initialNav.newsSlug || null);
@@ -326,7 +351,8 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const handlePopState = () => {
       const parsed = parsePathname(window.location.pathname, window.location.hash);
       setActivePageState(parsed.page);
-      if (parsed.adminTab) setAdminTab(parsed.adminTab);
+      if (parsed.adminTab) setAdminTabState(parsed.adminTab);
+      else if (parsed.page === 'admin') setAdminTabState('dashboard');
       setSelectedProgramSlug(parsed.programSlug || null);
       setSelectedEventSlug(parsed.eventSlug || null);
       setSelectedNewsSlug(parsed.newsSlug || null);
@@ -426,6 +452,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [pendingPaymentsCount, setPendingPaymentsCount] = useState<number>(0);
   const [pendingDonationsCount, setPendingDonationsCount] = useState<number>(0);
   const [unreadContactsCount, setUnreadContactsCount] = useState<number>(0);
+  const [draftsCount, setDraftsCount] = useState<number>(0);
 
   const removeToast = useCallback((id: string) => {
     setToasts(prev => prev.filter(t => t.id !== id));
@@ -473,6 +500,9 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
           if (typeof stats.unreadInquiries === 'number') {
             setUnreadContactsCount(stats.unreadInquiries);
           }
+          if (typeof stats.totalDrafts === 'number') {
+            setDraftsCount(stats.totalDrafts);
+          }
         }
       }
       setLastSyncTime(new Date());
@@ -506,10 +536,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
       const [settingsRes, programsRes, eventsRes, newsRes, teamRes, galleryRes, faqsRes] = await Promise.all([
         fetch('/api/settings').then(r => r.json()).catch(() => null),
-        fetch('/api/programs').then(r => r.json()).catch(() => []),
-        fetch('/api/events').then(r => r.json()).catch(() => []),
-        fetch('/api/news').then(r => r.json()).catch(() => []),
-        fetch('/api/team').then(r => r.json()).catch(() => []),
+        fetch('/api/programs', { headers: authHeaders, credentials: 'include' }).then(r => r.json()).catch(() => []),
+        fetch('/api/events', { headers: authHeaders, credentials: 'include' }).then(r => r.json()).catch(() => []),
+        fetch('/api/news', { headers: authHeaders, credentials: 'include' }).then(r => r.json()).catch(() => []),
+        fetch('/api/team', { headers: authHeaders, credentials: 'include' }).then(r => r.json()).catch(() => []),
         fetch('/api/gallery').then(r => r.json()).catch(() => []),
         fetch('/api/faqs', { headers: authHeaders, credentials: 'include' }).then(r => r.json()).catch(() => [])
       ]);
@@ -810,6 +840,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         pendingPaymentsCount,
         pendingDonationsCount,
         unreadContactsCount,
+        draftsCount,
         triggerRealtimeSync
       }}
     >

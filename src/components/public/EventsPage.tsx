@@ -63,8 +63,9 @@ export const EventsPage: React.FC = () => {
   const matchedEvent = selectedEventSlug
     ? events.find(
         e =>
-          (e.slug && e.slug.toLowerCase() === selectedEventSlug.toLowerCase()) ||
-          e.id.toLowerCase() === selectedEventSlug.toLowerCase()
+          e.status !== 'Draft' &&
+          ((e.slug && e.slug.toLowerCase() === selectedEventSlug.toLowerCase()) ||
+            e.id.toLowerCase() === selectedEventSlug.toLowerCase())
       ) || null
     : null;
 
@@ -268,12 +269,14 @@ export const EventsPage: React.FC = () => {
           '@context': 'https://schema.org',
           '@type': 'ItemList',
           name: 'NexGen Council Events & Summits',
-          itemListElement: events.map((e, idx) => ({
-            '@type': 'ListItem',
-            position: idx + 1,
-            name: e.title,
-            url: `${window.location.origin}/events/${e.slug || e.id}`
-          }))
+          itemListElement: events
+            .filter(e => e.status !== 'Draft')
+            .map((e, idx) => ({
+              '@type': 'ListItem',
+              position: idx + 1,
+              name: e.title,
+              url: `${window.location.origin}/events/${e.slug || e.id}`
+            }))
         }
   });
 

@@ -324,6 +324,7 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const adminChatRooms = await dbInstance.collection('adminChatRooms').find({}).sort({ updatedAt: -1 }).toArray();
     const adminChatMessages = await dbInstance.collection('adminChatMessages').find({}).sort({ createdAt: -1 }).limit(3000).toArray();
     const adminChatReadStates = await dbInstance.collection('adminChatReadStates').find({}).toArray();
+    const adminAiSessions = await dbInstance.collection('adminAiSessions').find({}).sort({ updatedAt: -1 }).limit(500).toArray();
 
     const settingsDoc = await dbInstance.collection('settings').findOne({ _id: 'global_settings' as any });
     const paymentConfigDoc = await dbInstance.collection('settings').findOne({ _id: 'payment_config' as any });
@@ -398,6 +399,7 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
       adminChatRooms: stripMongoId(adminChatRooms) as any,
       adminChatMessages: stripMongoId(adminChatMessages) as any,
       adminChatReadStates: stripMongoId(adminChatReadStates) as any,
+      adminAiSessions: stripMongoId(adminAiSessions) as any,
       paymentConfig: paymentConfigDoc ? (({ _id, ...p }) => p)(paymentConfigDoc as any) : fallbackData.paymentConfig
     };
   } catch (err: any) {
@@ -623,7 +625,8 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       paymentAlerts: schema.paymentAlerts || [],
       adminChatRooms: schema.adminChatRooms || [],
       adminChatMessages: schema.adminChatMessages || [],
-      adminChatReadStates: schema.adminChatReadStates || []
+      adminChatReadStates: schema.adminChatReadStates || [],
+      adminAiSessions: schema.adminAiSessions || []
     };
 
     for (const [colName, items] of Object.entries(collectionsMap)) {
@@ -1826,6 +1829,9 @@ export async function ensureMongoIndexes(): Promise<{
   await ensure('adminChatMessages', { createdAt: -1 });
   await ensure('adminChatReadStates', { id: 1 }, { unique: true });
   await ensure('adminChatReadStates', { userId: 1 });
+  await ensure('adminAiSessions', { id: 1 }, { unique: true });
+  await ensure('adminAiSessions', { userId: 1, updatedAt: -1 });
+  await ensure('adminAiSessions', { expiresAt: 1 });
   await ensure('media', { filename: 1 }, { unique: true });
 
   return { ok: true, indexCount, collectionsIndexed: touchedCols.size };

@@ -247,6 +247,9 @@ export interface Program {
   showCapacity?: boolean;
   waitlistEnabled?: boolean;
   registrationForm?: EventRegistrationFormConfig;
+  createdBy?: string;
+  createdByName?: string;
+  updatedByName?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -583,6 +586,9 @@ export interface EventItem {
   certificateDefaultType?: EventCertificateCategory;
   certificateDefaultRole?: string;
   registrationForm?: EventRegistrationFormConfig;
+  createdBy?: string;
+  createdByName?: string;
+  updatedByName?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -607,6 +613,11 @@ export interface NewsItem {
   seoDescription?: string;
   seoKeywords?: string[];
   canonicalUrl?: string;
+  createdBy?: string;
+  createdByName?: string;
+  updatedByName?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface TeamMember {
@@ -622,6 +633,11 @@ export interface TeamMember {
   linkedinUrl?: string;
   twitterUrl?: string;
   email?: string;
+  createdBy?: string;
+  createdByName?: string;
+  updatedByName?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface GalleryItem {
@@ -642,6 +658,9 @@ export interface FaqItem {
   answer: string;
   displayOrder: number;
   active: boolean;
+  createdBy?: string;
+  createdByName?: string;
+  updatedByName?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -884,6 +903,7 @@ export interface DashboardStats {
   totalVerifiedPaymentsAmount?: number;
   totalPaymentAlerts?: number;
   totalEventRegistrations?: number;
+  totalDrafts?: number;
   recentActivity: ActivityLog[];
   monthlyApplications: { month: string; count: number }[];
   interestDistribution: { name: string; count: number }[];
@@ -1153,3 +1173,64 @@ export interface AdminChatStaffMember {
   online?: boolean;
 }
 
+// ----------------------------------------------------
+// DRAFT MANAGEMENT CENTER DATA MODELS
+// ----------------------------------------------------
+
+export type DraftContentType = 'event' | 'news' | 'program' | 'team' | 'faq';
+
+export interface DraftSummaryStats {
+  totalDrafts: number;
+  draftEvents: number;
+  draftNews: number;
+  draftPrograms: number;
+  otherDrafts: number;
+  draftTeam: number;
+  draftFaqs: number;
+  archivedPrograms: number;
+  recentlyUpdated: number;
+  createdToday: number;
+}
+
+export interface DraftRecord<T = any> {
+  id: string;
+  type: DraftContentType;
+  typeLabel: string;
+  title: string;
+  category: string;
+  slug?: string;
+  statusLabel: 'Draft' | 'Archived' | 'Inactive' | 'Hidden';
+  isArchived?: boolean;
+  summary: string;
+  imageUrl?: string;
+  authorOrCreator: string;
+  updatedByName?: string;
+  createdAt: string;
+  updatedAt: string;
+  record: T;
+}
+
+// ----------------------------------------------------
+// ADMIN AI ASSISTANT 3-DAY CHAT HISTORY DATA MODELS
+// ----------------------------------------------------
+
+export interface AdminAiMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  imageUrl?: string;
+  executedActions?: any[];
+  pendingActionType?: string;
+  timestamp: string;
+}
+
+export interface AdminAiSession {
+  id: string;
+  userId: string;
+  userName: string;
+  title: string;
+  messages: AdminAiMessage[];
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}

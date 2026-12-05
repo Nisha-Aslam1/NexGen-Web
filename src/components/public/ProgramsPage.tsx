@@ -36,8 +36,9 @@ export const ProgramsPage: React.FC = () => {
   const matchedProgram = selectedProgramSlug
     ? programs.find(
         p =>
-          (p.slug && p.slug.toLowerCase() === selectedProgramSlug.toLowerCase()) ||
-          p.id.toLowerCase() === selectedProgramSlug.toLowerCase()
+          p.status === 'Published' &&
+          ((p.slug && p.slug.toLowerCase() === selectedProgramSlug.toLowerCase()) ||
+            p.id.toLowerCase() === selectedProgramSlug.toLowerCase())
       ) || null
     : null;
 
@@ -151,12 +152,14 @@ export const ProgramsPage: React.FC = () => {
           '@context': 'https://schema.org',
           '@type': 'ItemList',
           name: 'NexGen Leadership & Empowerment Programs',
-          itemListElement: programs.map((p, idx) => ({
-            '@type': 'ListItem',
-            position: idx + 1,
-            name: p.title,
-            url: `${window.location.origin}/programs/${p.slug || p.id}`
-          }))
+          itemListElement: programs
+            .filter(p => p.status === 'Published')
+            .map((p, idx) => ({
+              '@type': 'ListItem',
+              position: idx + 1,
+              name: p.title,
+              url: `${window.location.origin}/programs/${p.slug || p.id}`
+            }))
         }
   });
 
@@ -167,6 +170,7 @@ export const ProgramsPage: React.FC = () => {
   const categories = ['All', 'Leadership', 'Technology', 'Community', 'Advocacy'];
 
   const filteredPrograms = programs.filter(p => {
+    if (p.status !== 'Published') return false;
     const matchesCat = selectedCategory === 'All' || p.category === selectedCategory;
     const matchesSearch =
       p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||

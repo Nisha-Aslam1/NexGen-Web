@@ -59,6 +59,7 @@ const AdminAppointmentLetters = lazy(() => import('./components/admin/AdminAppoi
 const AdminChat = lazy(() => import('./components/admin/AdminChat.tsx').then(m => ({ default: m.AdminChat })));
 const AdminShortLinks = lazy(() => import('./components/admin/AdminShortLinks.tsx').then(m => ({ default: m.AdminShortLinks })));
 const AdminAiAssistant = lazy(() => import('./components/admin/AdminAiAssistant.tsx').then(m => ({ default: m.AdminAiAssistant })));
+const AdminDraftCenter = lazy(() => import('./components/admin/AdminDraftCenter.tsx').then(m => ({ default: m.AdminDraftCenter })));
 const MeetingRoomWrapper = lazy(() => import('./components/meetings/MeetingRoomWrapper.tsx').then(m => ({ default: m.MeetingRoomWrapper })));
 
 const AppContent: React.FC = () => {
@@ -172,6 +173,7 @@ const AppContent: React.FC = () => {
                 {adminTab === 'database' && <AdminDatabase />}
                 {adminTab === 'activity' && <AdminActivityLogs />}
                 {adminTab === 'admin-ai' && <AdminAiAssistant />}
+                {adminTab === 'drafts' && <AdminDraftCenter />}
               </Suspense>
             )}
           </AdminLayout>

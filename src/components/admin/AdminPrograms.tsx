@@ -206,7 +206,15 @@ export const AdminPrograms: React.FC = () => {
 
             <div className="p-5 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 mt-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded">
+                <span
+                  className={`text-[11px] font-semibold px-2 py-0.5 rounded ${
+                    prg.status === 'Published'
+                      ? 'text-emerald-700 bg-emerald-50'
+                      : prg.status === 'Archived'
+                        ? 'text-slate-600 bg-slate-100'
+                        : 'text-amber-800 bg-amber-50'
+                  }`}
+                >
                   {prg.status}
                 </span>
                 {(() => {
@@ -523,7 +531,7 @@ export const AdminPrograms: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-6 pt-2">
+              <div className="flex flex-wrap items-center gap-6 pt-2">
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
@@ -534,15 +542,23 @@ export const AdminPrograms: React.FC = () => {
                   <span className="font-semibold text-slate-800">Featured Flagship Program</span>
                 </label>
 
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editingProgram.status === 'Published'}
-                    onChange={e => setEditingProgram({ ...editingProgram, status: e.target.checked ? 'Published' : 'Draft' })}
-                    className="w-4 h-4 rounded text-indigo-950"
-                  />
-                  <span className="font-semibold text-slate-800">Published to Public Site</span>
-                </label>
+                <div className="flex items-center gap-2">
+                  <label className="font-semibold text-slate-800">Visibility Status:</label>
+                  <select
+                    value={editingProgram.status || 'Published'}
+                    onChange={e =>
+                      setEditingProgram({
+                        ...editingProgram,
+                        status: e.target.value as 'Published' | 'Draft' | 'Archived'
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white font-semibold text-slate-800"
+                  >
+                    <option value="Published">Published (Live)</option>
+                    <option value="Draft">Draft (Draft Center)</option>
+                    <option value="Archived">Archived</option>
+                  </select>
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-4 border-t border-slate-100">

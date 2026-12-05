@@ -52,7 +52,10 @@ export const HomePage: React.FC = () => {
       ? 'https://nexgencouncil.bond'
       : window.location.origin;
 
-  const featuredPrograms = programs.filter(p => p.featured || p.status === 'Published').slice(0, 3);
+  const featuredPrograms = programs
+    .filter(p => p.status === 'Published')
+    .sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)))
+    .slice(0, 3);
   const upcomingEvents = events.filter(e => e.status === 'Upcoming').slice(0, 3);
   const latestNews = news.filter(n => n.status === 'Published').slice(0, 3);
   const leadershipPreview = [...team]

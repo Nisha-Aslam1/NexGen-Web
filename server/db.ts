@@ -60,7 +60,9 @@ import {
   ProgramRegistrationStatus,
   ShortLink,
   ShortLinkClickEvent,
-  ShortLinkCategory
+  ShortLinkCategory,
+  AdminAiMessage,
+  AdminAiSession
 } from '../src/types.ts';
 import { normalizeTid } from './paymentParser.ts';
 import { sanitizeRichHtmlServer, sanitizeSafeUrl } from '../src/lib/richText.ts';
@@ -210,6 +212,7 @@ export interface DatabaseSchema {
   adminChatRooms?: AdminChatRoom[];
   adminChatMessages?: AdminChatMessage[];
   adminChatReadStates?: AdminChatReadState[];
+  adminAiSessions?: AdminAiSession[];
   paymentConfig?: PaymentGatewayConfig;
   minValidTokenIssuedAt?: number;
 }
@@ -846,6 +849,7 @@ class Database {
     if (!Array.isArray(this.data.adminChatRooms)) this.data.adminChatRooms = [];
     if (!Array.isArray(this.data.adminChatMessages)) this.data.adminChatMessages = [];
     if (!Array.isArray(this.data.adminChatReadStates)) this.data.adminChatReadStates = [];
+    if (!Array.isArray(this.data.adminAiSessions)) this.data.adminAiSessions = [];
     if (this.data.adminChatRooms.length === 0) {
       const now = new Date().toISOString();
       this.data.adminChatRooms.push({
@@ -5997,9 +6001,12 @@ class Database {
 
   createNews(newsData: Omit<NewsItem, 'id'>) {
     const normalized = this.normalizeNewsFields(newsData);
+    const now = new Date().toISOString();
     const item: NewsItem = {
       ...(normalized as Omit<NewsItem, 'id'>),
-      id: `news_${Date.now()}`
+      id: `news_${Date.now()}`,
+      createdAt: (normalized as any).createdAt || now,
+      updatedAt: now
     };
     this.data.news.unshift(item);
     this.save();
@@ -6011,7 +6018,13 @@ class Database {
     const idx = this.data.news.findIndex(n => n.id === id);
     if (idx === -1) return null;
     const normalized = this.normalizeNewsFields(updates);
-    this.data.news[idx] = { ...this.data.news[idx], ...normalized };
+    const now = new Date().toISOString();
+    this.data.news[idx] = {
+      ...this.data.news[idx],
+      ...normalized,
+      createdAt: this.data.news[idx].createdAt || this.data.news[idx].publishedAt || now,
+      updatedAt: now
+    };
     this.save();
     mongoUpsert('news', id, this.data.news[idx]).catch(() => {});
     return this.data.news[idx];
@@ -6042,11 +6055,14 @@ class Database {
     const displayOrder = Number.isFinite(Number(rawOrder)) && Number(rawOrder) > 0
       ? Number(rawOrder)
       : this.data.team.length + 1;
+    const now = new Date().toISOString();
     const newMember: TeamMember = {
       ...member,
       displayOrder,
       linkedinUrl: member.linkedinUrl || (member as any).linkedin || '',
-      id: `tm_${Date.now()}`
+      id: `tm_${Date.now()}`,
+      createdAt: member.createdAt || now,
+      updatedAt: now
     };
     delete (newMember as any).order;
     delete (newMember as any).linkedin;
@@ -6069,8 +6085,14 @@ class Database {
     }
     delete (normalizedUpdates as any).order;
     delete (normalizedUpdates as any).linkedin;
+    const now = new Date().toISOString();
 
-    this.data.team[idx] = { ...this.data.team[idx], ...normalizedUpdates };
+    this.data.team[idx] = {
+      ...this.data.team[idx],
+      ...normalizedUpdates,
+      createdAt: this.data.team[idx].createdAt || now,
+      updatedAt: now
+    };
     this.save();
     mongoUpsert('team', id, this.data.team[idx]).catch(() => {});
     return this.data.team[idx];
@@ -7306,6 +7328,12 @@ class Database {
         .reduce((acc, p) => acc + (Number(p.amountPkr) || 0), 0),
       totalPaymentAlerts: (this.data.paymentAlerts || []).length,
       totalEventRegistrations: (this.data.eventRegistrations || []).filter(r => r.status !== 'Cancelled').length,
+      totalDrafts:
+        this.data.events.filter(e => e.status === 'Draft').length +
+        this.data.news.filter(n => n.status === 'Draft').length +
+        this.data.programs.filter(p => p.status === 'Draft').length +
+        this.data.team.filter(t => t.active === false).length +
+        (this.data.faqs || []).filter(f => f.active === false).length,
       recentActivity: this.data.activityLogs.slice(0, 8),
       monthlyApplications,
       interestDistribution
@@ -8098,6 +8126,7 @@ class Database {
     { key: 'adminChatRooms', mongoName: 'adminChatRooms', label: 'Admin Team Chat Rooms', category: 'Communications & Meetings', kind: 'array', idPrefix: 'croom' },
     { key: 'adminChatMessages', mongoName: 'adminChatMessages', label: 'Admin Team Chat Messages', category: 'Communications & Meetings', kind: 'array', idPrefix: 'cmsg' },
     { key: 'adminChatReadStates', mongoName: 'adminChatReadStates', label: 'Admin Chat Read States', category: 'Communications & Meetings', kind: 'array', idPrefix: 'cread' },
+    { key: 'adminAiSessions', mongoName: 'adminAiSessions', label: 'Admin AI 3-Day Chat History', category: 'Communications & Meetings', kind: 'array', idPrefix: 'aisess' },
     { key: 'users', mongoName: 'users', label: 'Users & Staff Accounts', category: 'System & Audit', kind: 'array', protectedClear: true, idPrefix: 'usr' },
     { key: 'activityLogs', mongoName: 'activityLogs', label: 'Admin Activity Logs', category: 'System & Audit', kind: 'array', idPrefix: 'act' },
     { key: 'settings', mongoName: 'settings', label: 'Global Website Settings', category: 'System & Audit', kind: 'singleton', protectedClear: true, idPrefix: 'settings' }
@@ -9240,6 +9269,228 @@ class Database {
     mongoUpsert('adminChatReadStates', existing.id, existing).catch(() => {});
     return existing;
   }
+
+  // --- Admin AI Assistant 3-Day Persisted Chat History ---
+  public purgeExpiredAdminAiSessions(): number {
+    this.ensureMeetingArrays();
+    const retentionMs = 3 * 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const cutoffMs = nowMs - retentionMs;
+    const prevList = this.data.adminAiSessions || [];
+    if (prevList.length === 0) return 0;
+
+    let changed = false;
+    let deletedCount = 0;
+    const surviving: AdminAiSession[] = [];
+
+    for (const sess of prevList) {
+      const expiresMs = sess.expiresAt ? new Date(sess.expiresAt).getTime() : NaN;
+      const updatedMs = new Date(sess.updatedAt || sess.createdAt).getTime();
+      const recentMsgs = (sess.messages || []).filter(m => {
+        const t = new Date(m.timestamp).getTime();
+        return !Number.isNaN(t) && t >= cutoffMs;
+      });
+
+      const isExpired =
+        (!Number.isNaN(expiresMs) && expiresMs <= nowMs) ||
+        Number.isNaN(updatedMs) ||
+        updatedMs < cutoffMs ||
+        recentMsgs.length === 0;
+
+      if (isExpired) {
+        changed = true;
+        deletedCount++;
+        mongoDelete('adminAiSessions', sess.id).catch(() => {});
+        continue;
+      }
+
+      if (recentMsgs.length !== (sess.messages || []).length) {
+        changed = true;
+        const latestTs = recentMsgs[recentMsgs.length - 1]?.timestamp || sess.updatedAt;
+        const updatedSess: AdminAiSession = {
+          ...sess,
+          messages: recentMsgs,
+          updatedAt: latestTs,
+          expiresAt: new Date(new Date(latestTs).getTime() + retentionMs).toISOString()
+        };
+        surviving.push(updatedSess);
+        mongoUpsert('adminAiSessions', updatedSess.id, updatedSess).catch(() => {});
+      } else {
+        surviving.push(sess);
+      }
+    }
+
+    if (changed) {
+      this.data.adminAiSessions = surviving;
+      this.save();
+    }
+    return deletedCount;
+  }
+
+  public getAdminAiSessions(userId: string): AdminAiSession[] {
+    this.purgeExpiredAdminAiSessions();
+    return (this.data.adminAiSessions || [])
+      .filter(s => s.userId === userId)
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  }
+
+  public getAdminAiSessionById(id: string, userId: string): AdminAiSession | null {
+    this.purgeExpiredAdminAiSessions();
+    const cleanId = (id || '').trim();
+    if (!cleanId) return null;
+    return (this.data.adminAiSessions || []).find(s => s.id === cleanId && s.userId === userId) || null;
+  }
+
+  public appendAdminAiExchange(params: {
+    sessionId?: string;
+    userId: string;
+    userName: string;
+    userText: string;
+    modelText: string;
+    imageUrl?: string;
+    pendingActionType?: string;
+    executedActions?: any[];
+  }): AdminAiSession {
+    this.purgeExpiredAdminAiSessions();
+    this.ensureMeetingArrays();
+    const retentionMs = 3 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const expiresAt = new Date(now + retentionMs).toISOString();
+
+    const cleanUserText = (params.userText || '').trim();
+    const cleanModelText = (params.modelText || '').trim();
+    const newMessages: AdminAiMessage[] = [];
+
+    if (cleanUserText || params.imageUrl) {
+      newMessages.push({
+        id: `aimsg_u_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        role: 'user',
+        text: cleanUserText || (params.imageUrl ? 'Attached image' : ''),
+        ...(params.imageUrl ? { imageUrl: params.imageUrl } : {}),
+        timestamp: nowIso
+      });
+    }
+
+    if (cleanModelText || (params.executedActions && params.executedActions.length > 0)) {
+      newMessages.push({
+        id: `aimsg_m_${now + 1}_${Math.random().toString(36).slice(2, 6)}`,
+        role: 'model',
+        text: cleanModelText,
+        ...(params.pendingActionType ? { pendingActionType: params.pendingActionType } : {}),
+        ...(params.executedActions?.length ? { executedActions: params.executedActions } : {}),
+        timestamp: new Date(now + 1).toISOString()
+      });
+    }
+
+    const list = this.data.adminAiSessions!;
+    const cleanSessionId = (params.sessionId || '').trim();
+    const idx = cleanSessionId
+      ? list.findIndex(s => s.id === cleanSessionId && s.userId === params.userId)
+      : -1;
+
+    if (idx !== -1) {
+      const existing = list[idx];
+      const updated: AdminAiSession = {
+        ...existing,
+        userName: params.userName || existing.userName,
+        messages: [...(existing.messages || []), ...newMessages].slice(-120),
+        updatedAt: nowIso,
+        expiresAt
+      };
+      list[idx] = updated;
+      this.save();
+      mongoUpsert('adminAiSessions', updated.id, updated).catch(() => {});
+      return updated;
+    }
+
+    const rawTitle = (cleanUserText || 'Image & Admin Task').replace(/\s+/g, ' ').trim();
+    const title = rawTitle.length > 56 ? `${rawTitle.slice(0, 53)}...` : rawTitle;
+    const generatedId = `aisess_${now}_${Math.random().toString(36).slice(2, 7)}`;
+
+    const created: AdminAiSession = {
+      id: generatedId,
+      userId: params.userId,
+      userName: params.userName || 'Admin',
+      title: title || 'Admin AI Session',
+      messages: newMessages,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      expiresAt
+    };
+
+    list.unshift(created);
+    if (list.length > 500) {
+      const dropped = list.pop();
+      if (dropped) mongoDelete('adminAiSessions', dropped.id).catch(() => {});
+    }
+    this.save();
+    mongoUpsert('adminAiSessions', created.id, created).catch(() => {});
+    return created;
+  }
+
+  public appendAdminAiActionConfirmation(params: {
+    sessionId?: string;
+    userId: string;
+    modelText: string;
+    executedAction: any;
+  }): AdminAiSession | null {
+    this.purgeExpiredAdminAiSessions();
+    if (!params.sessionId) return null;
+    const list = this.data.adminAiSessions || [];
+    const idx = list.findIndex(s => s.id === params.sessionId && s.userId === params.userId);
+    if (idx === -1) return null;
+
+    const retentionMs = 3 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const expiresAt = new Date(now + retentionMs).toISOString();
+
+    const msg: AdminAiMessage = {
+      id: `aimsg_c_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      role: 'model',
+      text: params.modelText,
+      executedActions: params.executedAction ? [params.executedAction] : undefined,
+      timestamp: nowIso
+    };
+
+    const existing = list[idx];
+    const updated: AdminAiSession = {
+      ...existing,
+      messages: [...(existing.messages || []), msg].slice(-120),
+      updatedAt: nowIso,
+      expiresAt
+    };
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('adminAiSessions', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  public deleteAdminAiSession(id: string, userId: string): boolean {
+    this.purgeExpiredAdminAiSessions();
+    const list = this.data.adminAiSessions || [];
+    const exists = list.some(s => s.id === id && s.userId === userId);
+    if (!exists) return false;
+    this.data.adminAiSessions = list.filter(s => !(s.id === id && s.userId === userId));
+    this.save();
+    mongoDelete('adminAiSessions', id).catch(() => {});
+    return true;
+  }
+
+  public clearAdminAiSessions(userId: string): number {
+    this.purgeExpiredAdminAiSessions();
+    const list = this.data.adminAiSessions || [];
+    const toDelete = list.filter(s => s.userId === userId);
+    if (toDelete.length === 0) return 0;
+    this.data.adminAiSessions = list.filter(s => s.userId !== userId);
+    this.save();
+    for (const s of toDelete) {
+      mongoDelete('adminAiSessions', s.id).catch(() => {});
+    }
+    return toDelete.length;
+  }
 }
 
 export const db = new Database();
+

@@ -87,7 +87,7 @@ export const NewsPage: React.FC = () => {
   }, [publishedNews, selectedCategory, search, sortBy]);
 
   const matchedArticle = selectedNewsSlug
-    ? news.find(
+    ? publishedNews.find(
         n =>
           (n.slug && n.slug.toLowerCase() === selectedNewsSlug.toLowerCase()) ||
           n.id.toLowerCase() === selectedNewsSlug.toLowerCase()

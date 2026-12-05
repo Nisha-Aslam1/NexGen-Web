@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useApp, AdminTab, canAccessAdminTab } from '../../context/AppContext.tsx';
+import { useApp, AdminTab, canAccessAdminTab, normalizeUserRole } from '../../context/AppContext.tsx';
 import { useAdminChat } from '../../context/AdminChatContext.tsx';
 import { authFetch, setInMemoryAuthToken } from '../../lib/api.ts';
 import { TwoFactorSettingsCard } from './TwoFactorSettingsCard.tsx';
@@ -42,7 +42,8 @@ import {
   Wallet,
   MessageSquare,
   Link2,
-  Sparkles
+  Sparkles,
+  Layers
 } from 'lucide-react';
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -59,6 +60,12 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     pendingPaymentsCount,
     pendingDonationsCount,
     unreadContactsCount,
+    draftsCount,
+    events,
+    news,
+    programs,
+    team,
+    faqs,
     triggerRealtimeSync,
     addToast
   } = useApp();
@@ -109,9 +116,23 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
 
   type NavItem = { tab: AdminTab; label: string; icon: React.ElementType; badge?: number };
 
+  const roleKey = normalizeUserRole(currentUser?.role);
+  const roleDraftsBadge = (() => {
+    const draftEventsCount = events.filter(e => e.status === 'Draft').length;
+    const draftNewsCount = news.filter(n => n.status === 'Draft').length;
+    const draftProgramsCount = programs.filter(p => p.status === 'Draft').length;
+    const inactiveTeamCount = team.filter(t => t.active === false).length;
+    const hiddenFaqsCount = faqs.filter(f => f.active === false).length;
+    if (roleKey === 'COMMUNICATIONS_OFFICER') return draftNewsCount + hiddenFaqsCount;
+    if (roleKey === 'EVENT_COORDINATOR') return draftEventsCount + draftProgramsCount;
+    const computedTotal = draftEventsCount + draftNewsCount + draftProgramsCount + inactiveTeamCount + hiddenFaqsCount;
+    return Math.max(computedTotal, draftsCount);
+  })();
+
   const allManagementNav: NavItem[] = [
     { tab: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { tab: 'admin-ai', label: 'Admin AI Assistant', icon: Sparkles },
+    { tab: 'drafts', label: 'Draft Center', icon: Layers, badge: roleDraftsBadge },
     { tab: 'team-chat', label: 'Team Chat', icon: MessageSquare, badge: totalUnreadCount },
     { tab: 'meetings', label: 'Video Meetings', icon: Video },
     { tab: 'analytics', label: 'Live Analytics', icon: Radio },

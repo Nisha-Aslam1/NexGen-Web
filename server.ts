@@ -19,7 +19,8 @@ import {
   PaymentRecord,
   PaymentStatus,
   PaymentSourceType,
-  AdminChatRoom
+  AdminChatRoom,
+  DraftContentType
 } from './src/types.ts';
 import { resolveEventRegistrationForm } from './src/lib/eventFormDefaults.ts';
 import { sanitizeRichHtmlServer, resolveConfirmationMessageTemplate } from './src/lib/richText.ts';
@@ -79,6 +80,17 @@ import { generateAppointmentLetterPdfBuffer } from './server/appointmentPdf.ts';
 import { generateEventCertificatePdfBuffer } from './server/certificatePdf.ts';
 import { handleSupportAiChat, SUPPORT_AI_MODEL } from './server/supportAi.ts';
 import { handleAdminAiChat, consumePendingAdminAiAction, executeAdminAiAction } from './server/adminAi.ts';
+import {
+  canRoleManageDraftType,
+  deleteAdminDraft,
+  duplicateAdminDraft,
+  getAdminDraftById,
+  isValidDraftType,
+  isValidRecordId,
+  listAdminDrafts,
+  publishAdminDraft,
+  updateAdminDraft
+} from './server/drafts.ts';
 import { parsePaymentEmailText, normalizeTid, buildPaymentReceiptEmail } from './server/paymentParser.ts';
 import {
   createTurnstileMiddleware,
@@ -4037,6 +4049,13 @@ app.get('/api/programs', (req, res) => {
 app.get('/api/programs/:id', (req, res) => {
   const program = db.getProgramBySlugOrId(req.params.id);
   if (!program) return res.status(404).json({ error: 'Program not found' });
+  const session = getSession(req);
+  const isManager =
+    session &&
+    ['SUPER_ADMIN', 'ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR'].includes(normalizeRole(session.role));
+  if (!isManager && program.status !== 'Published') {
+    return res.status(404).json({ error: 'Program not found' });
+  }
   res.json(program);
 });
 
@@ -4045,7 +4064,10 @@ app.post('/api/programs', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDI
   if (!body.title || !body.shortDescription) {
     return res.status(400).json({ error: 'Title and short description are required.' });
   }
+  const user = (req as any).user as AuthSession;
   const slug = body.slug || body.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+  const nextStatus: 'Published' | 'Draft' | 'Archived' =
+    body.status === 'Draft' || body.status === 'Archived' ? body.status : 'Published';
   const program = db.createProgram({
     title: body.title,
     slug,
@@ -4057,7 +4079,7 @@ app.post('/api/programs', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDI
     startDate: body.startDate,
     endDate: body.endDate,
     featured: Boolean(body.featured),
-    status: body.status || 'Published',
+    status: nextStatus,
     applicationStatus:
       body.applicationStatus === 'coming_soon' || body.applicationStatus === 'closed'
         ? body.applicationStatus
@@ -4071,42 +4093,81 @@ app.post('/api/programs', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDI
         ? body.applicationStatusNote.trim().slice(0, 240)
         : undefined,
     targetAudience: body.targetAudience,
-    curriculumHighlights: Array.isArray(body.curriculumHighlights) ? body.curriculumHighlights : []
+    curriculumHighlights: Array.isArray(body.curriculumHighlights) ? body.curriculumHighlights : [],
+    createdBy: user.userId,
+    createdByName: user.name,
+    updatedByName: user.name
   });
 
   const { record: syncedProgram } = await syncEntityImageFilename('program', program.id);
   const finalProgram = syncedProgram || program;
 
-  const user = (req as any).user;
   db.logActivity({
     userId: user.userId,
     userName: user.name,
     userRole: user.role,
-    action: 'PROGRAM_CREATED',
+    action: nextStatus === 'Draft' ? 'ADMIN_CREATED_DRAFT' : 'PROGRAM_CREATED',
     entityType: 'Program',
     entityId: finalProgram.id,
-    details: `Created program: "${finalProgram.title}"`,
-    ipAddress: req.ip || 'unknown'
+    details: `${nextStatus === 'Draft' ? 'Created program draft' : 'Created program'}: "${finalProgram.title}"`,
+    ipAddress: getClientIp(req)
   });
 
   res.status(201).json(finalProgram);
 });
 
 app.put('/api/programs/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), async (req, res) => {
-  const safePatch = pickAllowed(req.body, [
+  const existing = db.getPrograms(false).find(p => p.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Program not found' });
+  const user = (req as any).user as AuthSession;
+  const safePatch = pickAllowed<any>(req.body, [
     'title', 'slug', 'category', 'shortDescription', 'fullDescription',
     'coverImage', 'imageAlt', 'startDate', 'endDate', 'featured', 'status',
     'applicationStatus', 'applyButtonText', 'applicationStatusNote',
-    'targetAudience', 'curriculumHighlights', 'registrationForm', 'maxParticipants'
+    'targetAudience', 'curriculumHighlights', 'registrationForm', 'maxParticipants',
+    'capacity', 'registeredCount', 'showCapacity', 'waitlistEnabled'
   ]);
+  safePatch.updatedByName = user.name;
   const updated = db.updateProgram(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Program not found' });
   const { record } = await syncEntityImageFilename('program', updated.id);
-  res.json(record || updated);
+  const finalProgram = record || updated;
+
+  const transitionedToLive = existing.status !== 'Published' && finalProgram.status === 'Published';
+  const isStillDraft = finalProgram.status === 'Draft';
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: transitionedToLive ? 'ADMIN_PUBLISHED_DRAFT' : isStillDraft ? 'ADMIN_UPDATED_DRAFT' : 'PROGRAM_UPDATED',
+    entityType: 'Program',
+    entityId: finalProgram.id,
+    details: transitionedToLive
+      ? `Published program from draft: "${finalProgram.title}"`
+      : isStillDraft
+        ? `Updated program draft: "${finalProgram.title}"`
+        : `Updated program: "${finalProgram.title}"`,
+    ipAddress: getClientIp(req)
+  });
+
+  res.json(finalProgram);
 });
 
 app.delete('/api/programs/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), (req, res) => {
+  const existing = db.getPrograms(false).find(p => p.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Program not found' });
   db.deleteProgram(req.params.id);
+  const user = (req as any).user as AuthSession;
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: existing?.status === 'Draft' ? 'ADMIN_DELETED_DRAFT' : 'PROGRAM_DELETED',
+    entityType: 'Program',
+    entityId: req.params.id,
+    details: `${existing?.status === 'Draft' ? 'Deleted program draft' : 'Deleted program'}: "${existing?.title || req.params.id}"`,
+    ipAddress: getClientIp(req)
+  });
   res.json({ ok: true });
 });
 
@@ -4354,6 +4415,10 @@ app.post('/api/events', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINA
     : '';
   const resolvedEventImg = rawEventImg.startsWith('uploads/') ? `/${rawEventImg}` : rawEventImg;
 
+  const user = (req as any).user as AuthSession;
+  const nextStatus: 'Upcoming' | 'Past' | 'Draft' =
+    body.status === 'Draft' || body.status === 'Past' ? body.status : 'Upcoming';
+
   const eventItem = db.createEvent({
     title: String(body.title).trim(),
     slug: body.slug ? String(body.slug).trim() : undefined,
@@ -4367,7 +4432,7 @@ app.post('/api/events', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINA
     location: body.location || 'Online / Regional Center',
     isVirtual: Boolean(body.isVirtual),
     registrationUrl: body.registrationUrl || '#volunteer',
-    status: body.status || 'Upcoming',
+    status: nextStatus,
     capacity: parsedCapacity,
     registeredCount: parsedRegistered,
     showCapacity: body.showCapacity !== undefined ? Boolean(body.showCapacity) : true,
@@ -4375,21 +4440,23 @@ app.post('/api/events', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINA
     autoIssueCertificate: Boolean(body.autoIssueCertificate),
     certificateDefaultType: body.certificateDefaultType || 'Participation',
     certificateDefaultRole: typeof body.certificateDefaultRole === 'string' ? body.certificateDefaultRole.trim().slice(0, 80) : undefined,
-    registrationForm: body.registrationForm || undefined
+    registrationForm: body.registrationForm || undefined,
+    createdBy: user.userId,
+    createdByName: user.name,
+    updatedByName: user.name
   });
 
   const { record: syncedEvent } = await syncEntityImageFilename('event', eventItem.id);
   const finalEvent = syncedEvent || eventItem;
 
-  const user = (req as any).user;
   db.logActivity({
     userId: user.userId,
     userName: user.name,
     userRole: user.role,
-    action: 'EVENT_CREATED',
+    action: nextStatus === 'Draft' ? 'ADMIN_CREATED_DRAFT' : 'EVENT_CREATED',
     entityType: 'Event',
     entityId: finalEvent.id,
-    details: `Created event: "${finalEvent.title}" on ${finalEvent.date} (Capacity: ${finalEvent.capacity || 'Unlimited'})`,
+    details: `${nextStatus === 'Draft' ? 'Created event draft' : 'Created event'}: "${finalEvent.title}" on ${finalEvent.date} (Capacity: ${finalEvent.capacity || 'Unlimited'})`,
     ipAddress: getClientIp(req)
   });
 
@@ -4419,7 +4486,10 @@ app.post('/api/events/apply-form-template', requireAuth(['ADMIN', 'CONTENT_MANAG
 });
 
 app.put('/api/events/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), async (req, res) => {
-  const payload = { ...(req.body || {}) };
+  const existing = db.getEvents('All').find(e => e.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Event not found' });
+  const user = (req as any).user as AuthSession;
+  const payload = { ...(req.body || {}), updatedByName: user.name };
   if (payload.description !== undefined) {
     payload.description = sanitizeRichHtmlServer(payload.description);
   }
@@ -4427,22 +4497,41 @@ app.put('/api/events/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORD
   if (!updated) return res.status(404).json({ error: 'Event not found' });
   const { record: syncedEvent } = await syncEntityImageFilename('event', updated.id);
   const finalEvent = syncedEvent || updated;
-  const user = (req as any).user;
+
+  const transitionedToLive = existing.status === 'Draft' && finalEvent.status !== 'Draft';
+  const isStillDraft = finalEvent.status === 'Draft';
   db.logActivity({
     userId: user.userId,
     userName: user.name,
     userRole: user.role,
-    action: 'EVENT_UPDATED',
+    action: transitionedToLive ? 'ADMIN_PUBLISHED_DRAFT' : isStillDraft ? 'ADMIN_UPDATED_DRAFT' : 'EVENT_UPDATED',
     entityType: 'Event',
     entityId: finalEvent.id,
-    details: `Updated event "${finalEvent.title}" (Registered: ${finalEvent.registeredCount || 0}/${finalEvent.capacity || 'Unlimited'})`,
+    details: transitionedToLive
+      ? `Published event from draft: "${finalEvent.title}"`
+      : isStillDraft
+        ? `Updated event draft: "${finalEvent.title}"`
+        : `Updated event "${finalEvent.title}" (Registered: ${finalEvent.registeredCount || 0}/${finalEvent.capacity || 'Unlimited'})`,
     ipAddress: getClientIp(req)
   });
   res.json(finalEvent);
 });
 
 app.delete('/api/events/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']), (req, res) => {
+  const existing = db.getEvents('All').find(e => e.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Event not found' });
   db.deleteEvent(req.params.id);
+  const user = (req as any).user as AuthSession;
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: existing?.status === 'Draft' ? 'ADMIN_DELETED_DRAFT' : 'EVENT_DELETED',
+    entityType: 'Event',
+    entityId: req.params.id,
+    details: `${existing?.status === 'Draft' ? 'Deleted event draft' : 'Deleted event'}: "${existing?.title || req.params.id}"`,
+    ipAddress: getClientIp(req)
+  });
   res.json({ ok: true });
 });
 
@@ -4953,6 +5042,7 @@ app.post('/api/news', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_O
       ? body.image.trim()
       : '';
   const coverImage = rawCover.startsWith('uploads/') ? `/${rawCover}` : rawCover;
+  const nextStatus: 'Published' | 'Draft' = body.status === 'Draft' ? 'Draft' : 'Published';
   const newsItem = db.createNews({
     title: String(body.title).trim(),
     slug,
@@ -4964,14 +5054,17 @@ app.post('/api/news', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_O
     summary: body.summary || articleBody.slice(0, 160),
     content: articleBody,
     publishedAt: body.publishedAt || new Date().toISOString(),
-    status: body.status || 'Published',
+    status: nextStatus,
     featured: Boolean(body.featured),
     tags: body.tags,
     readTimeMinutes: body.readTimeMinutes,
     seoTitle: body.seoTitle,
     seoDescription: body.seoDescription,
     seoKeywords: body.seoKeywords,
-    canonicalUrl: body.canonicalUrl
+    canonicalUrl: body.canonicalUrl,
+    createdBy: user.userId,
+    createdByName: user.name,
+    updatedByName: user.name
   });
 
   const { record: syncedNews } = await syncEntityImageFilename('news', newsItem.id);
@@ -4981,10 +5074,10 @@ app.post('/api/news', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_O
     userId: user.userId,
     userName: user.name,
     userRole: user.role,
-    action: 'NEWS_POSTED',
+    action: nextStatus === 'Draft' ? 'ADMIN_CREATED_DRAFT' : 'NEWS_POSTED',
     entityType: 'News',
     entityId: finalNews.id,
-    details: `Published news article: "${finalNews.title}"`,
+    details: `${nextStatus === 'Draft' ? 'Created news draft' : 'Published news article'}: "${finalNews.title}"`,
     ipAddress: getClientIp(req)
   });
 
@@ -4992,7 +5085,10 @@ app.post('/api/news', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_O
 });
 
 app.put('/api/news/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER']), async (req, res) => {
-  const body = { ...(req.body || {}) };
+  const existing = db.getNews(false).find(n => n.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Article not found' });
+  const user = (req as any).user as AuthSession;
+  const body = { ...(req.body || {}), updatedByName: user.name };
   if (body.coverImage === undefined && typeof body.image === 'string') {
     body.coverImage = body.image;
   }
@@ -5000,22 +5096,41 @@ app.put('/api/news/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATION
   if (!updated) return res.status(404).json({ error: 'Article not found' });
   const { record: syncedNews } = await syncEntityImageFilename('news', updated.id);
   const finalNews = syncedNews || updated;
-  const user = (req as any).user;
+
+  const transitionedToLive = existing.status === 'Draft' && finalNews.status === 'Published';
+  const isStillDraft = finalNews.status === 'Draft';
   db.logActivity({
     userId: user.userId,
     userName: user.name,
     userRole: user.role,
-    action: 'NEWS_UPDATED',
+    action: transitionedToLive ? 'ADMIN_PUBLISHED_DRAFT' : isStillDraft ? 'ADMIN_UPDATED_DRAFT' : 'NEWS_UPDATED',
     entityType: 'News',
     entityId: finalNews.id,
-    details: `Updated news article & SEO metadata: "${finalNews.title}"`,
+    details: transitionedToLive
+      ? `Published news article from draft: "${finalNews.title}"`
+      : isStillDraft
+        ? `Updated news draft: "${finalNews.title}"`
+        : `Updated news article & SEO metadata: "${finalNews.title}"`,
     ipAddress: getClientIp(req)
   });
   res.json(finalNews);
 });
 
 app.delete('/api/news/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER']), (req, res) => {
+  const existing = db.getNews(false).find(n => n.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Article not found' });
   db.deleteNews(req.params.id);
+  const user = (req as any).user as AuthSession;
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: existing?.status === 'Draft' ? 'ADMIN_DELETED_DRAFT' : 'NEWS_DELETED',
+    entityType: 'News',
+    entityId: req.params.id,
+    details: `${existing?.status === 'Draft' ? 'Deleted news draft' : 'Deleted news article'}: "${existing?.title || req.params.id}"`,
+    ipAddress: getClientIp(req)
+  });
   res.json({ ok: true });
 });
 
@@ -5029,14 +5144,31 @@ app.get('/api/team', (req, res) => {
 
 const TEAM_ALLOWED_FIELDS = [
   'name', 'position', 'department', 'bio', 'email', 'phone',
-  'linkedin', 'twitter', 'photo', 'avatar', 'imageAlt', 'featured', 'active', 'displayOrder'
+  'linkedin', 'linkedinUrl', 'twitter', 'twitterUrl', 'photo', 'avatar', 'image', 'imageAlt', 'featured', 'active', 'displayOrder'
 ] as const;
 
 app.post('/api/team', requireAuth(['ADMIN', 'CONTENT_MANAGER']), async (req, res) => {
+  const user = (req as any).user as AuthSession;
   const safePayload = pickAllowed<any>(req.body, TEAM_ALLOWED_FIELDS);
+  safePayload.createdBy = user.userId;
+  safePayload.createdByName = user.name;
+  safePayload.updatedByName = user.name;
   const member = db.createTeamMember(safePayload as any);
   const { record } = await syncEntityImageFilename('team', member.id);
-  res.status(201).json(record || member);
+  const finalMember = record || member;
+  if (finalMember.active === false) {
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'ADMIN_CREATED_DRAFT',
+      entityType: 'Team Profile',
+      entityId: finalMember.id,
+      details: `Created inactive team profile draft: "${finalMember.name}"`,
+      ipAddress: getClientIp(req)
+    });
+  }
+  res.status(201).json(finalMember);
 });
 
 app.put('/api/team/reorder', requireAuth(['ADMIN', 'CONTENT_MANAGER']), (req, res) => {
@@ -5059,15 +5191,59 @@ app.put('/api/team/reorder', requireAuth(['ADMIN', 'CONTENT_MANAGER']), (req, re
 });
 
 app.put('/api/team/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER']), async (req, res) => {
-  const safePatch = pickAllowed(req.body, TEAM_ALLOWED_FIELDS);
+  const existing = db.getTeam(false).find(t => t.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Team member not found' });
+  const user = (req as any).user as AuthSession;
+  const safePatch = pickAllowed<any>(req.body, TEAM_ALLOWED_FIELDS);
+  safePatch.updatedByName = user.name;
   const updated = db.updateTeamMember(req.params.id, safePatch);
   if (!updated) return res.status(404).json({ error: 'Team member not found' });
   const { record } = await syncEntityImageFilename('team', updated.id);
-  res.json(record || updated);
+  const finalMember = record || updated;
+
+  if (existing.active === false && finalMember.active === true) {
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'ADMIN_PUBLISHED_DRAFT',
+      entityType: 'Team Profile',
+      entityId: finalMember.id,
+      details: `Published team profile from draft: "${finalMember.name}"`,
+      ipAddress: getClientIp(req)
+    });
+  } else if (finalMember.active === false) {
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'ADMIN_UPDATED_DRAFT',
+      entityType: 'Team Profile',
+      entityId: finalMember.id,
+      details: `Updated inactive team profile draft: "${finalMember.name}"`,
+      ipAddress: getClientIp(req)
+    });
+  }
+  res.json(finalMember);
 });
 
 app.delete('/api/team/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER']), (req, res) => {
+  const existing = db.getTeam(false).find(t => t.id === req.params.id);
+  if (!existing) return res.status(404).json({ error: 'Team member not found' });
   db.deleteTeamMember(req.params.id);
+  const user = (req as any).user as AuthSession;
+  if (existing?.active === false) {
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'ADMIN_DELETED_DRAFT',
+      entityType: 'Team Profile',
+      entityId: req.params.id,
+      details: `Deleted inactive team profile draft: "${existing.name}"`,
+      ipAddress: getClientIp(req)
+    });
+  }
   res.json({ ok: true });
 });
 
@@ -5135,23 +5311,27 @@ app.post('/api/faqs', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_O
     return res.status(400).json({ error: 'Please provide both a valid FAQ question and answer.' });
   }
 
-  const user = (req as any).user;
+  const user = (req as any).user as AuthSession;
+  const isActive = body.active !== undefined ? Boolean(body.active) : true;
   const created = db.createFaq({
     category,
     question: question.slice(0, 400),
     answer: answer.slice(0, 4000),
     displayOrder: typeof body.displayOrder === 'number' ? body.displayOrder : Number(body.displayOrder) || 0,
-    active: body.active !== undefined ? Boolean(body.active) : true
+    active: isActive,
+    createdBy: user.userId,
+    createdByName: user.name,
+    updatedByName: user.name
   });
 
   db.logActivity({
     userId: user.userId,
     userName: user.name,
     userRole: user.role,
-    action: 'FAQ_CREATED',
+    action: isActive ? 'FAQ_CREATED' : 'ADMIN_CREATED_DRAFT',
     entityType: 'FAQ',
     entityId: created.id,
-    details: `Created FAQ in "${created.category}": "${created.question.slice(0, 80)}"`,
+    details: `${isActive ? 'Created FAQ' : 'Created hidden FAQ draft'} in "${created.category}": "${created.question.slice(0, 80)}"`,
     ipAddress: getClientIp(req)
   });
 
@@ -5179,6 +5359,10 @@ app.put('/api/faqs/reorder', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICA
 });
 
 app.put('/api/faqs/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER']), (req, res) => {
+  const existing = db.getFaqs(false).find(f => f.id === req.params.id);
+  if (!existing) {
+    return res.status(404).json({ error: 'FAQ not found' });
+  }
   const body = req.body || {};
   if (body.question !== undefined && (typeof body.question !== 'string' || body.question.trim().length < 3)) {
     return res.status(400).json({ error: 'FAQ question must be at least 3 characters.' });
@@ -5187,7 +5371,8 @@ app.put('/api/faqs/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATION
     return res.status(400).json({ error: 'FAQ answer must be at least 5 characters.' });
   }
 
-  const updates: Record<string, any> = {};
+  const user = (req as any).user as AuthSession;
+  const updates: Record<string, any> = { updatedByName: user.name };
   if (typeof body.category === 'string' && body.category.trim()) updates.category = body.category.trim().slice(0, 80);
   if (typeof body.question === 'string') updates.question = body.question.trim().slice(0, 400);
   if (typeof body.answer === 'string') updates.answer = body.answer.trim().slice(0, 4000);
@@ -5201,15 +5386,18 @@ app.put('/api/faqs/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATION
     return res.status(404).json({ error: 'FAQ not found' });
   }
 
-  const user = (req as any).user;
+  const transitionedToLive = existing.active === false && updated.active === true;
+  const isStillHidden = updated.active === false;
   db.logActivity({
     userId: user.userId,
     userName: user.name,
     userRole: user.role,
-    action: 'FAQ_UPDATED',
+    action: transitionedToLive ? 'ADMIN_PUBLISHED_DRAFT' : isStillHidden ? 'ADMIN_UPDATED_DRAFT' : 'FAQ_UPDATED',
     entityType: 'FAQ',
     entityId: updated.id,
-    details: `Updated FAQ "${updated.question.slice(0, 80)}" (${updated.active ? 'Published' : 'Hidden'}).`,
+    details: transitionedToLive
+      ? `Published FAQ from draft: "${updated.question.slice(0, 80)}"`
+      : `Updated FAQ "${updated.question.slice(0, 80)}" (${updated.active ? 'Published' : 'Hidden'}).`,
     ipAddress: getClientIp(req)
   });
 
@@ -5222,15 +5410,15 @@ app.delete('/api/faqs/:id', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'COMMUNICAT
   if (!removed) {
     return res.status(404).json({ error: 'FAQ not found' });
   }
-  const user = (req as any).user;
+  const user = (req as any).user as AuthSession;
   db.logActivity({
     userId: user.userId,
     userName: user.name,
     userRole: user.role,
-    action: 'FAQ_DELETED',
+    action: existing?.active === false ? 'ADMIN_DELETED_DRAFT' : 'FAQ_DELETED',
     entityType: 'FAQ',
     entityId: req.params.id,
-    details: `Deleted FAQ "${existing?.question?.slice(0, 80) || req.params.id}".`,
+    details: `${existing?.active === false ? 'Deleted hidden FAQ draft' : 'Deleted FAQ'} "${existing?.question?.slice(0, 80) || req.params.id}".`,
     ipAddress: getClientIp(req)
   });
   res.json({ ok: true });
@@ -6876,26 +7064,136 @@ app.post('/api/support-ai/chat', supportChatLimiter, async (req, res) => {
   }
 });
 
-// Admin AI Assistant: verified session access; writes are staged and require explicit confirmation.
+// Admin AI Assistant: full-panel verified session access with 3-day history & confirmation before writes.
+app.get('/api/admin/ai/sessions', requireAuth(['ADMIN']), (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const sessions = db.getAdminAiSessions(session.userId).map(s => ({
+      id: s.id,
+      title: s.title,
+      messageCount: (s.messages || []).length,
+      lastMessagePreview:
+        s.messages && s.messages.length > 0
+          ? String(s.messages[s.messages.length - 1].text || '').slice(0, 120)
+          : '',
+      createdAt: s.createdAt,
+      updatedAt: s.updatedAt,
+      expiresAt: s.expiresAt
+    }));
+    return res.json({ sessions, retentionDays: 3 });
+  } catch (err: any) {
+    return res.status(500).json({ error: safeErrorMessage(err, 'Failed to load AI chat history.') });
+  }
+});
+
+app.get('/api/admin/ai/sessions/:id', requireAuth(['ADMIN']), (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!id || id.length > 100 || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+      return res.status(400).json({ error: 'Invalid AI session ID.' });
+    }
+    const found = db.getAdminAiSessionById(id, session.userId);
+    if (!found) {
+      return res.status(404).json({ error: 'AI chat session not found or has expired after 3 days.' });
+    }
+    return res.json({ session: found });
+  } catch (err: any) {
+    return res.status(500).json({ error: safeErrorMessage(err, 'Failed to load AI chat session.') });
+  }
+});
+
+app.delete('/api/admin/ai/sessions/:id', requireAuth(['ADMIN']), (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!id || id.length > 100 || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+      return res.status(400).json({ error: 'Invalid AI session ID.' });
+    }
+    const deleted = db.deleteAdminAiSession(id, session.userId);
+    if (!deleted) {
+      return res.status(404).json({ error: 'AI chat session not found.' });
+    }
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.status(500).json({ error: safeErrorMessage(err, 'Failed to delete AI chat session.') });
+  }
+});
+
+app.delete('/api/admin/ai/sessions', requireAuth(['ADMIN']), (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const cleared = db.clearAdminAiSessions(session.userId);
+    return res.json({ success: true, cleared });
+  } catch (err: any) {
+    return res.status(500).json({ error: safeErrorMessage(err, 'Failed to clear AI chat history.') });
+  }
+});
+
 app.post('/api/admin/ai', supportChatLimiter, requireAuth(['ADMIN']), async (req, res) => {
   try {
     const session = (req as any).user as AuthSession;
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
+    const requestedSessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+    if (requestedSessionId && (requestedSessionId.length > 100 || !/^[a-zA-Z0-9_-]+$/.test(requestedSessionId))) {
+      return res.status(400).json({ error: 'Invalid AI session identifier.' });
+    }
     if (!message && !imageUrl) return res.status(400).json({ error: 'Message or image attachment is required.' });
     if (message.length > 4000 || imageUrl.length > 500) return res.status(400).json({ error: 'Request exceeds the allowed size.' });
     if (imageUrl && !imageUrl.startsWith('/uploads/') && !/^https:\/\//i.test(imageUrl)) {
       return res.status(400).json({ error: 'Invalid image attachment URL.' });
     }
-    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-16) : [];
+
+    const existingSession = requestedSessionId
+      ? db.getAdminAiSessionById(requestedSessionId, session.userId)
+      : null;
+
+    const rawHistory = existingSession
+      ? existingSession.messages.slice(-14).map(m => ({
+          role: m.role,
+          text: m.text,
+          imageUrl: m.imageUrl
+        }))
+      : (Array.isArray(req.body?.history) ? req.body.history.slice(-14) : []);
     const history = rawHistory
       .filter((item: any) => item && (item.role === 'user' || item.role === 'model') && typeof item.text === 'string')
-      .map((item: any) => ({ role: item.role, text: item.text.slice(0, 4000) }));
+      .map((item: any) => ({
+        role: item.role,
+        text: item.text.slice(0, 4000),
+        ...(typeof item.imageUrl === 'string' && item.imageUrl ? { imageUrl: item.imageUrl.slice(0, 500) } : {})
+      }));
+
     const result = await handleAdminAiChat({
-      message, imageUrl: imageUrl || undefined, history,
+      message,
+      imageUrl: imageUrl || undefined,
+      history,
       adminUser: { userId: session.userId, name: session.name, role: session.role }
     });
-    return res.json(result);
+
+    const savedSession = db.appendAdminAiExchange({
+      sessionId: existingSession?.id,
+      userId: session.userId,
+      userName: session.name,
+      userText: message,
+      modelText: result.reply,
+      imageUrl: imageUrl || undefined,
+      pendingActionType: result.pendingAction?.type
+    });
+
+    return res.json({
+      ...result,
+      sessionId: savedSession.id,
+      session: {
+        id: savedSession.id,
+        title: savedSession.title,
+        messageCount: savedSession.messages.length,
+        lastMessagePreview: String(result.reply || '').slice(0, 120),
+        createdAt: savedSession.createdAt,
+        updatedAt: savedSession.updatedAt,
+        expiresAt: savedSession.expiresAt
+      }
+    });
   } catch (err: any) {
     const raw = String(err?.message || 'Admin AI could not respond.');
     const status = raw.toLowerCase().includes('not available') || raw.toLowerCase().includes('not configured') ? 503 : 500;
@@ -6903,22 +7201,217 @@ app.post('/api/admin/ai', supportChatLimiter, requireAuth(['ADMIN']), async (req
   }
 });
 
-app.post('/api/admin/ai/confirm', requireAuth(['ADMIN']), (req, res) => {
+app.post('/api/admin/ai/confirm', requireAuth(['ADMIN']), async (req, res) => {
   try {
     const session = (req as any).user as AuthSession;
     const confirmationId = typeof req.body?.confirmationId === 'string' ? req.body.confirmationId.trim() : '';
+    const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
     if (!confirmationId || confirmationId.length > 80) return res.status(400).json({ error: 'A valid confirmation ID is required.' });
     const action = consumePendingAdminAiAction(session.userId, confirmationId);
-    const executedAction = executeAdminAiAction(
+    const executedAction = await executeAdminAiAction(
       action,
       { userId: session.userId, name: session.name, role: session.role },
       getClientIp(req)
     );
+    if (
+      executedAction?.id &&
+      executedAction?.operation !== 'delete' &&
+      (executedAction.contentType === 'event' ||
+        executedAction.contentType === 'news' ||
+        executedAction.contentType === 'program' ||
+        executedAction.contentType === 'team' ||
+        executedAction.contentType === 'gallery')
+    ) {
+      await syncEntityImageFilename(
+        executedAction.contentType as 'event' | 'news' | 'program' | 'team' | 'gallery',
+        executedAction.id
+      );
+    }
+
+    if (sessionId && /^[a-zA-Z0-9_-]{1,100}$/.test(sessionId)) {
+      const summaryText = executedAction?.isDraft
+        ? `Saved as a draft in Draft Center: ${executedAction?.title || executedAction?.type || 'Admin draft'}.`
+        : `Confirmed and completed (${executedAction?.operation || 'update'}): ${executedAction?.title || executedAction?.type || 'Admin action'}.`;
+      db.appendAdminAiActionConfirmation({
+        sessionId,
+        userId: session.userId,
+        modelText: summaryText,
+        executedAction
+      });
+    }
+
     return res.json({ success: true, executedAction });
   } catch (err: any) {
     const message = String(err?.message || 'Admin AI action could not be applied.');
     const status = message.toLowerCase().includes('expired') || message.toLowerCase().includes('confirmation') ? 400 : 400;
     return res.status(status).json({ error: safeErrorMessage(err, 'Admin AI action could not be applied.') });
+  }
+});
+
+// 10b. Draft Management Center (Centralized Unpublished Content Hub)
+const DRAFT_MANAGER_ROLES: Role[] = ['ADMIN', 'CONTENT_MANAGER', 'COMMUNICATIONS_OFFICER', 'EVENT_COORDINATOR'];
+
+app.get('/api/admin/drafts', requireAuth(DRAFT_MANAGER_ROLES), (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const result = listAdminDrafts(session.role, {
+      tab: typeof req.query.tab === 'string' ? req.query.tab : undefined,
+      type: typeof req.query.type === 'string' ? req.query.type : undefined,
+      category: typeof req.query.category === 'string' ? req.query.category : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      dateFilter: typeof req.query.dateFilter === 'string' ? req.query.dateFilter : undefined,
+      sort: typeof req.query.sort === 'string' ? req.query.sort : undefined,
+      page: req.query.page ? Number(req.query.page) : undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined
+    });
+    return res.json(result);
+  } catch (err: any) {
+    const statusCode = Number(err?.statusCode) || 500;
+    return res.status(statusCode).json({
+      error: statusCode < 500 && err?.message ? err.message : safeErrorMessage(err, 'Failed to load drafts.')
+    });
+  }
+});
+
+app.get('/api/admin/drafts/:type/:id', requireAuth(DRAFT_MANAGER_ROLES), (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const { type, id } = req.params;
+    if (!isValidDraftType(type)) {
+      return res.status(400).json({ error: 'Unsupported draft content type.' });
+    }
+    if (!isValidRecordId(id)) {
+      return res.status(400).json({ error: 'Invalid draft identifier.' });
+    }
+    if (!canRoleManageDraftType(session.role, type as DraftContentType)) {
+      return res.status(403).json({ error: 'You do not have permission to view this draft type.' });
+    }
+    const draft = getAdminDraftById(session.role, type as DraftContentType, id);
+    if (!draft) {
+      return res.status(404).json({ error: 'Draft item not found.' });
+    }
+    return res.json({ draft });
+  } catch (err: any) {
+    const statusCode = Number(err?.statusCode) || 500;
+    return res.status(statusCode).json({
+      error: statusCode < 500 && err?.message ? err.message : safeErrorMessage(err, 'Failed to load draft details.')
+    });
+  }
+});
+
+const handleDraftUpdate = async (req: Request, res: Response) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const { type, id } = req.params;
+    if (!isValidDraftType(type)) {
+      return res.status(400).json({ error: 'Unsupported draft content type.' });
+    }
+    if (!isValidRecordId(id)) {
+      return res.status(400).json({ error: 'Invalid draft identifier.' });
+    }
+    if (!canRoleManageDraftType(session.role, type as DraftContentType)) {
+      return res.status(403).json({ error: 'You do not have permission to modify this draft type.' });
+    }
+    const updated = await updateAdminDraft(
+      { userId: session.userId, name: session.name, role: session.role },
+      type as DraftContentType,
+      id,
+      req.body,
+      getClientIp(req)
+    );
+    return res.json({ ok: true, draft: updated });
+  } catch (err: any) {
+    const statusCode = Number(err?.statusCode) || (err?.message?.includes('URL') ? 400 : 500);
+    return res.status(statusCode).json({
+      error: statusCode < 500 && err?.message ? err.message : safeErrorMessage(err, 'Failed to update draft.')
+    });
+  }
+};
+
+app.put('/api/admin/drafts/:type/:id', requireAuth(DRAFT_MANAGER_ROLES), handleDraftUpdate);
+app.patch('/api/admin/drafts/:type/:id', requireAuth(DRAFT_MANAGER_ROLES), handleDraftUpdate);
+
+app.post('/api/admin/drafts/:type/:id/publish', requireAuth(DRAFT_MANAGER_ROLES), async (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const { type, id } = req.params;
+    if (!isValidDraftType(type)) {
+      return res.status(400).json({ error: 'Unsupported draft content type.' });
+    }
+    if (!isValidRecordId(id)) {
+      return res.status(400).json({ error: 'Invalid draft identifier.' });
+    }
+    if (!canRoleManageDraftType(session.role, type as DraftContentType)) {
+      return res.status(403).json({ error: 'You do not have permission to publish this draft type.' });
+    }
+    const result = await publishAdminDraft(
+      { userId: session.userId, name: session.name, role: session.role },
+      type as DraftContentType,
+      id,
+      getClientIp(req)
+    );
+    return res.json({ ok: true, ...result });
+  } catch (err: any) {
+    const statusCode = Number(err?.statusCode) || 500;
+    return res.status(statusCode).json({
+      error: statusCode < 500 && err?.message ? err.message : safeErrorMessage(err, 'Failed to publish draft.')
+    });
+  }
+});
+
+app.post('/api/admin/drafts/:type/:id/duplicate', requireAuth(DRAFT_MANAGER_ROLES), async (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const { type, id } = req.params;
+    if (!isValidDraftType(type)) {
+      return res.status(400).json({ error: 'Unsupported draft content type.' });
+    }
+    if (!isValidRecordId(id)) {
+      return res.status(400).json({ error: 'Invalid draft identifier.' });
+    }
+    if (!canRoleManageDraftType(session.role, type as DraftContentType)) {
+      return res.status(403).json({ error: 'You do not have permission to duplicate this draft type.' });
+    }
+    const draft = await duplicateAdminDraft(
+      { userId: session.userId, name: session.name, role: session.role },
+      type as DraftContentType,
+      id,
+      getClientIp(req)
+    );
+    return res.status(201).json({ ok: true, draft });
+  } catch (err: any) {
+    const statusCode = Number(err?.statusCode) || 500;
+    return res.status(statusCode).json({
+      error: statusCode < 500 && err?.message ? err.message : safeErrorMessage(err, 'Failed to duplicate draft.')
+    });
+  }
+});
+
+app.delete('/api/admin/drafts/:type/:id', requireAuth(DRAFT_MANAGER_ROLES), (req, res) => {
+  try {
+    const session = (req as any).user as AuthSession;
+    const { type, id } = req.params;
+    if (!isValidDraftType(type)) {
+      return res.status(400).json({ error: 'Unsupported draft content type.' });
+    }
+    if (!isValidRecordId(id)) {
+      return res.status(400).json({ error: 'Invalid draft identifier.' });
+    }
+    if (!canRoleManageDraftType(session.role, type as DraftContentType)) {
+      return res.status(403).json({ error: 'You do not have permission to delete this draft type.' });
+    }
+    const result = deleteAdminDraft(
+      { userId: session.userId, name: session.name, role: session.role },
+      type as DraftContentType,
+      id,
+      getClientIp(req)
+    );
+    return res.json(result);
+  } catch (err: any) {
+    const statusCode = Number(err?.statusCode) || 500;
+    return res.status(statusCode).json({
+      error: statusCode < 500 && err?.message ? err.message : safeErrorMessage(err, 'Failed to delete draft.')
+    });
   }
 });
 
@@ -9005,7 +9498,7 @@ app.get('/api/program-registrations', requireAuth(['ADMIN', 'CONTENT_MANAGER', '
 app.post('/api/programs/:id/register', publicIntakeLimiter, requireTurnstile('program_register'), (req, res) => {
   const programId = req.params.id;
   const program = db.getProgramBySlugOrId(programId);
-  if (!program) {
+  if (!program || program.status !== 'Published') {
     return res.status(404).json({ error: 'Program not found.' });
   }
 
@@ -9639,7 +10132,7 @@ async function startServer() {
     console.warn('[MediaNaming] Startup auto-sync notice:', mediaSyncErr?.message || mediaSyncErr);
   }
 
-  // Purge any AI support conversations (7 days) and meeting captures (3 days) and schedule hourly cleanup
+  // Purge any AI support conversations (7 days), meeting captures (3 days), and Admin AI chats (3 days), and schedule hourly cleanup
   try {
     const purged = db.purgeExpiredSupportConversations();
     if (purged > 0) {
@@ -9649,11 +10142,16 @@ async function startServer() {
     if (purgedCaps > 0) {
       console.log(`[Meetings] Purged ${purgedCaps} expired meeting capture(s) older than 3 days.`);
     }
+    const purgedAdminAi = db.purgeExpiredAdminAiSessions();
+    if (purgedAdminAi > 0) {
+      console.log(`[Admin AI] Purged ${purgedAdminAi} expired Admin AI chat session(s) older than 3 days.`);
+    }
   } catch {}
   setInterval(() => {
     try {
       db.purgeExpiredSupportConversations();
       db.purgeExpiredMeetingCaptures();
+      db.purgeExpiredAdminAiSessions();
     } catch {}
   }, 60 * 60 * 1000);
 
