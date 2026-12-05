@@ -434,11 +434,23 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
           </div>
         </header>
 
-        {/* Scrollable Dashboard Body */}
-        <div className="flex-1 p-4 sm:p-8 overflow-y-auto flex flex-col justify-between">
-          <div className="max-w-7xl mx-auto w-full space-y-5">
+        {/* Scrollable Dashboard Body (Viewport-locked for Admin AI Chat) */}
+        <div
+          className={
+            adminTab === 'admin-ai'
+              ? 'flex-1 p-3 sm:p-5 overflow-hidden flex flex-col min-h-0'
+              : 'flex-1 p-4 sm:p-8 overflow-y-auto flex flex-col justify-between'
+          }
+        >
+          <div
+            className={
+              adminTab === 'admin-ai'
+                ? 'max-w-7xl mx-auto w-full flex-1 min-h-0 flex flex-col gap-3'
+                : 'max-w-7xl mx-auto w-full space-y-5'
+            }
+          >
             {currentUser && !currentUser.twoFactorEnabled && !dismissed2faReminder && (
-              <div className="rounded-2xl border border-amber-300/80 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+              <div className="shrink-0 rounded-2xl border border-amber-300/80 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
                 <div className="flex items-center gap-2.5">
                   <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0" />
                   <span>
@@ -464,20 +476,26 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
                 </div>
               </div>
             )}
-            {children}
+            {adminTab === 'admin-ai' ? (
+              <div className="flex-1 min-h-0 flex flex-col">{children}</div>
+            ) : (
+              children
+            )}
           </div>
 
           {/* Admin Workspace Footer */}
-          <footer className="max-w-7xl mx-auto w-full mt-12 pt-6 pb-2 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
-            <p>© {new Date().getFullYear()} NexGen Council Administrative Console. All rights reserved.</p>
-            <div className="flex items-center gap-2 text-slate-500">
-              <span>Session Auto-Lock: 30m</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                Platform Developed by <strong className="font-semibold text-slate-900">Nisha Aslam</strong>
-              </span>
-            </div>
-          </footer>
+          {adminTab !== 'admin-ai' && (
+            <footer className="max-w-7xl mx-auto w-full mt-12 pt-6 pb-2 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+              <p>© {new Date().getFullYear()} NexGen Council Administrative Console. All rights reserved.</p>
+              <div className="flex items-center gap-2 text-slate-500">
+                <span>Session Auto-Lock: 30m</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Platform Developed by <strong className="font-semibold text-slate-900">Nisha Aslam</strong>
+                </span>
+              </div>
+            </footer>
+          )}
         </div>
       </main>
 

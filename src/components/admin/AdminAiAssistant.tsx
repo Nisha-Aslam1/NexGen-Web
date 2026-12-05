@@ -142,12 +142,16 @@ export const AdminAiAssistant: React.FC = () => {
   const [uploadingImage, setUploadingImage] = useState(false);
   const [loading, setLoading] = useState(false);
 
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hasInitializedRef = useRef(false);
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = chatScrollRef.current;
+    if (!el) return;
+    requestAnimationFrame(() => {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    });
   }, [messages, loading, pendingAction]);
 
   const loadSessionThread = useCallback(
@@ -430,8 +434,8 @@ export const AdminAiAssistant: React.FC = () => {
   };
 
   const historyPanel = (
-    <div className="flex flex-col h-full bg-slate-50 border-r border-slate-200">
-      <div className="p-3.5 border-b border-slate-200 bg-white space-y-2.5">
+    <div className="flex flex-col h-full min-h-0 bg-slate-50 border-r border-slate-200">
+      <div className="p-3.5 border-b border-slate-200 bg-white space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-slate-900 font-bold text-xs">
             <History className="w-4 h-4 text-indigo-600" />
@@ -463,7 +467,7 @@ export const AdminAiAssistant: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2 space-y-1.5">
         {loadingSessions ? (
           <div className="p-4 text-center text-xs text-slate-400">
             <Loader2 className="w-4 h-4 animate-spin mx-auto mb-1.5" />
@@ -515,24 +519,24 @@ export const AdminAiAssistant: React.FC = () => {
   );
 
   return (
-    <div className="space-y-4 max-w-6xl mx-auto w-full pb-6">
-      <div className="bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 text-white rounded-2xl p-5 sm:p-6 shadow-xl border border-indigo-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shrink-0">
-            <Sparkles className="w-6 h-6" />
+    <div className="flex flex-col flex-1 h-full min-h-0 max-w-6xl mx-auto w-full gap-3 overflow-hidden">
+      <div className="shrink-0 bg-gradient-to-r from-indigo-950 via-slate-900 to-blue-950 text-white rounded-2xl p-3.5 sm:p-4 shadow-xl border border-indigo-900/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white shadow-lg shrink-0">
+            <Sparkles className="w-5 h-5" />
           </div>
-          <div>
-            <h1 className="text-xl font-serif font-bold tracking-tight">Admin AI Assistant</h1>
-            <p className="text-xs text-indigo-200 mt-0.5">
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-serif font-bold tracking-tight leading-tight">Admin AI Assistant</h1>
+            <p className="text-[11px] sm:text-xs text-indigo-200 mt-0.5 line-clamp-1">
               Full Admin Panel access across Analytics, Payments, Credentials, Meetings, Support, Emails, Drafts & CMS Settings with 3-day chat history.
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setShowHistoryMobile(v => !v)}
-            className="lg:hidden px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+            className="lg:hidden px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
           >
             {showHistoryMobile ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
             History ({sessions.length})
@@ -540,7 +544,7 @@ export const AdminAiAssistant: React.FC = () => {
           <button
             type="button"
             onClick={() => setAdminTab('drafts')}
-            className="px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
             <Award className="w-3.5 h-3.5" />
             Draft Center
@@ -548,7 +552,7 @@ export const AdminAiAssistant: React.FC = () => {
           <button
             type="button"
             onClick={() => setAdminTab('events')}
-            className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
           >
             <Calendar className="w-3.5 h-3.5" />
             Events
@@ -556,7 +560,7 @@ export const AdminAiAssistant: React.FC = () => {
           <button
             type="button"
             onClick={() => setAdminTab('news')}
-            className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer"
           >
             <Newspaper className="w-3.5 h-3.5" />
             News
@@ -564,14 +568,14 @@ export const AdminAiAssistant: React.FC = () => {
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="shrink-0 flex items-center gap-2 overflow-x-auto pb-0.5">
         {suggestions.map(chip => (
           <button
             key={chip.label}
             type="button"
             disabled={loading || Boolean(pendingAction)}
             onClick={() => handleSend(chip.prompt)}
-            className="text-xs font-medium bg-white hover:bg-indigo-50 border border-slate-200 text-slate-700 px-3.5 py-2 rounded-xl shadow-xs disabled:opacity-50 cursor-pointer"
+            className="whitespace-nowrap shrink-0 text-xs font-medium bg-white hover:bg-indigo-50 border border-slate-200 text-slate-700 px-3 py-1.5 rounded-xl shadow-xs disabled:opacity-50 cursor-pointer transition-colors"
           >
             <Sparkles className="w-3 h-3 text-indigo-600 inline mr-1.5" />
             {chip.label}
@@ -579,14 +583,14 @@ export const AdminAiAssistant: React.FC = () => {
         ))}
       </div>
 
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm flex h-[600px] overflow-hidden relative">
+      <div className="flex-1 min-h-0 bg-white rounded-2xl border border-slate-200 shadow-sm flex overflow-hidden relative">
         {/* Desktop 3-Day History Sidebar */}
-        <div className="hidden lg:block w-72 shrink-0 h-full">{historyPanel}</div>
+        <div className="hidden lg:flex lg:flex-col w-72 shrink-0 h-full min-h-0">{historyPanel}</div>
 
         {/* Mobile/Tablet 3-Day History Drawer */}
         {showHistoryMobile && (
           <div className="lg:hidden absolute inset-0 z-20 flex">
-            <div className="w-72 max-w-[85%] h-full shadow-2xl">{historyPanel}</div>
+            <div className="w-72 max-w-[85%] h-full min-h-0 shadow-2xl">{historyPanel}</div>
             <div
               className="flex-1 bg-slate-900/40"
               onClick={() => setShowHistoryMobile(false)}
@@ -595,8 +599,8 @@ export const AdminAiAssistant: React.FC = () => {
         )}
 
         {/* Main Chat Area */}
-        <div className="flex-1 flex flex-col min-w-0">
-          <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between gap-2 text-xs text-slate-600">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full">
+          <div className="shrink-0 px-4 py-2.5 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between gap-2 text-xs text-slate-600">
             <div className="flex items-center gap-2 truncate">
               <Edit3 className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
               <span className="font-semibold text-slate-800 truncate">
@@ -615,7 +619,7 @@ export const AdminAiAssistant: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+          <div ref={chatScrollRef} className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
             {loadingThread ? (
               <div className="h-full flex items-center justify-center text-xs text-slate-400">
                 <Loader2 className="w-5 h-5 animate-spin mr-2 text-indigo-600" />
@@ -779,11 +783,10 @@ export const AdminAiAssistant: React.FC = () => {
               </div>
             )}
 
-            <div ref={messagesEndRef} />
           </div>
 
           {pendingImageUrl && (
-            <div className="px-4 py-2 bg-indigo-50 border-t border-indigo-100 flex items-center justify-between gap-3">
+            <div className="shrink-0 px-4 py-2 bg-indigo-50 border-t border-indigo-100 flex items-center justify-between gap-3">
               <span className="text-xs text-indigo-950 truncate">
                 <ImageIcon className="w-4 h-4 inline mr-2" />
                 Image attached: {pendingImageUrl}
@@ -799,7 +802,7 @@ export const AdminAiAssistant: React.FC = () => {
             </div>
           )}
 
-          <div className="p-3 sm:p-4 border-t border-slate-200 bg-white">
+          <div className="shrink-0 p-3 sm:p-4 border-t border-slate-200 bg-white">
             <div className="flex items-center gap-2">
               <input
                 type="file"
