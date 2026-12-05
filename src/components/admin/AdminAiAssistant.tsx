@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { useApp } from '../../context/AppContext.tsx';
 import { authFetch } from '../../lib/api.ts';
 import {
@@ -71,7 +73,7 @@ export const AdminAiAssistant: React.FC = () => {
     const promptText = (textToSend !== undefined ? textToSend : inputText).trim();
     if ((!promptText && !pendingImageUrl) || loading || pendingAction) return;
     const userMsg: ChatMsg = { role: 'user', text: promptText, imageUrl: pendingImageUrl || undefined };
-    const history = messages.slice(-16).map(m => ({ role: m.role, text: m.text }));
+    const history = messages.slice(-8).map(m => ({ role: m.role, text: m.text }));
     setMessages(prev => [...prev, userMsg]);
     if (textToSend === undefined) setInputText('');
     const currentImage = pendingImageUrl;
@@ -162,7 +164,15 @@ export const AdminAiAssistant: React.FC = () => {
             <div className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 ${msg.role === 'user' ? 'bg-slate-900 text-white' : 'bg-gradient-to-br from-blue-600 to-indigo-700 text-white'}`}>{msg.role === 'user' ? <User className="w-4 h-4" /> : <Bot className="w-4 h-4" />}</div>
             <div className={`max-w-[82%] rounded-2xl px-4 py-3 text-xs sm:text-sm leading-relaxed space-y-2 ${msg.role === 'user' ? 'bg-slate-900 text-white rounded-tr-none' : 'bg-slate-100 text-slate-900 rounded-tl-none border border-slate-200/80'}`}>
               {msg.imageUrl && <img src={msg.imageUrl} alt="Admin attachment" className="max-h-48 rounded-xl object-cover border border-slate-300" />}
-              <div className="whitespace-pre-wrap break-words">{msg.text}</div>
+              {msg.role === 'user' ? (
+                <div className="whitespace-pre-wrap break-words">{msg.text}</div>
+              ) : (
+                <div className="min-w-0 break-words space-y-2 [&_h1]:text-lg [&_h1]:font-bold [&_h1]:mt-3 [&_h2]:text-base [&_h2]:font-bold [&_h2]:mt-3 [&_h3]:text-sm [&_h3]:font-bold [&_h3]:mt-2 [&_p]:my-2 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_li]:my-1 [&_strong]:font-bold [&_blockquote]:border-l-4 [&_blockquote]:border-indigo-300 [&_blockquote]:pl-3 [&_blockquote]:text-slate-600 [&_a]:text-blue-700 [&_a]:underline [&_table]:w-full [&_table]:text-xs [&_th]:border [&_th]:border-slate-300 [&_th]:p-2 [&_td]:border [&_td]:border-slate-300 [&_td]:p-2 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-slate-900 [&_pre]:p-3 [&_pre]:text-slate-100 [&_code]:rounded [&_code]:bg-slate-200 [&_code]:px-1">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                    {msg.text}
+                  </ReactMarkdown>
+                </div>
+              )}
               {msg.executedActions?.length ? <div className="mt-2 pt-2 border-t border-slate-200 text-emerald-700 font-semibold"><CheckCircle2 className="w-3.5 h-3.5 inline mr-1" />Action completed and logged.</div> : null}
             </div>
           </div>)}

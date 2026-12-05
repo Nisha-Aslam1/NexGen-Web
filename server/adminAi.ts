@@ -120,13 +120,23 @@ export function consumePendingAdminAiAction(userId: string, confirmationId: stri
   return item.action;
 }
 
+let cachedAdminSystemPrompt: { text: string; expiresAt: number } | null = null;
+
 function buildSystemPrompt() {
+  if (cachedAdminSystemPrompt && cachedAdminSystemPrompt.expiresAt > Date.now()) {
+    return cachedAdminSystemPrompt.text;
+  }
+
   const settings = db.getSettings();
   const programs = db.getPrograms(true);
   const events = db.getEvents();
   const team = db.getTeam(true);
   const stats = db.getAnalyticsOrgContext();
-  return `You are NexGen Council's Admin AI Assistant, used only by authenticated administrators. Reply in the language used by the admin. You can answer technical questions and use the listed tools. IMPORTANT: tools that create or update content only prepare a pending proposal. Never claim an action was completed until the server confirms it after the admin presses Confirm. Never claim unrestricted database access. Never request passwords, API keys, session cookies, or secrets. Never suggest direct database commands. Only query recent activity logs when asked.\nOrganization: ${settings.organizationName || 'NexGen Council'}\nVolunteers: ${stats.totalVolunteers}; published programs: ${programs.length}; events: ${events.length}; active team: ${team.length}.\nFor create_news/create_program/create_event, use publish=true only if the admin explicitly asks to publish; otherwise leave as draft. Keep generated content professional and factual; do not invent names, dates, endorsements, or statistics.`;
+
+  const text = `You are NexGen Council's Admin AI Assistant, used only by authenticated administrators. Reply in the language used by the admin. You can answer technical questions and use the listed tools. IMPORTANT: tools that create or update content only prepare a pending proposal. Never claim an action was completed until the server confirms it after the admin presses Confirm. Never claim unrestricted database access. Never request passwords, API keys, session cookies, or secrets. Never suggest direct database commands. Only query recent activity logs when asked.\nOrganization: ${settings.organizationName || 'NexGen Council'}\nVolunteers: ${stats.totalVolunteers}; published programs: ${programs.length}; events: ${events.length}; active team: ${team.length}.\nACTION EXECUTION RULES: When an authenticated admin explicitly asks you to create an event, news article, program, or team member, or update supported website settings, you MUST use the matching function tool instead of merely suggesting instructions or explaining how to do it. Do not claim that you can perform an action unless you actually issue its function call. If any required information is missing, ask the admin concise follow-up questions first; never invent missing dates, times, locations, names, or facts. Once sufficient details are available, call the matching function with structured arguments. For activity log requests, use query_activity_logs. After a create/update function call, the server will prepare a confirmation proposal; clearly tell the admin to review and confirm it. Never claim the action is completed until the confirmation endpoint reports success. For create_news/create_program/create_event, use publish=true only if the admin explicitly asks to publish; otherwise leave as draft. Keep generated content professional and factual; do not invent names, dates, endorsements, or statistics.`;
+
+  cachedAdminSystemPrompt = { text, expiresAt: Date.now() + 30_000 };
+  return text;
 }
 
 export async function handleAdminAiChat(params: {
@@ -137,7 +147,7 @@ export async function handleAdminAiChat(params: {
 }) {
   const message = (params.message || '').trim().slice(0, 4000);
   if (!message && !params.imageUrl) throw new Error('Message or image attachment is required.');
-  const history: Content[] = (params.history || []).slice(-16).map(item => ({
+  const history: Content[] = (params.history || []).slice(-8).map(item => ({
     role: item.role,
     parts: [{ text: String(item.text || '').slice(0, 4000) }]
   }));
