@@ -6490,8 +6490,14 @@ app.put('/api/admin/payments/config', requireAuth(['ADMIN']), (req, res) => {
       ...(typeof body.merchantTillNumber === 'string' ? { merchantTillNumber: body.merchantTillNumber.trim().slice(0, 40) } : {}),
       ...(typeof body.easypaisaNumber === 'string' ? { easypaisaNumber: body.easypaisaNumber.trim().slice(0, 40) } : {}),
       ...(typeof body.easypaisaTitle === 'string' ? { easypaisaTitle: body.easypaisaTitle.trim().slice(0, 80) } : {}),
-      ...(typeof body.jazzcashNumber === 'string' ? { jazzcashNumber: body.jazzcashNumber.trim().slice(0, 40) } : {}),
-      ...(typeof body.jazzcashTitle === 'string' ? { jazzcashTitle: body.jazzcashTitle.trim().slice(0, 80) } : {}),
+      ...(typeof body.nayapayId === 'string' ? { nayapayId: body.nayapayId.trim().slice(0, 80) } : {}),
+      ...(typeof body.nayapayTitle === 'string' ? { nayapayTitle: body.nayapayTitle.trim().slice(0, 80) } : {}),
+      ...(typeof body.nayapayIban === 'string'
+        ? { nayapayIban: body.nayapayIban.replace(/\s+/g, '').toUpperCase().slice(0, 34) }
+        : {}),
+      ...(typeof body.nayapayQrPayload === 'string'
+        ? { nayapayQrPayload: body.nayapayQrPayload.trim().slice(0, 600) }
+        : {}),
       ...(typeof body.autoVerifyEnabled === 'boolean' ? { autoVerifyEnabled: body.autoVerifyEnabled } : {}),
       ...(typeof body.allowPendingSubmission === 'boolean' ? { allowPendingSubmission: body.allowPendingSubmission } : {}),
       ...(typeof body.instructionsText === 'string' ? { instructionsText: body.instructionsText.trim().slice(0, 600) } : {})

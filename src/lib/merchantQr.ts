@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import jsQR from 'jsqr';
 
 /**
  * Verified NexGen Council SBP Raast / Easypaisa Merchant EMVCo base QR payload.
@@ -453,6 +454,250 @@ export async function generateBrandedMerchantQrPng(opts: {
     type: 'image/png'
   });
   return { dataUrl, file };
+}
+
+export function isValidPakistaniIban(rawIban?: string | null): boolean {
+  const iban = (rawIban || '').replace(/\s+/g, '').toUpperCase();
+  if (!/^PK\d{2}[A-Z0-9]{20}$/.test(iban)) return false;
+  const rearranged = iban.slice(4) + iban.slice(0, 4);
+  const numeric = rearranged.replace(/[A-Z]/g, ch => String(ch.charCodeAt(0) - 55));
+  let remainder = 0;
+  for (let i = 0; i < numeric.length; i++) {
+    remainder = (remainder * 10 + Number(numeric[i])) % 97;
+  }
+  return remainder === 1;
+}
+
+/**
+ * Generates an official SBP Interoperable Raast P2P QR payload (Circular Letter No. 01 of 2022)
+ * using Tag 00=02, Tag 01=11/12, Tag 02=00, Tag 04=24-char PK IBAN, optional Tag 05=Amount, Tag 10=CRC16.
+ */
+export function buildRaastP2PQrPayload(rawIban: string, opts?: { amountPkr?: number }): string {
+  const iban = rawIban.replace(/\s+/g, '').toUpperCase();
+  if (!isValidPakistaniIban(iban)) {
+    throw new Error('Invalid 24-character Pakistani IBAN.');
+  }
+  const amount = opts?.amountPkr && opts.amountPkr >= 1 ? Math.round(opts.amountPkr) : 0;
+  const tags: Array<{ tag: string; value: string }> = [
+    { tag: '00', value: '02' },
+    { tag: '01', value: amount > 0 ? '12' : '11' },
+    { tag: '02', value: '00' },
+    { tag: '04', value: iban }
+  ];
+  if (amount > 0) {
+    tags.push({ tag: '05', value: String(amount) });
+  }
+  const body = tags.map(t => formatTlv(t.tag, t.value)).join('') + '1004';
+  const crc = computeEmvCrc16(body);
+  return `${body}${crc}`;
+}
+
+/**
+ * Validates either an SBP Raast P2P QR payload (000202...1004XXXX)
+ * or an EMVCo P2M Merchant QR payload (000201...6304XXXX) via CRC-16/CCITT-FALSE.
+ */
+export function isValidRaastOrEmvQrPayload(rawPayload?: string | null): boolean {
+  const payload = (rawPayload || '').trim();
+  if (payload.length < 30) return false;
+  const tags = parseTlvTags(payload);
+  if (tags.length < 3) return false;
+  const first = tags[0];
+  const last = tags[tags.length - 1];
+  if (first.tag !== '00') return false;
+  if (first.value === '02' && last.tag === '10' && last.value.length === 4) {
+    const computed = computeEmvCrc16(payload.slice(0, -4));
+    return computed === last.value.toUpperCase();
+  }
+  if (first.value === '01' && last.tag === '63' && last.value.length === 4) {
+    const computed = computeEmvCrc16(payload.slice(0, -4));
+    return computed === last.value.toUpperCase();
+  }
+  return false;
+}
+
+/**
+ * Decodes a QR code directly from an uploaded NayaPay / Raast screenshot in-browser.
+ */
+export async function decodeQrFromImageFile(file: File): Promise<string | null> {
+  if (typeof document === 'undefined') return null;
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageSafe(objectUrl);
+    if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = img.naturalWidth;
+    canvas.height = img.naturalHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0);
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const decoded = jsQR(imgData.data, imgData.width, imgData.height);
+    return decoded?.data ? decoded.data.trim() : null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
+ * Generates a high-contrast dark NayaPay + NexGen Council branded QR card in-browser
+ * using a real scannable NayaPay / SBP Raast P2P QR payload.
+ */
+export async function generateBrandedNayaPayQrDataUrl(opts: {
+  payload: string;
+  accountName: string;
+  nayapayId: string;
+  logoUrl?: string | null;
+}): Promise<string> {
+  const baseQrUrl = await QRCode.toDataURL(opts.payload, {
+    width: 440,
+    margin: 2,
+    errorCorrectionLevel: 'H',
+    color: {
+      dark: '#0f0f14',
+      light: '#ffffff'
+    }
+  });
+
+  if (typeof document === 'undefined') return baseQrUrl;
+
+  const W = 800;
+  const H = 980;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return baseQrUrl;
+
+  const logoSrc = opts.logoUrl === undefined ? '/logo.png' : opts.logoUrl;
+  const [qrImg, logoImg] = await Promise.all([
+    loadImageSafe(baseQrUrl),
+    logoSrc ? loadImageSafe(logoSrc) : Promise.resolve(null)
+  ]);
+
+  // Card dark gradient background
+  const grad = ctx.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, '#181422');
+  grad.addColorStop(0.5, '#14111d');
+  grad.addColorStop(1, '#0d0b13');
+  ctx.save();
+  drawRoundedRectPath(ctx, 0, 0, W, H, 36);
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+
+  // NayaPay brand mark top-left
+  ctx.save();
+  drawRoundedRectPath(ctx, 50, 52, 36, 36, 9);
+  ctx.fillStyle = '#FF5B26';
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(62, 60);
+  ctx.lineTo(68, 76);
+  ctx.lineTo(75, 76);
+  ctx.lineTo(69, 60);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(57, 66);
+  ctx.lineTo(61, 76);
+  ctx.lineTo(66, 76);
+  ctx.lineTo(62, 66);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 30px Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('NayaPay', 96, 80);
+  ctx.restore();
+
+  // NexGen Council badge top-right
+  if (logoImg) {
+    ctx.save();
+    drawRoundedRectPath(ctx, 488, 46, 48, 48, 24);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.drawImage(logoImg, 491, 49, 42, 42);
+    ctx.restore();
+  }
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#FF5B26';
+  ctx.font = 'bold 12px Arial, sans-serif';
+  ctx.fillText('OFFICIAL PORTAL', 546, 65);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 17px Arial, sans-serif';
+  ctx.fillText('NexGen Council', 546, 86);
+  ctx.restore();
+
+  // White QR container box
+  ctx.save();
+  drawRoundedRectPath(ctx, 135, 132, 530, 530, 36);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.restore();
+
+  if (qrImg) {
+    ctx.drawImage(qrImg, 180, 177, 440, 440);
+  }
+
+  // Center NayaPay mark on QR (safe under Level H 30% recovery)
+  ctx.save();
+  drawRoundedRectPath(ctx, 360, 357, 80, 80, 18);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  drawRoundedRectPath(ctx, 365, 362, 70, 70, 15);
+  ctx.fillStyle = '#FF5B26';
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(394, 378);
+  ctx.lineTo(405, 412);
+  ctx.lineTo(418, 412);
+  ctx.lineTo(407, 378);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(382, 390);
+  ctx.lineTo(389, 412);
+  ctx.lineTo(399, 412);
+  ctx.lineTo(392, 390);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Account Name & NayaPay ID
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 34px Arial, sans-serif';
+  ctx.fillText(opts.accountName.toUpperCase(), W / 2, 722);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.font = '500 24px Arial, sans-serif';
+  ctx.fillText(opts.nayapayId, W / 2, 764);
+
+  drawRoundedRectPath(ctx, 200, 796, 400, 38, 19);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,91,38,0.45)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.fillStyle = '#ff916d';
+  ctx.font = 'bold 13px Arial, sans-serif';
+  ctx.fillText('SCAN VIA NAYAPAY OR ANY BANK APP', W / 2, 820);
+
+  ctx.fillStyle = '#8E879E';
+  ctx.font = '13px Arial, sans-serif';
+  ctx.fillText('NexGen Women Empowerment & Youth Leadership Council · Verified Raast QR', W / 2, 912);
+  ctx.restore();
+
+  return canvas.toDataURL('image/png');
 }
 
 export function isAndroidDevice(): boolean {

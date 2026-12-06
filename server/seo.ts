@@ -1308,11 +1308,6 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
 
     const donateImages = dedupeImages([
       {
-        url: '/assets/nayapay-donation-qr.png',
-        alt: 'Scan to Donate NayaPay QR Code — Minahil Imran (minahil2610@nayapay)',
-        title: 'NayaPay QR Card — Minahil Imran (minahil2610@nayapay)'
-      },
-      {
         url: donatePoster,
         alt: 'NexGen Council Official Donation Drive — Your Donation Can Change Lives',
         title: 'NexGen Council Official Donation Drive Poster'
@@ -1865,11 +1860,6 @@ export function generateSitemapXml(siteUrl: string): string {
           caption: 'Official NexGen Council donation appeal across Education, Healthcare, Community Support, and Women & Youth Empowerment'
         },
         {
-          url: '/assets/nayapay-donation-qr.png',
-          title: 'Scan to Donate NayaPay QR Code — Minahil Imran (minahil2610@nayapay)',
-          caption: 'Official NayaPay Digital Wallet QR code for NexGen Council contributions to Minahil Imran (minahil2610@nayapay)'
-        },
-        {
           url: '/assets/donation-qr-easypaisa.png',
           title: 'Scan to Donate Easypaisa Raast QR Code — NexGen Council Merchant Till 992191268',
           caption: 'Official Easypaisa Digital Bank & Raast Merchant QR code for NexGen Council donations'
@@ -2109,11 +2099,6 @@ export function generateImageSitemapXml(siteUrl: string): string {
           url: '/assets/aistudio/2535e6a6-f29c-44fd-8f0c-05946ee38cac_8942ae05.jpg',
           title: 'NexGen Council Official Donation Drive — Your Donation Can Change Lives',
           caption: 'Official NexGen Council donation appeal across Education, Healthcare, Community Support, and Women & Youth Empowerment'
-        },
-        {
-          url: '/assets/nayapay-donation-qr.png',
-          title: 'Scan to Donate NayaPay QR Code — Minahil Imran (minahil2610@nayapay)',
-          caption: 'Official NayaPay Digital Wallet QR code for NexGen Council contributions to Minahil Imran (minahil2610@nayapay)'
         },
         {
           url: '/assets/donation-qr-easypaisa.png',

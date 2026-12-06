@@ -506,6 +506,8 @@ export interface PaymentGatewayConfig {
   easypaisaTitle?: string;
   nayapayId: string;
   nayapayTitle: string;
+  nayapayIban?: string;
+  nayapayQrPayload?: string;
   instructionsText?: string;
   qrImageUrl?: string;
   autoVerifyEnabled: boolean;

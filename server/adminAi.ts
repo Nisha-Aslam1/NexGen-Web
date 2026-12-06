@@ -687,7 +687,10 @@ const declarations: FunctionDeclaration[] = [
         accountTitle: { type: Type.STRING },
         iban: { type: Type.STRING },
         easypaisaNumber: { type: Type.STRING },
-        jazzcashNumber: { type: Type.STRING },
+        nayapayId: { type: Type.STRING },
+        nayapayTitle: { type: Type.STRING },
+        nayapayIban: { type: Type.STRING },
+        nayapayQrPayload: { type: Type.STRING },
         bankName: { type: Type.STRING },
         instructions: { type: Type.STRING }
       },
@@ -3238,7 +3241,10 @@ export async function executeAdminAiAction(
         if (args.accountTitle !== undefined) cfgPatch.accountTitle = optionalText(args, 'accountTitle', 140);
         if (args.iban !== undefined) cfgPatch.iban = optionalText(args, 'iban', 80);
         if (args.easypaisaNumber !== undefined) cfgPatch.easypaisaNumber = optionalText(args, 'easypaisaNumber', 60);
-        if (args.jazzcashNumber !== undefined) cfgPatch.jazzcashNumber = optionalText(args, 'jazzcashNumber', 60);
+        if (args.nayapayId !== undefined) cfgPatch.nayapayId = optionalText(args, 'nayapayId', 80);
+        if (args.nayapayTitle !== undefined) cfgPatch.nayapayTitle = optionalText(args, 'nayapayTitle', 80);
+        if (args.nayapayIban !== undefined) cfgPatch.nayapayIban = optionalText(args, 'nayapayIban', 34).toUpperCase();
+        if (args.nayapayQrPayload !== undefined) cfgPatch.nayapayQrPayload = optionalText(args, 'nayapayQrPayload', 600);
         if (args.bankName !== undefined) cfgPatch.bankName = optionalText(args, 'bankName', 120);
         if (args.instructions !== undefined) cfgPatch.instructions = optionalText(args, 'instructions', 2000);
         if (!Object.keys(cfgPatch).length) throw new Error('No payment configuration fields supplied.');

@@ -249,9 +249,12 @@ function createDefaultPaymentConfig(): PaymentGatewayConfig {
     merchantAccountTitle: 'NexGen Council / Momna Kokab',
     merchantTillNumber: '992191268',
     easypaisaNumber: '03497100560',
+    easypaisaTitle: 'Momna Kokab',
     nayapayId: 'minahil2610@nayapay',
     nayapayTitle: 'Minahil Imran',
-    qrImageUrl: '/assets/nayapay-donation-qr.png',
+    nayapayIban: '',
+    nayapayQrPayload: '',
+    qrImageUrl: '/assets/donation-qr-easypaisa.png',
     merchantCardImageUrl: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.04.33_PM_ae4e7388.jpeg',
     autoVerifyEnabled: true,
     allowPendingSubmission: true,
@@ -915,9 +918,16 @@ class Database {
       this.data.paymentConfig = createDefaultPaymentConfig();
     } else {
       const defaults = createDefaultPaymentConfig();
+      const rawCfg: any = { ...defaults, ...this.data.paymentConfig };
+      delete rawCfg.jazzcashNumber;
+      delete rawCfg.jazzcashTitle;
+      if (!rawCfg.nayapayId) rawCfg.nayapayId = defaults.nayapayId;
+      if (!rawCfg.nayapayTitle) rawCfg.nayapayTitle = defaults.nayapayTitle;
+      if (rawCfg.qrImageUrl === '/assets/nayapay-donation-qr.png') {
+        rawCfg.qrImageUrl = defaults.qrImageUrl;
+      }
       this.data.paymentConfig = {
-        ...defaults,
-        ...this.data.paymentConfig,
+        ...rawCfg,
         webhookSecret:
           this.data.paymentConfig.webhookSecret && this.data.paymentConfig.webhookSecret.length >= 24
             ? this.data.paymentConfig.webhookSecret
