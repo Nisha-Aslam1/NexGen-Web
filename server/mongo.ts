@@ -446,6 +446,15 @@ export async function mongoDelete(collectionName: string, id: string) {
   }
 }
 
+export async function mongoDeleteManyByRoomId(collectionName: string, roomId: string) {
+  if (!isMongoConnected() || !dbInstance || !roomId) return;
+  try {
+    await dbInstance.collection(collectionName).deleteMany({ roomId });
+  } catch (err: any) {
+    console.error(`[MongoDB] Error batch-deleting room ${roomId} from ${collectionName}:`, err.message);
+  }
+}
+
 /**
  * Save an uploaded media/image file into MongoDB 'media' collection
  * so it permanently survives git pulls, server rebuilds, and fresh deployments.

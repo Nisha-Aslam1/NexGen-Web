@@ -1158,6 +1158,10 @@ export interface AdminChatMessage {
   editedAt?: string;
   deletedAt?: string;
   seenBy?: { userId: string; name: string; readAt: string }[];
+  reactions?: Record<string, string[]>;
+  pinnedAt?: string;
+  pinnedById?: string;
+  pinnedByName?: string;
 }
 
 export interface AdminChatReadState {

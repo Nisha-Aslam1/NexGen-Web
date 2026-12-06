@@ -163,6 +163,8 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   ];
   const navOrganization = allOrganizationNav.filter(item => canAccessAdminTab(item.tab, currentUser?.role));
 
+  const isViewportLockedTab = adminTab === 'admin-ai' || adminTab === 'team-chat';
+
   return (
     <div className="flex h-screen w-full bg-slate-50 font-sans text-slate-900 overflow-hidden">
       {/* Sleek Sidebar */}
@@ -434,17 +436,17 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
           </div>
         </header>
 
-        {/* Scrollable Dashboard Body (Viewport-locked for Admin AI Chat) */}
+        {/* Scrollable Dashboard Body (Viewport-locked for Admin AI & Team Chat) */}
         <div
           className={
-            adminTab === 'admin-ai'
+            isViewportLockedTab
               ? 'flex-1 p-3 sm:p-5 overflow-hidden flex flex-col min-h-0'
               : 'flex-1 p-4 sm:p-8 overflow-y-auto flex flex-col justify-between'
           }
         >
           <div
             className={
-              adminTab === 'admin-ai'
+              isViewportLockedTab
                 ? 'max-w-7xl mx-auto w-full flex-1 min-h-0 flex flex-col gap-3'
                 : 'max-w-7xl mx-auto w-full space-y-5'
             }
@@ -476,7 +478,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
                 </div>
               </div>
             )}
-            {adminTab === 'admin-ai' ? (
+            {isViewportLockedTab ? (
               <div className="flex-1 min-h-0 flex flex-col">{children}</div>
             ) : (
               children
@@ -484,7 +486,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
           </div>
 
           {/* Admin Workspace Footer */}
-          {adminTab !== 'admin-ai' && (
+          {!isViewportLockedTab && (
             <footer className="max-w-7xl mx-auto w-full mt-12 pt-6 pb-2 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
               <p>© {new Date().getFullYear()} NexGen Council Administrative Console. All rights reserved.</p>
               <div className="flex items-center gap-2 text-slate-500">

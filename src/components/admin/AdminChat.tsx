@@ -27,8 +27,16 @@ import {
   Loader2,
   Maximize2,
   PanelLeft,
-  CheckCheck
+  CheckCheck,
+  Pin,
+  Smile,
+  Copy,
+  Eraser,
+  ArrowDown
 } from 'lucide-react';
+
+const QUICK_REACTION_EMOJIS = ['👍', '❤️', '😂', '🎉', '🔥', '✅'];
+const COMPOSER_EMOJIS = ['👍', '👏', '❤️', '🔥', '🎉', '✅', '😊', '😂', '🙏', '🤝', '📌', '📄', '⏰', '💡', '⚠️', '🚀'];
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -221,9 +229,12 @@ export const AdminChat: React.FC = () => {
     startDm,
     updateRoom,
     deleteRoom,
+    clearRoomMessages,
     sendMessage,
     editMessage,
     deleteMessage,
+    toggleReaction,
+    togglePinMessage,
     uploadAttachment,
     sendTyping,
     testNotificationAlert
@@ -265,12 +276,28 @@ export const AdminChat: React.FC = () => {
   const [editRoomMembers, setEditRoomMembers] = useState<string[]>([]);
   const [savingRoomDetails, setSavingRoomDetails] = useState(false);
   const [confirmDeleteRoom, setConfirmDeleteRoom] = useState(false);
+  const [confirmClearRoom, setConfirmClearRoom] = useState(false);
+  const [clearingRoomBusy, setClearingRoomBusy] = useState(false);
+
+  // Sidebar / Modal Delete Room State (replaces blocked window.confirm)
+  const [deleteRoomModalTarget, setDeleteRoomModalTarget] = useState<AdminChatRoom | null>(null);
+  const [deletingRoomBusy, setDeletingRoomBusy] = useState(false);
+
+  // Interactive Chat Features (Search, Pins, Reactions, Emojis, Copy, Scroll)
+  const [roomSearchOpen, setRoomSearchOpen] = useState(false);
+  const [roomSearchQuery, setRoomSearchQuery] = useState('');
+  const [showPinnedList, setShowPinnedList] = useState(false);
+  const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [openReactionMsgId, setOpenReactionMsgId] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   // Lightbox Modal
   const [lightboxData, setLightboxData] = useState<{ attachment: AdminChatAttachment; url: string } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const messageStreamRef = useRef<HTMLDivElement | null>(null);
   const streamEndRef = useRef<HTMLDivElement | null>(null);
   const messageNodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const typingStopTimerRef = useRef<number | null>(null);
@@ -297,17 +324,26 @@ export const AdminChat: React.FC = () => {
       setEditRoomTopic(activeRoom.topic || '');
       setEditRoomMembers(activeRoom.memberIds || []);
       setConfirmDeleteRoom(false);
+      setConfirmClearRoom(false);
     }
     setReplyTo(null);
     setEditingMessageId(null);
     setConfirmDeleteMsgId(null);
+    setRoomSearchOpen(false);
+    setRoomSearchQuery('');
+    setShowPinnedList(false);
+    setShowEmojiPicker(false);
+    setOpenReactionMsgId(null);
+    setShowScrollToBottom(false);
   }, [activeRoom?.id, activeRoom?.name, activeRoom?.topic, activeRoom?.memberIds]);
 
-  // Auto-scroll to bottom on room change or new incoming message
+  // Auto-scroll to bottom on room change or new incoming message (when near bottom)
   useEffect(() => {
     const roomChanged = lastRoomRef.current !== activeRoomId;
     lastRoomRef.current = activeRoomId;
-    if (streamEndRef.current) {
+    const container = messageStreamRef.current;
+    const isNearBottom = !container || container.scrollHeight - container.scrollTop - container.clientHeight < 260;
+    if (streamEndRef.current && (roomChanged || isNearBottom)) {
       streamEndRef.current.scrollIntoView({ behavior: roomChanged ? 'auto' : 'smooth' });
     }
   }, [activeRoomId, activeMessages.length]);
@@ -368,20 +404,53 @@ export const AdminChat: React.FC = () => {
     return list.reverse();
   }, [activeMessages]);
 
-  const isSuperAdmin = normalizeUserRole(currentUser?.role) === 'SUPER_ADMIN';
+  const pinnedMessages = useMemo(() => {
+    return activeMessages
+      .filter(m => !m.deletedAt && Boolean(m.pinnedAt))
+      .sort((a, b) => String(b.pinnedAt || '').localeCompare(String(a.pinnedAt || '')));
+  }, [activeMessages]);
+
+  const roomSearchMatches = useMemo(() => {
+    const q = roomSearchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return activeMessages
+      .filter(m => !m.deletedAt)
+      .filter(m =>
+        (m.text && m.text.toLowerCase().includes(q)) ||
+        m.senderName.toLowerCase().includes(q) ||
+        (m.attachments || []).some(att => att.originalName.toLowerCase().includes(q))
+      )
+      .reverse();
+  }, [activeMessages, roomSearchQuery]);
+
+  const roomSearchMatchIdSet = useMemo(
+    () => new Set(roomSearchMatches.map(m => m.id)),
+    [roomSearchMatches]
+  );
+
+  const normalizedRole = normalizeUserRole(currentUser?.role);
+  const isSuperAdmin = normalizedRole === 'SUPER_ADMIN';
+  const isAdminOrSuper = isSuperAdmin || normalizedRole === 'ADMIN';
+
+  const canDeleteRoomItem = (room: AdminChatRoom) => {
+    if (room.id === 'chat_room_general') return false;
+    if (isAdminOrSuper) return true;
+    if (room.createdBy === currentUser?.id) return true;
+    if (room.type === 'dm' && (room.memberIds || []).includes(currentUser?.id || '')) return true;
+    return false;
+  };
+
   const canEditRoom = Boolean(
     activeRoom &&
       activeRoom.type !== 'dm' &&
-      (activeRoom.type === 'public' || activeRoom.createdBy === currentUser?.id || isSuperAdmin)
+      (activeRoom.type === 'public' || activeRoom.createdBy === currentUser?.id || isAdminOrSuper)
   );
-  const canDeleteRoom = Boolean(
+  const canDeleteRoom = Boolean(activeRoom && canDeleteRoomItem(activeRoom));
+  const canClearRoom = Boolean(
     activeRoom &&
-      activeRoom.id !== 'chat_room_general' &&
-      (
-        activeRoom.type === 'public'
-          ? (activeRoom.createdBy === currentUser?.id || isSuperAdmin)
-          : (activeRoom.memberIds || []).includes(currentUser?.id || '') || isSuperAdmin
-      )
+      (isAdminOrSuper ||
+        activeRoom.createdBy === currentUser?.id ||
+        (activeRoom.type === 'dm' && (activeRoom.memberIds || []).includes(currentUser?.id || '')))
   );
 
   const handleFilesUpload = async (files: FileList | File[]) => {
@@ -443,6 +512,22 @@ export const AdminChat: React.FC = () => {
       if (composerRef.current) {
         composerRef.current.focus();
         const pos = before.length + inserted.length;
+        composerRef.current.setSelectionRange(pos, pos);
+      }
+    });
+  };
+
+  const insertEmojiAtCursor = (emoji: string) => {
+    const el = composerRef.current;
+    const start = el?.selectionStart ?? draftText.length;
+    const end = el?.selectionEnd ?? draftText.length;
+    const nextText = `${draftText.slice(0, start)}${emoji}${draftText.slice(end)}`;
+    setDraftText(nextText);
+    setShowEmojiPicker(false);
+    requestAnimationFrame(() => {
+      if (composerRef.current) {
+        composerRef.current.focus();
+        const pos = start + emoji.length;
         composerRef.current.setSelectionRange(pos, pos);
       }
     });
@@ -572,6 +657,7 @@ export const AdminChat: React.FC = () => {
 
   const handleDeleteCurrentRoom = async () => {
     if (!activeRoom) return;
+    setDeletingRoomBusy(true);
     try {
       await deleteRoom(activeRoom.id);
       setDetailsOpen(false);
@@ -579,6 +665,52 @@ export const AdminChat: React.FC = () => {
       addToast('Room deleted.', 'success');
     } catch (err: any) {
       addToast(err?.message || 'Could not delete room.', 'error');
+    } finally {
+      setDeletingRoomBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteTargetRoom = async () => {
+    if (!deleteRoomModalTarget || deletingRoomBusy) return;
+    const target = deleteRoomModalTarget;
+    setDeletingRoomBusy(true);
+    try {
+      await deleteRoom(target.id);
+      if (activeRoomId === target.id) {
+        setDetailsOpen(false);
+        setConfirmDeleteRoom(false);
+      }
+      setDeleteRoomModalTarget(null);
+      addToast(`"${target.name}" deleted.`, 'success');
+    } catch (err: any) {
+      addToast(err?.message || 'Could not delete room.', 'error');
+    } finally {
+      setDeletingRoomBusy(false);
+    }
+  };
+
+  const handleClearCurrentRoom = async () => {
+    if (!activeRoom || clearingRoomBusy) return;
+    setClearingRoomBusy(true);
+    try {
+      await clearRoomMessages(activeRoom.id);
+      setConfirmClearRoom(false);
+      addToast('Chat history cleared.', 'success');
+    } catch (err: any) {
+      addToast(err?.message || 'Could not clear room messages.', 'error');
+    } finally {
+      setClearingRoomBusy(false);
+    }
+  };
+
+  const handleCopyMessage = async (msg: AdminChatMessage) => {
+    if (!msg.text) return;
+    try {
+      await navigator.clipboard.writeText(msg.text);
+      setCopiedMsgId(msg.id);
+      setTimeout(() => setCopiedMsgId(curr => (curr === msg.id ? null : curr)), 1600);
+    } catch {
+      addToast('Could not copy text.', 'error');
     }
   };
 
@@ -658,23 +790,16 @@ export const AdminChat: React.FC = () => {
           </div>
         </button>
 
-        {room.id !== 'chat_room_general' && (
+        {canDeleteRoomItem(room) && (
           <button
             type="button"
-            onClick={async (e) => {
+            onClick={(e) => {
               e.stopPropagation();
-              if (window.confirm(`Delete "${room.name}"?`)) {
-                try {
-                  await deleteRoom(room.id);
-                  addToast('Room deleted successfully.', 'success');
-                } catch (err: any) {
-                  addToast(err?.message || 'Could not delete room.', 'error');
-                }
-              }
+              setDeleteRoomModalTarget(room);
             }}
             title="Delete room or DM"
             aria-label="Delete room or DM"
-            className="absolute right-2 opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-600 rounded bg-white/90 hover:bg-white shadow-xs transition-opacity cursor-pointer z-10"
+            className="absolute right-2 opacity-100 md:opacity-0 md:group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-600 rounded bg-white/95 hover:bg-white shadow-xs transition-opacity cursor-pointer z-10"
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>
@@ -684,9 +809,9 @@ export const AdminChat: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="flex flex-col flex-1 h-full min-h-0 w-full gap-3 overflow-hidden">
       {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Admin Team Chat</h1>
           <p className="text-xs text-slate-500 mt-0.5">
@@ -792,7 +917,7 @@ export const AdminChat: React.FC = () => {
 
       {/* Prominent Notification Permission Banner when permission is default */}
       {notificationPermission === 'default' && (
-        <div className="rounded-xl border border-blue-200 bg-gradient-to-r from-blue-50 via-indigo-50/50 to-amber-50 p-4 shadow-xs">
+        <div className="shrink-0 rounded-xl border border-blue-200 bg-gradient-to-r from-blue-50 via-indigo-50/50 to-amber-50 p-4 shadow-xs">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-sm mt-0.5">
@@ -838,7 +963,7 @@ export const AdminChat: React.FC = () => {
 
       {/* Blocked Notification Guidance Banner */}
       {notificationPermission === 'denied' && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+        <div className="shrink-0 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
           <div className="flex items-center gap-2.5">
             <Info className="w-4 h-4 text-rose-600 shrink-0" />
             <span>
@@ -857,14 +982,14 @@ export const AdminChat: React.FC = () => {
       )}
 
       {/* Main Split Chat Workspace */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex h-[calc(100vh-14.5rem)] min-h-[540px] relative">
+      <div className="flex-1 min-h-0 bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden flex relative">
         {/* Left Rooms & Staff Sidebar */}
         <aside
           className={`${
             mobileListOpen ? 'fixed inset-y-0 left-0 z-40 flex shadow-xl' : 'hidden'
-          } md:static md:flex md:shadow-none w-72 flex-col border-r border-slate-200 bg-white shrink-0`}
+          } md:static md:flex md:shadow-none w-72 h-full min-h-0 flex-col border-r border-slate-200 bg-white shrink-0`}
         >
-          <div className="p-3 border-b border-slate-200 flex items-center gap-2">
+          <div className="shrink-0 p-3 border-b border-slate-200 flex items-center gap-2">
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -885,7 +1010,7 @@ export const AdminChat: React.FC = () => {
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5 space-y-5">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2.5 space-y-5">
             {loadingBootstrap && rooms.length === 0 ? (
               <div className="py-12 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
                 <Loader2 className="w-5 h-5 animate-spin" />
@@ -989,7 +1114,7 @@ export const AdminChat: React.FC = () => {
 
         {/* Center Message Area */}
         <section
-          className="flex-1 flex flex-col min-w-0 relative bg-white"
+          className="flex-1 flex flex-col min-w-0 min-h-0 h-full relative bg-white"
           onDragOver={(e) => {
             e.preventDefault();
             setIsDragOver(true);
@@ -1057,6 +1182,26 @@ export const AdminChat: React.FC = () => {
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  onClick={() => {
+                    setRoomSearchOpen(prev => {
+                      const next = !prev;
+                      if (!next) setRoomSearchQuery('');
+                      return next;
+                    });
+                  }}
+                  title="Search messages in this room"
+                  aria-label="Search messages in this room"
+                  className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                    roomSearchOpen
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Search</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setDetailsOpen(o => !o)}
                   className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
                     detailsOpen
@@ -1072,17 +1217,166 @@ export const AdminChat: React.FC = () => {
             )}
           </div>
 
+          {/* Collapsible In-Room Message Search Bar */}
+          {activeRoom && roomSearchOpen && (
+            <div className="shrink-0 border-b border-slate-200 bg-slate-50 px-4 py-2.5 space-y-2">
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={roomSearchQuery}
+                    onChange={(e) => setRoomSearchQuery(e.target.value)}
+                    placeholder="Search messages, senders, or attached filenames..."
+                    className="w-full pl-8 pr-8 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+                  />
+                  {roomSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setRoomSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      aria-label="Clear search"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                {roomSearchQuery.trim() && (
+                  <span className="text-[11px] font-semibold text-slate-500 tabular-nums shrink-0">
+                    {roomSearchMatches.length} {roomSearchMatches.length === 1 ? 'match' : 'matches'}
+                  </span>
+                )}
+              </div>
+
+              {roomSearchQuery.trim() && roomSearchMatches.length > 0 && (
+                <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                  {roomSearchMatches.slice(0, 12).map(m => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => scrollToMessage(m.id)}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 border border-slate-200 flex items-center justify-between gap-3 cursor-pointer transition-colors"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <span className="text-[11px] font-bold text-slate-800 mr-2">{m.senderName}</span>
+                        <span className="text-xs text-slate-600 truncate">
+                          {m.text || m.attachments?.map(a => a.originalName).join(', ') || 'Attachment'}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                        {formatMessageTime(m.createdAt)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {roomSearchQuery.trim() && roomSearchMatches.length === 0 && (
+                <p className="text-[11px] text-slate-400 px-1">No loaded messages match "{roomSearchQuery.trim()}".</p>
+              )}
+            </div>
+          )}
+
+          {/* Collapsible Pinned Messages Banner */}
+          {activeRoom && pinnedMessages.length > 0 && (
+            <div className="shrink-0 border-b border-amber-200 bg-amber-50/75 px-4 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => scrollToMessage(pinnedMessages[0].id)}
+                  className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+                >
+                  <Pin className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  <span className="text-[11px] font-bold text-amber-900 shrink-0">Pinned:</span>
+                  <span className="text-xs text-slate-800 truncate group-hover:underline">
+                    {pinnedMessages[0].senderName}:{' '}
+                    {pinnedMessages[0].text ||
+                      (pinnedMessages[0].attachments?.length
+                        ? `[${pinnedMessages[0].attachments[0].originalName}]`
+                        : 'Message')}
+                  </span>
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {pinnedMessages.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPinnedList(p => !p)}
+                      className="text-[11px] font-semibold text-amber-800 bg-amber-100 hover:bg-amber-200 px-2 py-0.5 rounded cursor-pointer"
+                    >
+                      {showPinnedList ? 'Hide' : `${pinnedMessages.length} pinned`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await togglePinMessage(pinnedMessages[0].id);
+                      } catch (err: any) {
+                        addToast(err?.message || 'Could not unpin message.', 'error');
+                      }
+                    }}
+                    title="Unpin message"
+                    aria-label="Unpin message"
+                    className="p-1 text-amber-700 hover:text-rose-700 rounded cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {showPinnedList && pinnedMessages.length > 1 && (
+                <div className="mt-2 pt-2 border-t border-amber-200/80 space-y-1 max-h-36 overflow-y-auto">
+                  {pinnedMessages.map(pm => (
+                    <div key={pm.id} className="flex items-center justify-between gap-2 bg-white/90 px-2.5 py-1.5 rounded-lg border border-amber-200/70">
+                      <button
+                        type="button"
+                        onClick={() => scrollToMessage(pm.id)}
+                        className="min-w-0 flex-1 text-left text-xs text-slate-700 hover:text-slate-950 truncate cursor-pointer"
+                      >
+                        <strong className="text-slate-900 mr-1.5">{pm.senderName}:</strong>
+                        {pm.text || pm.attachments?.[0]?.originalName || 'Attachment'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await togglePinMessage(pm.id);
+                          } catch (err: any) {
+                            addToast(err?.message || 'Could not unpin message.', 'error');
+                          }
+                        }}
+                        title="Unpin"
+                        className="p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Message Stream */}
           {!activeRoom ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center p-8 text-slate-400">
+            <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center p-8 text-slate-400">
               <MessageSquare className="w-10 h-10 mb-3 text-slate-300" />
               <p className="text-sm font-semibold text-slate-700">No room selected</p>
               <p className="text-xs mt-1">Choose a channel on the left or create a new team room.</p>
             </div>
           ) : (
             <>
-              <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3">
-                {hasMoreByRoom[activeRoom.id] && (
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <div
+                  ref={messageStreamRef}
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                    setShowScrollToBottom(distFromBottom > 240);
+                  }}
+                  className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 py-4 space-y-3"
+                >
+                  {hasMoreByRoom[activeRoom.id] && (
                   <div className="text-center pb-2">
                     <button
                       type="button"
@@ -1113,9 +1407,11 @@ export const AdminChat: React.FC = () => {
                     const showDateDivider =
                       !prevMsg || formatDateDivider(prevMsg.createdAt) !== formatDateDivider(msg.createdAt);
                     const isMine = msg.senderId === currentUser?.id;
-                    const canDelete = !msg.deletedAt && (isMine || isSuperAdmin);
+                    const canDelete = !msg.deletedAt && (isMine || isAdminOrSuper);
                     const canEdit = !msg.deletedAt && isMine;
                     const isHighlighted = highlightedMessageId === msg.id;
+                    const isSearchMatch = Boolean(roomSearchQuery.trim()) && roomSearchMatchIdSet.has(msg.id);
+                    const isPinned = Boolean(msg.pinnedAt && !msg.deletedAt);
 
                     return (
                       <React.Fragment key={msg.id}>
@@ -1134,7 +1430,13 @@ export const AdminChat: React.FC = () => {
                             messageNodeRefs.current[msg.id] = el;
                           }}
                           className={`group flex items-start gap-3 px-2.5 py-2 rounded-lg transition-colors ${
-                            isHighlighted ? 'bg-amber-50' : 'hover:bg-slate-50'
+                            isHighlighted
+                              ? 'bg-amber-100/70'
+                              : isSearchMatch
+                              ? 'bg-blue-50/70 ring-1 ring-blue-200'
+                              : isPinned
+                              ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                              : 'hover:bg-slate-50'
                           }`}
                         >
                           <div className="w-8 h-8 rounded-full overflow-hidden bg-slate-200 text-slate-700 text-xs font-bold flex items-center justify-center shrink-0 mt-0.5">
@@ -1162,11 +1464,54 @@ export const AdminChat: React.FC = () => {
                                 {msg.editedAt && !msg.deletedAt && (
                                   <span className="text-[10px] text-slate-400">(edited)</span>
                                 )}
+                                {isPinned && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">
+                                    <Pin className="w-2.5 h-2.5" />
+                                    Pinned
+                                  </span>
+                                )}
                               </div>
 
                               {/* Hover Actions */}
                               {!msg.deletedAt && (
-                                <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 shrink-0">
+                                <div
+                                  className={`relative transition-opacity flex items-center gap-1 shrink-0 ${
+                                    openReactionMsgId === msg.id || confirmDeleteMsgId === msg.id
+                                      ? 'opacity-100'
+                                      : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setOpenReactionMsgId(curr => (curr === msg.id ? null : msg.id))}
+                                    title="React with emoji"
+                                    className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+                                  >
+                                    <Smile className="w-3.5 h-3.5" />
+                                  </button>
+
+                                  {openReactionMsgId === msg.id && (
+                                    <div className="absolute right-0 top-7 z-30 flex items-center gap-1 bg-white border border-slate-200 rounded-xl shadow-lg px-2 py-1.5">
+                                      {QUICK_REACTION_EMOJIS.map(emoji => (
+                                        <button
+                                          key={emoji}
+                                          type="button"
+                                          onClick={async () => {
+                                            setOpenReactionMsgId(null);
+                                            try {
+                                              await toggleReaction(msg.id, emoji);
+                                            } catch (err: any) {
+                                              addToast(err?.message || 'Reaction failed', 'error');
+                                            }
+                                          }}
+                                          className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-slate-100 text-base cursor-pointer transition-transform hover:scale-110"
+                                        >
+                                          {emoji}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  )}
+
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -1178,6 +1523,41 @@ export const AdminChat: React.FC = () => {
                                   >
                                     <Reply className="w-3.5 h-3.5" />
                                   </button>
+
+                                  {msg.text && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyMessage(msg)}
+                                      title="Copy message"
+                                      className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+                                    >
+                                      {copiedMsgId === msg.id ? (
+                                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                      ) : (
+                                        <Copy className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        await togglePinMessage(msg.id);
+                                      } catch (err: any) {
+                                        addToast(err?.message || 'Could not update pin.', 'error');
+                                      }
+                                    }}
+                                    title={isPinned ? 'Unpin message' : 'Pin message'}
+                                    className={`p-1 rounded cursor-pointer ${
+                                      isPinned
+                                        ? 'text-amber-600 bg-amber-100/70 hover:bg-amber-200/70'
+                                        : 'text-slate-400 hover:text-slate-700 hover:bg-slate-200/60'
+                                    }`}
+                                  >
+                                    <Pin className="w-3.5 h-3.5" />
+                                  </button>
+
                                   {canEdit && (
                                     <button
                                       type="button"
@@ -1316,6 +1696,42 @@ export const AdminChat: React.FC = () => {
                                     )}
                                   </div>
                                 )}
+
+                                {/* Interactive Reaction Pills */}
+                                {msg.reactions && Object.keys(msg.reactions).length > 0 && (
+                                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                                    {Object.entries(msg.reactions)
+                                      .filter(([, users]) => Array.isArray(users) && users.length > 0)
+                                      .map(([emoji, users]) => {
+                                        const reactedByMe = Boolean(currentUser?.id && users.includes(currentUser.id));
+                                        const reactorNames = users
+                                          .map(uid => staff.find(s => s.id === uid)?.name || 'Staff')
+                                          .join(', ');
+                                        return (
+                                          <button
+                                            key={emoji}
+                                            type="button"
+                                            title={reactorNames}
+                                            onClick={async () => {
+                                              try {
+                                                await toggleReaction(msg.id, emoji);
+                                              } catch (err: any) {
+                                                addToast(err?.message || 'Reaction failed', 'error');
+                                              }
+                                            }}
+                                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border text-xs transition-colors cursor-pointer ${
+                                              reactedByMe
+                                                ? 'bg-blue-50 border-blue-300 text-blue-800 font-semibold'
+                                                : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                                            }`}
+                                          >
+                                            <span>{emoji}</span>
+                                            <span className="text-[11px] tabular-nums">{users.length}</span>
+                                          </button>
+                                        );
+                                      })}
+                                  </div>
+                                )}
                               </>
                             )}
                           </div>
@@ -1324,18 +1740,30 @@ export const AdminChat: React.FC = () => {
                     );
                   })
                 )}
-                <div ref={streamEndRef} />
+                  <div ref={streamEndRef} />
+                </div>
+
+                {showScrollToBottom && (
+                  <button
+                    type="button"
+                    onClick={() => streamEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
+                    className="absolute bottom-3 right-4 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white text-xs font-semibold shadow-md cursor-pointer transition-all"
+                  >
+                    <ArrowDown className="w-3.5 h-3.5" />
+                    <span>Latest</span>
+                  </button>
+                )}
               </div>
 
               {/* Typing Indicator */}
               {activeTyping.length > 0 && (
-                <div className="px-5 py-1 text-[11px] text-slate-500 bg-slate-50 border-t border-slate-100">
+                <div className="shrink-0 px-5 py-1 text-[11px] text-slate-500 bg-slate-50 border-t border-slate-100">
                   {activeTyping.map(t => t.userName).join(', ')} {activeTyping.length === 1 ? 'is' : 'are'} typing...
                 </div>
               )}
 
               {/* Composer */}
-              <div className="p-3 sm:p-4 border-t border-slate-200 bg-white relative">
+              <div className="shrink-0 p-3 sm:p-4 border-t border-slate-200 bg-white relative">
                 {/* @mention Popover */}
                 {mentionQuery !== null && mentionCandidates.length > 0 && (
                   <div className="absolute bottom-full left-4 mb-2 w-72 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden z-30">
@@ -1442,6 +1870,42 @@ export const AdminChat: React.FC = () => {
                     <Paperclip className="w-4 h-4" />
                   </button>
 
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setShowEmojiPicker(p => !p)}
+                      title="Insert emoji"
+                      aria-label="Insert emoji"
+                      className={`p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                        showEmojiPicker
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Smile className="w-4 h-4" />
+                    </button>
+
+                    {showEmojiPicker && (
+                      <div className="absolute bottom-full left-0 mb-2 w-64 bg-white border border-slate-200 rounded-xl shadow-xl p-2.5 z-30">
+                        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5 px-1">
+                          Quick Emojis
+                        </div>
+                        <div className="grid grid-cols-8 gap-1">
+                          {COMPOSER_EMOJIS.map(emoji => (
+                            <button
+                              key={emoji}
+                              type="button"
+                              onClick={() => insertEmojiAtCursor(emoji)}
+                              className="h-7 flex items-center justify-center rounded hover:bg-slate-100 text-base cursor-pointer"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <textarea
                     ref={composerRef}
                     rows={1}
@@ -1476,7 +1940,7 @@ export const AdminChat: React.FC = () => {
 
         {/* Right Room Details Drawer */}
         {detailsOpen && activeRoom && (
-          <aside className="w-72 border-l border-slate-200 bg-slate-50/70 flex flex-col shrink-0 overflow-y-auto">
+          <aside className="w-72 h-full min-h-0 border-l border-slate-200 bg-slate-50/70 flex flex-col shrink-0 overflow-hidden">
             <div className="h-14 px-4 border-b border-slate-200 flex items-center justify-between bg-white shrink-0">
               <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Room Details</span>
               <button
@@ -1489,7 +1953,7 @@ export const AdminChat: React.FC = () => {
               </button>
             </div>
 
-            <div className="p-4 space-y-6">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-6">
               {/* Edit Room Settings */}
               {canEditRoom && (
                 <form onSubmit={handleSaveRoomDetails} className="space-y-3 bg-white p-3 rounded-xl border border-slate-200">
@@ -1621,40 +2085,79 @@ export const AdminChat: React.FC = () => {
                 )}
               </div>
 
-              {/* Delete Room */}
-              {canDeleteRoom && (
-                <div className="pt-2 border-t border-slate-200">
-                  {confirmDeleteRoom ? (
-                    <div className="space-y-2 bg-rose-50 border border-rose-200 p-3 rounded-xl">
-                      <p className="text-xs text-rose-900 font-medium">
-                        Delete "{activeRoom.name}" and all its messages permanently?
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handleDeleteCurrentRoom}
-                          className="flex-1 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          Yes, Delete Room
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteRoom(false)}
-                          className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-600 cursor-pointer"
-                        >
-                          Cancel
-                        </button>
+              {/* Clear Room History & Delete Room */}
+              {(canClearRoom || canDeleteRoom) && (
+                <div className="pt-3 border-t border-slate-200 space-y-2.5">
+                  {canClearRoom && (
+                    confirmClearRoom ? (
+                      <div className="space-y-2 bg-amber-50 border border-amber-200 p-3 rounded-xl">
+                        <p className="text-xs text-amber-950 font-medium">
+                          Clear all messages in "{activeRoom.name}"? The room itself will remain open.
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={clearingRoomBusy}
+                            onClick={handleClearCurrentRoom}
+                            className="flex-1 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {clearingRoomBusy ? 'Clearing...' : 'Yes, Clear Messages'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearRoom(false)}
+                            className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-600 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteRoom(true)}
-                      className="w-full py-2 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete Room</span>
-                    </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearRoom(true)}
+                        className="w-full py-2 rounded-lg border border-amber-200 text-amber-800 hover:bg-amber-50 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Eraser className="w-3.5 h-3.5" />
+                        <span>Clear Chat History</span>
+                      </button>
+                    )
+                  )}
+
+                  {canDeleteRoom && (
+                    confirmDeleteRoom ? (
+                      <div className="space-y-2 bg-rose-50 border border-rose-200 p-3 rounded-xl">
+                        <p className="text-xs text-rose-900 font-medium">
+                          Delete "{activeRoom.name}" and all its messages permanently?
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={deletingRoomBusy}
+                            onClick={handleDeleteCurrentRoom}
+                            className="flex-1 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            {deletingRoomBusy ? 'Deleting...' : 'Yes, Delete Room'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteRoom(false)}
+                            className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-600 cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteRoom(true)}
+                        className="w-full py-2 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete Room</span>
+                      </button>
+                    )
                   )}
                 </div>
               )}
@@ -1800,6 +2303,62 @@ export const AdminChat: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Room Confirmation Modal (replaces blocked window.confirm) */}
+      {deleteRoomModalTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !deletingRoomBusy && setDeleteRoomModalTarget(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Delete {deleteRoomModalTarget.type === 'dm' ? 'Direct Message' : 'Chat Room'}?
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={deletingRoomBusy}
+                onClick={() => setDeleteRoomModalTarget(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This will permanently delete <strong className="text-slate-900">{deleteRoomModalTarget.name}</strong> and all messages, pins, reactions, and shared files inside it for all members.
+              </p>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={deletingRoomBusy}
+                  onClick={() => setDeleteRoomModalTarget(null)}
+                  className="px-3.5 py-2 rounded-lg border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-40"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingRoomBusy}
+                  onClick={handleConfirmDeleteTargetRoom}
+                  className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {deletingRoomBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                  <span>{deletingRoomBusy ? 'Deleting...' : 'Delete Permanently'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

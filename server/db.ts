@@ -66,7 +66,7 @@ import {
 } from '../src/types.ts';
 import { normalizeTid } from './paymentParser.ts';
 import { sanitizeRichHtmlServer, sanitizeSafeUrl } from '../src/lib/richText.ts';
-import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoClearCollections, isMongoConnected } from './mongo.ts';
+import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoDeleteManyByRoomId, mongoClearCollections, isMongoConnected } from './mongo.ts';
 
 const PERSISTENCE_DIR = path.join(process.cwd(), 'data');
 const PERSISTENCE_FILE = path.join(PERSISTENCE_DIR, 'persistent_db.json');
@@ -9075,17 +9075,18 @@ class Database {
   public deleteAdminChatRoom(roomId: string, actingUserId: string, actingUserRole: string): boolean {
     this.ensureMeetingArrays();
     if (roomId === 'chat_room_general') {
-      throw new Error('The default General Secretariat room cannot be deleted.');
+      throw new Error('The default General Secretariat room cannot be deleted (you can clear its messages instead).');
     }
     const room = (this.data.adminChatRooms || []).find(r => r.id === roomId);
     if (!room) throw new Error('Chat room not found.');
-    const isSuper = String(actingUserRole || '').toUpperCase().replace(/[\s-]+/g, '_') === 'SUPER_ADMIN';
-    if (room.createdBy !== actingUserId && !isSuper) {
-      throw new Error('Only the room creator or Super Admin can delete this room.');
-    }
 
-    const removedMessages = (this.data.adminChatMessages || []).filter(m => m.roomId === roomId);
-    const removedReads = (this.data.adminChatReadStates || []).filter(rs => rs.roomId === roomId);
+    const normalizedRole = String(actingUserRole || '').toUpperCase().replace(/[\s-]+/g, '_');
+    const isAdminOrSuper = normalizedRole === 'SUPER_ADMIN' || normalizedRole === 'ADMIN';
+    const isDmParticipant = room.type === 'dm' && Array.isArray(room.memberIds) && room.memberIds.includes(actingUserId);
+
+    if (room.createdBy !== actingUserId && !isAdminOrSuper && !isDmParticipant) {
+      throw new Error('Only the room creator, DM participant, or Admin can delete this room.');
+    }
 
     this.data.adminChatRooms = (this.data.adminChatRooms || []).filter(r => r.id !== roomId);
     this.data.adminChatMessages = (this.data.adminChatMessages || []).filter(m => m.roomId !== roomId);
@@ -9093,9 +9094,32 @@ class Database {
     this.save();
 
     mongoDelete('adminChatRooms', roomId).catch(() => {});
-    for (const msg of removedMessages) mongoDelete('adminChatMessages', msg.id).catch(() => {});
-    for (const rs of removedReads) mongoDelete('adminChatReadStates', rs.id).catch(() => {});
+    mongoDeleteManyByRoomId('adminChatMessages', roomId).catch(() => {});
+    mongoDeleteManyByRoomId('adminChatReadStates', roomId).catch(() => {});
     return true;
+  }
+
+  public clearAdminChatRoomMessages(roomId: string, actingUserId: string, actingUserRole: string): AdminChatRoom {
+    this.ensureMeetingArrays();
+    const room = (this.data.adminChatRooms || []).find(r => r.id === roomId);
+    if (!room) throw new Error('Chat room not found.');
+    const normalizedRole = String(actingUserRole || '').toUpperCase().replace(/[\s-]+/g, '_');
+    const isAdminOrSuper = normalizedRole === 'SUPER_ADMIN' || normalizedRole === 'ADMIN';
+    const isDmParticipant = room.type === 'dm' && Array.isArray(room.memberIds) && room.memberIds.includes(actingUserId);
+    if (room.createdBy !== actingUserId && !isAdminOrSuper && !isDmParticipant) {
+      throw new Error('Only the room creator or Admin can clear messages in this room.');
+    }
+
+    this.data.adminChatMessages = (this.data.adminChatMessages || []).filter(m => m.roomId !== roomId);
+    room.lastMessageAt = undefined;
+    room.lastMessagePreview = undefined;
+    room.lastMessageSenderName = undefined;
+    room.updatedAt = new Date().toISOString();
+    this.save();
+
+    mongoDeleteManyByRoomId('adminChatMessages', roomId).catch(() => {});
+    mongoUpsert('adminChatRooms', room.id, room).catch(() => {});
+    return room;
   }
 
   public getAdminChatMessages(
@@ -9269,13 +9293,77 @@ class Database {
     this.ensureMeetingArrays();
     const msg = (this.data.adminChatMessages || []).find(m => m.id === messageId);
     if (!msg) throw new Error('Message not found.');
-    const isSuper = String(userRole || '').toUpperCase().replace(/[\s-]+/g, '_') === 'SUPER_ADMIN';
-    if (msg.senderId !== userId && !isSuper) {
+    const normalizedRole = String(userRole || '').toUpperCase().replace(/[\s-]+/g, '_');
+    const isAdminOrSuper = normalizedRole === 'SUPER_ADMIN' || normalizedRole === 'ADMIN';
+    if (msg.senderId !== userId && !isAdminOrSuper) {
       throw new Error('You can only delete your own messages.');
     }
     msg.deletedAt = new Date().toISOString();
     msg.text = '';
     msg.attachments = [];
+    msg.reactions = undefined;
+    msg.pinnedAt = undefined;
+    msg.pinnedById = undefined;
+    msg.pinnedByName = undefined;
+    this.save();
+    mongoUpsert('adminChatMessages', msg.id, msg).catch(() => {});
+    return msg;
+  }
+
+  public toggleAdminChatMessageReaction(messageId: string, userId: string, emoji: string): AdminChatMessage {
+    this.ensureMeetingArrays();
+    const msg = (this.data.adminChatMessages || []).find(m => m.id === messageId);
+    if (!msg || msg.deletedAt) throw new Error('Message not found.');
+    const room = this.getAdminChatRoomById(msg.roomId);
+    if (!this.canUserAccessAdminChatRoom(room, userId)) {
+      throw new Error('Access denied.');
+    }
+    const cleanEmoji = String(emoji || '').trim().slice(0, 12);
+    if (!cleanEmoji) throw new Error('Invalid reaction emoji.');
+
+    const reactions: Record<string, string[]> = { ...(msg.reactions || {}) };
+    const currentUsers = Array.isArray(reactions[cleanEmoji]) ? [...reactions[cleanEmoji]] : [];
+    const idx = currentUsers.indexOf(userId);
+    if (idx >= 0) {
+      currentUsers.splice(idx, 1);
+    } else {
+      currentUsers.push(userId);
+    }
+    if (currentUsers.length === 0) {
+      delete reactions[cleanEmoji];
+    } else {
+      reactions[cleanEmoji] = currentUsers;
+    }
+
+    msg.reactions = reactions;
+    this.save();
+    mongoUpsert('adminChatMessages', msg.id, msg).catch(() => {});
+    return msg;
+  }
+
+  public togglePinAdminChatMessage(
+    messageId: string,
+    userId: string,
+    userName: string
+  ): AdminChatMessage {
+    this.ensureMeetingArrays();
+    const msg = (this.data.adminChatMessages || []).find(m => m.id === messageId);
+    if (!msg || msg.deletedAt) throw new Error('Message not found.');
+    const room = this.getAdminChatRoomById(msg.roomId);
+    if (!this.canUserAccessAdminChatRoom(room, userId)) {
+      throw new Error('Access denied.');
+    }
+
+    if (msg.pinnedAt) {
+      msg.pinnedAt = undefined;
+      msg.pinnedById = undefined;
+      msg.pinnedByName = undefined;
+    } else {
+      msg.pinnedAt = new Date().toISOString();
+      msg.pinnedById = userId;
+      msg.pinnedByName = userName;
+    }
+
     this.save();
     mongoUpsert('adminChatMessages', msg.id, msg).catch(() => {});
     return msg;

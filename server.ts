@@ -9140,17 +9140,39 @@ app.delete('/api/admin/chat/rooms/:roomId', requireAuth(ALL_STAFF_ROLES), (req, 
   try {
     const roomId = String(req.params.roomId || '').trim();
     const existing = db.getAdminChatRoomById(roomId);
-    db.deleteAdminChatRoom(roomId, session.userId, session.role);
-    if (existing) {
+    if (!existing) {
       for (const [, sockets] of adminChatSocketsByUser.entries()) {
         for (const ws of sockets) {
           safeWsSend(ws, { type: 'chat:room_deleted', roomId });
         }
       }
+      return res.json({ success: true });
+    }
+    db.deleteAdminChatRoom(roomId, session.userId, session.role);
+    for (const [, sockets] of adminChatSocketsByUser.entries()) {
+      for (const ws of sockets) {
+        safeWsSend(ws, { type: 'chat:room_deleted', roomId });
+      }
     }
     res.json({ success: true });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err.message || 'Could not delete room.' });
+  }
+});
+
+app.post('/api/admin/chat/rooms/:roomId/clear', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const roomId = String(req.params.roomId || '').trim();
+    const updatedRoom = db.clearAdminChatRoomMessages(roomId, session.userId, session.role);
+    broadcastAdminChatToRoomMembers(updatedRoom, {
+      type: 'chat:room_cleared',
+      roomId: updatedRoom.id,
+      room: updatedRoom
+    });
+    res.json({ success: true, room: updatedRoom });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not clear room messages.' });
   }
 });
 
@@ -9232,6 +9254,45 @@ app.delete('/api/admin/chat/messages/:messageId', requireAuth(ALL_STAFF_ROLES), 
     res.json({ success: true, message: deleted });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err.message || 'Could not delete message.' });
+  }
+});
+
+app.post('/api/admin/chat/messages/:messageId/reactions', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const messageId = String(req.params.messageId || '').trim();
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji : '';
+    const updated = db.toggleAdminChatMessageReaction(messageId, session.userId, emoji);
+    const room = db.getAdminChatRoomById(updated.roomId);
+    if (room) {
+      broadcastAdminChatToRoomMembers(room, {
+        type: 'chat:message_updated',
+        roomId: room.id,
+        message: updated
+      });
+    }
+    res.json({ success: true, message: updated });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not update reaction.' });
+  }
+});
+
+app.post('/api/admin/chat/messages/:messageId/pin', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const messageId = String(req.params.messageId || '').trim();
+    const updated = db.togglePinAdminChatMessage(messageId, session.userId, session.name);
+    const room = db.getAdminChatRoomById(updated.roomId);
+    if (room) {
+      broadcastAdminChatToRoomMembers(room, {
+        type: 'chat:message_updated',
+        roomId: room.id,
+        message: updated
+      });
+    }
+    res.json({ success: true, message: updated });
+  } catch (err: any) {
+    res.status(400).json({ success: false, error: err.message || 'Could not pin/unpin message.' });
   }
 });
 

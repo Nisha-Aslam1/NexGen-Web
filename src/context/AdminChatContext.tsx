@@ -50,6 +50,7 @@ interface AdminChatContextValue {
     patch: { name?: string; topic?: string; memberIds?: string[] }
   ) => Promise<AdminChatRoom>;
   deleteRoom: (roomId: string) => Promise<void>;
+  clearRoomMessages: (roomId: string) => Promise<void>;
   sendMessage: (
     roomId: string,
     payload: {
@@ -61,6 +62,8 @@ interface AdminChatContextValue {
   ) => Promise<AdminChatMessage>;
   editMessage: (messageId: string, newText: string) => Promise<AdminChatMessage>;
   deleteMessage: (messageId: string) => Promise<AdminChatMessage>;
+  toggleReaction: (messageId: string, emoji: string) => Promise<AdminChatMessage>;
+  togglePinMessage: (messageId: string) => Promise<AdminChatMessage>;
   markRoomRead: (roomId: string) => Promise<void>;
   uploadAttachment: (file: File) => Promise<AdminChatAttachment>;
   sendTyping: (roomId: string, isTyping: boolean) => void;
@@ -695,20 +698,44 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
           if (data.type === 'chat:room_deleted' && data.roomId) {
             const deletedId = String(data.roomId);
-            setRooms(prev => {
-              const next = prev.filter(r => r.id !== deletedId);
-              if (activeRoomIdRef.current === deletedId) {
-                const fallback = next.find(r => r.id === 'chat_room_general') || next[0] || null;
-                setActiveRoomId(fallback ? fallback.id : null);
-              }
-              return next;
-            });
+            const remaining = roomsRef.current.filter(r => r.id !== deletedId);
+            if (activeRoomIdRef.current === deletedId) {
+              const fallback = remaining.find(r => r.id === 'chat_room_general') || remaining[0] || null;
+              setActiveRoomId(fallback ? fallback.id : null);
+            }
+            setRooms(prev => prev.filter(r => r.id !== deletedId));
             setMessagesByRoom(prev => {
               if (!prev[deletedId]) return prev;
               const copy = { ...prev };
               delete copy[deletedId];
               return copy;
             });
+            setHasMoreByRoom(prev => {
+              if (!prev[deletedId]) return prev;
+              const copy = { ...prev };
+              delete copy[deletedId];
+              return copy;
+            });
+            return;
+          }
+
+          if (data.type === 'chat:room_cleared' && data.roomId) {
+            const clearedId = String(data.roomId);
+            setMessagesByRoom(prev => ({ ...prev, [clearedId]: [] }));
+            setHasMoreByRoom(prev => ({ ...prev, [clearedId]: false }));
+            setRooms(prev =>
+              prev.map(r =>
+                r.id === clearedId
+                  ? {
+                      ...r,
+                      unreadCount: 0,
+                      lastMessageAt: undefined,
+                      lastMessagePreview: undefined,
+                      lastMessageSenderName: undefined
+                    }
+                  : r
+              )
+            );
             return;
           }
 
@@ -1009,16 +1036,65 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const res = await authFetch(`/api/admin/chat/rooms/${encodeURIComponent(roomId)}`, {
       method: 'DELETE'
     });
-    const data = await res.json();
+    const raw = await res.text();
+    let data: any = {};
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch {}
     if (!res.ok) throw new Error(data.error || 'Could not delete chat room.');
-    setRooms(prev => {
-      const next = prev.filter(r => r.id !== roomId);
-      if (activeRoomIdRef.current === roomId) {
-        const fallback = next.find(r => r.id === 'chat_room_general') || next[0] || null;
-        setActiveRoomId(fallback ? fallback.id : null);
-      }
-      return next;
+
+    const remaining = roomsRef.current.filter(r => r.id !== roomId);
+    if (activeRoomIdRef.current === roomId) {
+      const fallback = remaining.find(r => r.id === 'chat_room_general') || remaining[0] || null;
+      setActiveRoomId(fallback ? fallback.id : null);
+    }
+    setRooms(prev => prev.filter(r => r.id !== roomId));
+    setMessagesByRoom(prev => {
+      if (!prev[roomId]) return prev;
+      const copy = { ...prev };
+      delete copy[roomId];
+      return copy;
     });
+    setHasMoreByRoom(prev => {
+      if (!prev[roomId]) return prev;
+      const copy = { ...prev };
+      delete copy[roomId];
+      return copy;
+    });
+    setTypingState(prev => {
+      if (!prev[roomId]) return prev;
+      const copy = { ...prev };
+      delete copy[roomId];
+      return copy;
+    });
+  }, []);
+
+  const clearRoomMessages = useCallback(async (roomId: string): Promise<void> => {
+    const res = await authFetch(`/api/admin/chat/rooms/${encodeURIComponent(roomId)}/clear`, {
+      method: 'POST'
+    });
+    const raw = await res.text();
+    let data: any = {};
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch {}
+    if (!res.ok) throw new Error(data.error || 'Could not clear room messages.');
+
+    setMessagesByRoom(prev => ({ ...prev, [roomId]: [] }));
+    setHasMoreByRoom(prev => ({ ...prev, [roomId]: false }));
+    setRooms(prev =>
+      prev.map(r =>
+        r.id === roomId
+          ? {
+              ...r,
+              unreadCount: 0,
+              lastMessageAt: undefined,
+              lastMessagePreview: undefined,
+              lastMessageSenderName: undefined
+            }
+          : r
+      )
+    );
   }, []);
 
   const sendMessage = useCallback(async (
@@ -1077,6 +1153,38 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
     const data = await res.json();
     if (!res.ok || !data.message) throw new Error(data.error || 'Failed to delete message.');
+    const msg = data.message as AdminChatMessage;
+    setMessagesByRoom(prev => {
+      const existing = prev[msg.roomId];
+      if (!existing) return prev;
+      return { ...prev, [msg.roomId]: existing.map(m => (m.id === msg.id ? msg : m)) };
+    });
+    return msg;
+  }, []);
+
+  const toggleReaction = useCallback(async (messageId: string, emoji: string): Promise<AdminChatMessage> => {
+    const res = await authFetch(`/api/admin/chat/messages/${encodeURIComponent(messageId)}/reactions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ emoji })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.message) throw new Error(data.error || 'Failed to update reaction.');
+    const msg = data.message as AdminChatMessage;
+    setMessagesByRoom(prev => {
+      const existing = prev[msg.roomId];
+      if (!existing) return prev;
+      return { ...prev, [msg.roomId]: existing.map(m => (m.id === msg.id ? msg : m)) };
+    });
+    return msg;
+  }, []);
+
+  const togglePinMessage = useCallback(async (messageId: string): Promise<AdminChatMessage> => {
+    const res = await authFetch(`/api/admin/chat/messages/${encodeURIComponent(messageId)}/pin`, {
+      method: 'POST'
+    });
+    const data = await res.json();
+    if (!res.ok || !data.message) throw new Error(data.error || 'Failed to pin message.');
     const msg = data.message as AdminChatMessage;
     setMessagesByRoom(prev => {
       const existing = prev[msg.roomId];
@@ -1147,9 +1255,12 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     startDm,
     updateRoom,
     deleteRoom,
+    clearRoomMessages,
     sendMessage,
     editMessage,
     deleteMessage,
+    toggleReaction,
+    togglePinMessage,
     markRoomRead,
     uploadAttachment,
     sendTyping,
