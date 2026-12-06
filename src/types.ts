@@ -504,8 +504,8 @@ export interface PaymentGatewayConfig {
   merchantCardImageUrl?: string;
   easypaisaNumber: string;
   easypaisaTitle?: string;
-  jazzcashNumber: string;
-  jazzcashTitle: string;
+  nayapayId: string;
+  nayapayTitle: string;
   instructionsText?: string;
   qrImageUrl?: string;
   autoVerifyEnabled: boolean;

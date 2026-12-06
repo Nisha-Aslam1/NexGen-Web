@@ -28,7 +28,7 @@ const CAUSE_OPTIONS = [
 
 const PAYMENT_CHANNELS = [
   'Easypaisa — Momna Kokab (03497100560)',
-  'NayaPay / JazzCash — Minahil Imran (03418408350)',
+  'NayaPay — Minahil Imran (minahil2610@nayapay)',
   'Merchant QR / Till Number (992191268)',
   'Bank Transfer / IBFT',
   'Cash / Secretariat Direct Deposit'

@@ -1282,20 +1282,20 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
       '@context': 'https://schema.org',
       '@type': 'HowTo',
       name: 'How to Donate to NexGen Council',
-      description: 'Donate securely to NexGen Council via QR Merchant Till 992191268, Easypaisa, or NayaPay/JazzCash.',
+      description: 'Donate securely to NexGen Council via NayaPay QR (minahil2610@nayapay), Easypaisa Merchant QR Till 992191268, or mobile transfer.',
       image: donateQr,
       step: [
         {
           '@type': 'HowToStep',
           position: 1,
           name: 'Open Your Payment App',
-          text: 'Open Easypaisa, NayaPay, JazzCash, or any Raast-enabled Pakistani banking app on your phone.'
+          text: 'Open NayaPay, Easypaisa, JazzCash, or any Raast-enabled Pakistani banking app on your phone.'
         },
         {
           '@type': 'HowToStep',
           position: 2,
           name: 'Scan QR or Transfer Direct',
-          text: 'Scan the official Scan to Donate QR code (Merchant Till Number 992191268) or transfer to Easypaisa (Momna Kokab, 03497100560) or NayaPay / JazzCash (Minahil Imran, 03418408350).'
+          text: 'Scan the official NayaPay QR code (minahil2610@nayapay), Easypaisa Merchant QR (Till Number 992191268), or transfer to Easypaisa (Momna Kokab, 03497100560) or NayaPay (Minahil Imran, minahil2610@nayapay).'
         },
         {
           '@type': 'HowToStep',
@@ -1307,6 +1307,11 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     };
 
     const donateImages = dedupeImages([
+      {
+        url: '/assets/nayapay-donation-qr.png',
+        alt: 'Scan to Donate NayaPay QR Code — Minahil Imran (minahil2610@nayapay)',
+        title: 'NayaPay QR Card — Minahil Imran (minahil2610@nayapay)'
+      },
       {
         url: donatePoster,
         alt: 'NexGen Council Official Donation Drive — Your Donation Can Change Lives',
@@ -1860,6 +1865,11 @@ export function generateSitemapXml(siteUrl: string): string {
           caption: 'Official NexGen Council donation appeal across Education, Healthcare, Community Support, and Women & Youth Empowerment'
         },
         {
+          url: '/assets/nayapay-donation-qr.png',
+          title: 'Scan to Donate NayaPay QR Code — Minahil Imran (minahil2610@nayapay)',
+          caption: 'Official NayaPay Digital Wallet QR code for NexGen Council contributions to Minahil Imran (minahil2610@nayapay)'
+        },
+        {
           url: '/assets/donation-qr-easypaisa.png',
           title: 'Scan to Donate Easypaisa Raast QR Code — NexGen Council Merchant Till 992191268',
           caption: 'Official Easypaisa Digital Bank & Raast Merchant QR code for NexGen Council donations'
@@ -2099,6 +2109,11 @@ export function generateImageSitemapXml(siteUrl: string): string {
           url: '/assets/aistudio/2535e6a6-f29c-44fd-8f0c-05946ee38cac_8942ae05.jpg',
           title: 'NexGen Council Official Donation Drive — Your Donation Can Change Lives',
           caption: 'Official NexGen Council donation appeal across Education, Healthcare, Community Support, and Women & Youth Empowerment'
+        },
+        {
+          url: '/assets/nayapay-donation-qr.png',
+          title: 'Scan to Donate NayaPay QR Code — Minahil Imran (minahil2610@nayapay)',
+          caption: 'Official NayaPay Digital Wallet QR code for NexGen Council contributions to Minahil Imran (minahil2610@nayapay)'
         },
         {
           url: '/assets/donation-qr-easypaisa.png',

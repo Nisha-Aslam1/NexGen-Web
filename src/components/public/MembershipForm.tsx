@@ -93,8 +93,8 @@ interface PublicPaymentConfig {
   merchantTillNumber: string;
   easypaisaNumber: string;
   easypaisaTitle: string;
-  jazzcashNumber: string;
-  jazzcashTitle: string;
+  nayapayId: string;
+  nayapayTitle: string;
   qrImageUrl: string;
   merchantCardImageUrl?: string;
   autoVerifyEnabled: boolean;
@@ -293,8 +293,8 @@ export const MembershipForm: React.FC = () => {
     merchantTillNumber: '992191268',
     easypaisaNumber: '03497100560',
     easypaisaTitle: 'Momna Kokab',
-    jazzcashNumber: '03418408350',
-    jazzcashTitle: 'Minahil Imran',
+    nayapayId: 'minahil2610@nayapay',
+    nayapayTitle: 'Minahil Imran',
     qrImageUrl: '/assets/donation-qr-easypaisa.png',
     merchantCardImageUrl: '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.04.33_PM_ae4e7388.jpeg',
     autoVerifyEnabled: true,

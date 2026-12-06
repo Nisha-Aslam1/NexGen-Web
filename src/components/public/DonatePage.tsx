@@ -107,25 +107,26 @@ const QUICK_AMOUNTS: { amount: number; impactLine: string }[] = [
 ];
 
 const PAYMENT_ACCOUNTS = {
-  merchantTill: {
-    label: 'Merchant Till Number',
-    number: '992191268'
+  nayapay: {
+    provider: 'NayaPay Digital Wallet',
+    accountName: 'Minahil Imran',
+    nayapayId: 'minahil2610@nayapay'
   },
   easypaisa: {
-    provider: 'Easypaisa',
+    provider: 'Easypaisa Account',
     accountName: 'Momna Kokab',
     accountNumber: '03497100560'
   },
-  nayapayJazzcash: {
-    provider: 'NayaPay / JazzCash',
-    accountName: 'Minahil Imran',
-    accountNumber: '03418408350'
+  merchantTill: {
+    label: 'Merchant Till Number',
+    number: '992191268'
   }
 };
 
 const POSTER_IMAGE_PATH = '/assets/aistudio/2535e6a6-f29c-44fd-8f0c-05946ee38cac_8942ae05.jpg';
+const NAYAPAY_QR_CARD_PATH = '/assets/nayapay-donation-qr.png';
 const EASYPAISA_QR_CARD_PATH = '/assets/aistudio/WhatsApp_Image_2026-11-25_at_9.04.33_PM_ae4e7388.jpeg';
-const QR_IMAGE_PATH = '/assets/donation-qr-easypaisa.png';
+const EASYPAISA_QR_IMAGE_PATH = '/assets/donation-qr-easypaisa.png';
 
 export const DonatePage: React.FC = () => {
   const { settings, addToast, setActivePage } = useApp();
@@ -134,7 +135,7 @@ export const DonatePage: React.FC = () => {
   const [selectedAmount, setSelectedAmount] = useState<string>('2500');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showPosterModal, setShowPosterModal] = useState(false);
-  const [qrViewMode, setQrViewMode] = useState<'qr' | 'card'>('qr');
+  const [qrViewMode, setQrViewMode] = useState<'nayapay' | 'easypaisa' | 'card'>('nayapay');
   const [logoedQrUrl, setLogoedQrUrl] = useState<string>('');
 
   useEffect(() => {
@@ -154,7 +155,7 @@ export const DonatePage: React.FC = () => {
   const [donorEmail, setDonorEmail] = useState('');
   const [donorPhone, setDonorPhone] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<string>(
-    'Easypaisa — Momna Kokab (03497100560)'
+    'NayaPay — Minahil Imran (minahil2610@nayapay)'
   );
   const [transactionId, setTransactionId] = useState('');
   const [donorNote, setDonorNote] = useState('');
@@ -238,20 +239,20 @@ export const DonatePage: React.FC = () => {
         '@type': 'HowTo',
         name: 'How to Donate to NexGen Council',
         description:
-          'Donate securely to NexGen Council via QR Merchant Till 992191268, Easypaisa, or NayaPay/JazzCash.',
-        image: `${canonicalBase}${QR_IMAGE_PATH}`,
+          'Donate securely to NexGen Council via NayaPay QR (minahil2610@nayapay), Easypaisa Merchant QR Till 992191268, or mobile transfer.',
+        image: `${canonicalBase}${NAYAPAY_QR_CARD_PATH}`,
         step: [
           {
             '@type': 'HowToStep',
             position: 1,
             name: 'Open Your Payment App',
-            text: 'Open Easypaisa, NayaPay, JazzCash, or any Raast-enabled Pakistani banking app on your phone.'
+            text: 'Open NayaPay, Easypaisa, JazzCash, or any Raast-enabled Pakistani banking app on your phone.'
           },
           {
             '@type': 'HowToStep',
             position: 2,
             name: 'Scan QR or Transfer Direct',
-            text: 'Scan the official Scan to Donate QR code (Merchant Till Number 992191268) or transfer to Easypaisa (Momna Kokab, 03497100560) or NayaPay / JazzCash (Minahil Imran, 03418408350).'
+            text: 'Scan the official NayaPay QR code (minahil2610@nayapay), Easypaisa Merchant QR (Till Number 992191268), or transfer to Easypaisa (Momna Kokab, 03497100560) or NayaPay (Minahil Imran, minahil2610@nayapay).'
           },
           {
             '@type': 'HowToStep',
@@ -687,38 +688,62 @@ export const DonatePage: React.FC = () => {
             </div>
 
             <div className="p-6 space-y-5">
-              {/* View Switch: Crisp QR Only vs Full Easypaisa Raast Merchant Card */}
-              <div className="flex items-center justify-between gap-2 bg-slate-100 p-1 rounded-xl">
+              {/* View Switch: NayaPay QR (Primary) vs Easypaisa Merchant QR vs Raast Card */}
+              <div className="flex items-center justify-between gap-1.5 bg-slate-100 p-1 rounded-xl">
                 <button
                   type="button"
-                  onClick={() => setQrViewMode('qr')}
-                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    qrViewMode === 'qr'
-                      ? 'bg-white text-slate-950 shadow-2xs'
+                  onClick={() => setQrViewMode('nayapay')}
+                  className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-center ${
+                    qrViewMode === 'nayapay'
+                      ? 'bg-orange-600 text-white shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Scan QR Code
+                  NayaPay QR (Primary)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrViewMode('easypaisa')}
+                  className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-center ${
+                    qrViewMode === 'easypaisa'
+                      ? 'bg-emerald-700 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Easypaisa QR
                 </button>
                 <button
                   type="button"
                   onClick={() => setQrViewMode('card')}
-                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-center ${
                     qrViewMode === 'card'
-                      ? 'bg-white text-slate-950 shadow-2xs'
+                      ? 'bg-white text-slate-950 shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Easypaisa Raast Card
+                  Raast Card
                 </button>
               </div>
 
               {/* Crisp QR Frame */}
               <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 flex flex-col items-center">
-                {qrViewMode === 'qr' ? (
+                {qrViewMode === 'nayapay' ? (
+                  <div className="w-full max-w-[320px] rounded-2xl overflow-hidden shadow-md border border-slate-300/80 bg-[#14111d]">
+                    <img
+                      src={NAYAPAY_QR_CARD_PATH}
+                      alt="Scan to Donate NayaPay QR Code — Minahil Imran (minahil2610@nayapay) for NexGen Council"
+                      title="NayaPay QR Card — Minahil Imran (minahil2610@nayapay)"
+                      width={800}
+                      height={980}
+                      loading="eager"
+                      decoding="async"
+                      className="w-full h-auto object-contain"
+                    />
+                  </div>
+                ) : qrViewMode === 'easypaisa' ? (
                   <div className="w-64 h-64 sm:w-72 sm:h-72 bg-white rounded-xl border border-slate-200 p-2.5 shadow-2xs flex items-center justify-center">
                     <img
-                      src={logoedQrUrl || QR_IMAGE_PATH}
+                      src={logoedQrUrl || EASYPAISA_QR_IMAGE_PATH}
                       alt="Scan to Donate Easypaisa Raast QR Code — NexGen Council Merchant Till 992191268"
                       title="Scan to Donate Easypaisa & Raast QR Code — NexGen Council Till 992191268"
                       width={512}
@@ -746,58 +771,104 @@ export const DonatePage: React.FC = () => {
                   </div>
                 )}
                 <p className="text-xs text-slate-600 mt-3 text-center max-w-xs leading-relaxed">
-                  Open Easypaisa Digital Bank, Raast, JazzCash, NayaPay, or any Pakistani banking app and scan to donate to NexGen Council.
+                  {qrViewMode === 'nayapay'
+                    ? 'Scan directly using NayaPay or any Pakistani banking app camera to donate to Minahil Imran (minahil2610@nayapay).'
+                    : qrViewMode === 'easypaisa'
+                    ? 'Scan with Easypaisa, Raast, JazzCash, or bank apps. Official Merchant Till 992191268.'
+                    : 'Official Easypaisa & Raast Merchant Standee for NexGen Council (Till 992191268).'}
                 </p>
               </div>
 
-              {/* Merchant Till Number */}
-              <div className="rounded-xl border border-amber-300/80 bg-amber-50/75 p-4 flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-900">
-                    {PAYMENT_ACCOUNTS.merchantTill.label}
-                  </p>
-                  <p className="text-2xl sm:text-3xl font-bold tracking-[0.14em] tabular-nums text-slate-950 mt-0.5">
-                    {PAYMENT_ACCOUNTS.merchantTill.number}
-                  </p>
+              {/* Fast Copy Strip: NayaPay ID + Merchant Till */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* NayaPay ID */}
+                <div className="rounded-xl border border-orange-200 bg-orange-50/70 p-3.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-orange-800">
+                      NayaPay ID (Primary)
+                    </p>
+                    <p className="text-sm font-bold tracking-tight text-slate-950 mt-0.5 truncate font-mono">
+                      minahil2610@nayapay
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopy(
+                        'nayapay_strip',
+                        'minahil2610@nayapay',
+                        'NayaPay ID'
+                      )
+                    }
+                    className="p-2 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                    title="Copy NayaPay ID"
+                  >
+                    {copiedKey === 'nayapay_strip' ? (
+                      <Check className="w-3.5 h-3.5 text-white" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 text-white" />
+                    )}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleCopy(
-                      'till',
-                      PAYMENT_ACCOUNTS.merchantTill.number,
-                      'Merchant Till Number'
-                    )
-                  }
-                  className="px-3.5 py-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  {copiedKey === 'till' ? (
-                    <>
+
+                {/* Merchant Till Number */}
+                <div className="rounded-xl border border-amber-300/80 bg-amber-50/75 p-3.5 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-semibold uppercase tracking-wider text-amber-900">
+                      Merchant Till
+                    </p>
+                    <p className="text-sm font-bold tracking-wider tabular-nums text-slate-950 mt-0.5">
+                      992191268
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopy(
+                        'till',
+                        PAYMENT_ACCOUNTS.merchantTill.number,
+                        'Merchant Till Number'
+                      )
+                    }
+                    className="p-2 rounded-lg bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                    title="Copy Till Number"
+                  >
+                    {copiedKey === 'till' ? (
                       <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
+                    ) : (
                       <Copy className="w-3.5 h-3.5 text-amber-300" />
-                      <span>Copy Till</span>
-                    </>
-                  )}
-                </button>
+                    )}
+                  </button>
+                </div>
               </div>
 
               {/* QR Utility Actions */}
               <div className="grid grid-cols-2 gap-3">
                 <a
-                  href={qrViewMode === 'card' ? EASYPAISA_QR_CARD_PATH : logoedQrUrl || QR_IMAGE_PATH}
+                  href={
+                    qrViewMode === 'nayapay'
+                      ? NAYAPAY_QR_CARD_PATH
+                      : qrViewMode === 'card'
+                      ? EASYPAISA_QR_CARD_PATH
+                      : logoedQrUrl || EASYPAISA_QR_IMAGE_PATH
+                  }
                   download={
-                    qrViewMode === 'card'
+                    qrViewMode === 'nayapay'
+                      ? 'NexGen-Council-NayaPay-Donation-QR.png'
+                      : qrViewMode === 'card'
                       ? 'NexGen-Council-Easypaisa-Raast-QR-Card.jpeg'
                       : 'NexGen-Council-Easypaisa-Donation-QR.png'
                   }
                   className="px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
                 >
-                  <Download className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                  <span>{qrViewMode === 'card' ? 'Download QR Card' : 'Download QR'}</span>
+                  <Download className="w-3.5 h-3.5 text-orange-600 shrink-0" />
+                  <span>
+                    {qrViewMode === 'nayapay'
+                      ? 'Download NayaPay QR'
+                      : qrViewMode === 'card'
+                      ? 'Download Raast Card'
+                      : 'Download Easypaisa QR'}
+                  </span>
                 </a>
                 <button
                   type="button"
@@ -830,6 +901,63 @@ export const DonatePage: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {/* NayaPay Digital Wallet (Primary) */}
+                <div className="rounded-xl border border-slate-200 border-t-4 border-t-orange-500 bg-slate-50/70 p-5 flex flex-col justify-between space-y-4">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold text-slate-900">
+                        {PAYMENT_ACCOUNTS.nayapay.provider}
+                      </span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-orange-100 text-orange-800">
+                        Primary Mobile ID
+                      </span>
+                    </div>
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium">
+                        Account Name
+                      </p>
+                      <p className="text-base font-bold text-slate-900 mt-0.5">
+                        {PAYMENT_ACCOUNTS.nayapay.accountName}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium">
+                        NayaPay ID
+                      </p>
+                      <p className="text-xl font-bold tracking-tight text-slate-950 mt-0.5 font-mono">
+                        {PAYMENT_ACCOUNTS.nayapay.nayapayId}
+                      </p>
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      Transfer effortlessly via NayaPay app or any Raast-connected banking app.
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopy(
+                        'nayapay',
+                        PAYMENT_ACCOUNTS.nayapay.nayapayId,
+                        'NayaPay ID'
+                      )
+                    }
+                    className="w-full py-2.5 px-3 rounded-lg bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    {copiedKey === 'nayapay' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-white" />
+                        <span>NayaPay ID Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-orange-200" />
+                        <span>Copy NayaPay ID ({PAYMENT_ACCOUNTS.nayapay.nayapayId})</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
                 {/* Easypaisa Account */}
                 <div className="rounded-xl border border-slate-200 border-t-4 border-t-emerald-600 bg-slate-50/70 p-5 flex flex-col justify-between space-y-4">
                   <div className="space-y-3">
@@ -880,61 +1008,6 @@ export const DonatePage: React.FC = () => {
                       <>
                         <Copy className="w-3.5 h-3.5" />
                         <span>Copy Easypaisa Number</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {/* NayaPay / JazzCash Account */}
-                <div className="rounded-xl border border-slate-200 border-t-4 border-t-amber-500 bg-slate-50/70 p-5 flex flex-col justify-between space-y-4">
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-slate-900">
-                        {PAYMENT_ACCOUNTS.nayapayJazzcash.provider}
-                      </span>
-                      <Building2 className="w-4 h-4 text-amber-600" />
-                    </div>
-                    <div>
-                      <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium">
-                        Account Name
-                      </p>
-                      <p className="text-base font-bold text-slate-900 mt-0.5">
-                        {PAYMENT_ACCOUNTS.nayapayJazzcash.accountName}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-[11px] uppercase tracking-wider text-slate-500 font-medium">
-                        Account Number
-                      </p>
-                      <p className="text-xl font-bold tracking-wider tabular-nums text-slate-950 mt-0.5">
-                        {PAYMENT_ACCOUNTS.nayapayJazzcash.accountNumber}
-                      </p>
-                    </div>
-                    <p className="text-[11px] text-slate-500 leading-relaxed">
-                      Transfer effortlessly via NayaPay, JazzCash, or inter-bank transfer (IBFT).
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleCopy(
-                        'nayapay',
-                        PAYMENT_ACCOUNTS.nayapayJazzcash.accountNumber,
-                        'NayaPay / JazzCash number'
-                      )
-                    }
-                    className="w-full py-2.5 px-3 rounded-lg bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    {copiedKey === 'nayapay' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Number Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5 text-amber-300" />
-                        <span>Copy NayaPay / JazzCash</span>
                       </>
                     )}
                   </button>
@@ -1073,7 +1146,7 @@ export const DonatePage: React.FC = () => {
                   <div>
                     <p className="font-semibold text-slate-900">Scan QR or Transfer Direct</p>
                     <p className="text-xs text-slate-600 leading-relaxed mt-0.5">
-                      Scan the Merchant QR (Till <strong className="tabular-nums text-slate-800">992191268</strong>) or transfer directly to <strong className="text-slate-800">Momna Kokab (03497100560)</strong> or <strong className="text-slate-800">Minahil Imran (03418408350)</strong>.
+                      Scan the NayaPay QR (ID: <strong className="font-mono text-slate-800">minahil2610@nayapay</strong>), Merchant QR (Till <strong className="tabular-nums text-slate-800">992191268</strong>), or transfer directly to <strong className="text-slate-800">Momna Kokab (03497100560)</strong> or <strong className="text-slate-800">Minahil Imran (minahil2610@nayapay)</strong>.
                     </p>
                   </div>
                 </li>
@@ -1263,11 +1336,11 @@ export const DonatePage: React.FC = () => {
                       onChange={(e) => setPaymentMethod(e.target.value)}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm text-slate-900 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600/25 focus:border-emerald-700"
                     >
+                      <option value="NayaPay — Minahil Imran (minahil2610@nayapay)">
+                        NayaPay — Minahil Imran (minahil2610@nayapay)
+                      </option>
                       <option value="Easypaisa — Momna Kokab (03497100560)">
                         Easypaisa — Momna Kokab (03497100560)
-                      </option>
-                      <option value="NayaPay / JazzCash — Minahil Imran (03418408350)">
-                        NayaPay / JazzCash — Minahil Imran (03418408350)
                       </option>
                       <option value="Merchant QR / Till Number (992191268)">
                         Merchant QR / Till Number (992191268)
@@ -1401,7 +1474,7 @@ export const DonatePage: React.FC = () => {
                   Official NexGen Council Donation Poster
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Merchant Till: 992191268 · Easypaisa: 03497100560 · NayaPay / JazzCash: 03418408350
+                  NayaPay: minahil2610@nayapay · Merchant Till: 992191268 · Easypaisa: 03497100560
                 </p>
               </div>
               <div className="flex items-center gap-2">

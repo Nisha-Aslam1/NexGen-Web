@@ -87,7 +87,7 @@ export const SITE_FAQ_ITEMS: SiteFaqItem[] = [
     category: 'Donations & Partnerships',
     question: 'How can I donate to NexGen Council and how are funds utilized?',
     answer:
-      'You can donate securely via the official Easypaisa Digital Bank / RAAST Merchant QR (Merchant Till Number: 992191268), Easypaisa (Momna Kokab · 03497100560), or NayaPay / JazzCash (Minahil Imran · 03418408350) on /donate. Every rupee directly funds Education, Healthcare, Community Support, and Women & Youth Empowerment.'
+      'You can donate securely via NayaPay (Minahil Imran · minahil2610@nayapay), the official Easypaisa Digital Bank / RAAST Merchant QR (Merchant Till Number: 992191268), or Easypaisa (Momna Kokab · 03497100560) on /donate. Every rupee directly funds Education, Healthcare, Community Support, and Women & Youth Empowerment.'
   },
   {
     id: 'faq-donate-receipt-minimum',
