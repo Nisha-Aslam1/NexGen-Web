@@ -122,17 +122,17 @@ export const AdminMemberships: React.FC = () => {
   const [openingLetterForId, setOpeningLetterForId] = useState<string | null>(null);
   const [receiptModalData, setReceiptModalData] = useState<PrintablePaymentReceiptData | null>(null);
 
-  const fetchApplications = async () => {
-    setLoadingApps(true);
+  const fetchApplications = async (silent = false) => {
+    if (!silent) setLoadingApps(true);
     try {
       const res = await authFetch('/api/admin/membership-applications?perPage=500');
       const data = await res.json();
       const list = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : []);
       setApplications(list);
     } catch {
-      addToast('Failed to load membership applications', 'error');
+      if (!silent) addToast('Failed to load membership applications', 'error');
     } finally {
-      setLoadingApps(false);
+      if (!silent) setLoadingApps(false);
     }
   };
 
@@ -152,6 +152,14 @@ export const AdminMemberships: React.FC = () => {
   useEffect(() => {
     fetchApplications();
     fetchMembers();
+    const handleNewApp = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail || detail.applicationKind === 'membership') {
+        void fetchApplications(true);
+      }
+    };
+    window.addEventListener('ng:new-application', handleNewApp);
+    return () => window.removeEventListener('ng:new-application', handleNewApp);
   }, []);
 
   const openDossier = (app: MembershipApplication) => {

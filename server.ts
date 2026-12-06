@@ -8,6 +8,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { generateSecret, generateURI, verifySync } from 'otplib';
 import QRCode from 'qrcode';
+import webpush from 'web-push';
 import { createServer as createViteServer } from 'vite';
 import { db } from './server/db.ts';
 import {
@@ -20,6 +21,8 @@ import {
   PaymentStatus,
   PaymentSourceType,
   AdminChatRoom,
+  AdminChatMessage,
+  AdminPushSubscription,
   DraftContentType
 } from './src/types.ts';
 import { resolveEventRegistrationForm } from './src/lib/eventFormDefaults.ts';
@@ -758,6 +761,182 @@ function broadcastAdminChatPresence() {
       safeWsSend(ws, { type: 'chat:presence', onlineUserIds: onlineIds });
     }
   }
+}
+
+// ----------------------------------------------------
+// BACKGROUND WEB PUSH & LIVE ADMIN NOTIFICATIONS
+// ----------------------------------------------------
+
+let vapidConfiguredForPubKey: string | null = null;
+
+function ensureVapidConfigured(): { publicKey: string; privateKey: string } {
+  const keys = db.getOrCreateVapidKeys();
+  if (vapidConfiguredForPubKey !== keys.publicKey) {
+    const contactEmail = db.getSettings()?.contactEmail || 'admin@nexgencouncil.bond';
+    const subject = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactEmail)
+      ? `mailto:${contactEmail}`
+      : 'mailto:admin@nexgencouncil.bond';
+    webpush.setVapidDetails(subject, keys.publicKey, keys.privateKey);
+    vapidConfiguredForPubKey = keys.publicKey;
+  }
+  return keys;
+}
+
+async function sendWebPushToSubscriptions(
+  subscriptions: AdminPushSubscription[],
+  payload: {
+    title: string;
+    body: string;
+    url: string;
+    adminTab: string;
+    roomId?: string;
+    kind: 'volunteer' | 'membership' | 'program' | 'team-chat' | 'system';
+    tag?: string;
+  }
+): Promise<{ sent: number; failed: number }> {
+  if (!subscriptions || subscriptions.length === 0) {
+    return { sent: 0, failed: 0 };
+  }
+  ensureVapidConfigured();
+  const jsonPayload = JSON.stringify({
+    ...payload,
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png'
+  });
+
+  const results = await Promise.allSettled(
+    subscriptions.map(async (sub) => {
+      try {
+        await webpush.sendNotification(
+          {
+            endpoint: sub.endpoint,
+            keys: sub.keys
+          },
+          jsonPayload,
+          { TTL: 86400, urgency: 'high' }
+        );
+        return true;
+      } catch (err: any) {
+        const statusCode = Number(err?.statusCode || 0);
+        if (statusCode === 404 || statusCode === 410 || statusCode === 401) {
+          db.removePushSubscriptionByEndpoint(sub.endpoint);
+        }
+        throw err;
+      }
+    })
+  );
+
+  let sent = 0;
+  let failed = 0;
+  for (const r of results) {
+    if (r.status === 'fulfilled') sent += 1;
+    else failed += 1;
+  }
+  return { sent, failed };
+}
+
+function broadcastAdminNotificationEvent(allowedRoles: Role[], payload: unknown, excludeUserId?: string) {
+  const normAllowed = new Set(allowedRoles.map(r => normalizeRole(r)));
+  for (const [uid, sockets] of adminChatSocketsByUser.entries()) {
+    if (excludeUserId && uid === excludeUserId) continue;
+    const u = db.getUserById(uid);
+    if (!u) continue;
+    const roleNorm = normalizeRole(u.role);
+    if (roleNorm !== 'SUPER_ADMIN' && !normAllowed.has(roleNorm)) continue;
+    for (const ws of sockets) {
+      safeWsSend(ws, payload);
+    }
+  }
+}
+
+function notifyAdminsNewApplication(opts: {
+  kind: 'volunteer' | 'membership' | 'program';
+  title: string;
+  body: string;
+  adminTab: string;
+  applicationId: string;
+  referenceCode: string;
+  createdAt: string;
+}) {
+  const targetRoles: Role[] =
+    opts.kind === 'program'
+      ? ['SUPER_ADMIN', 'ADMIN', 'VOLUNTEER_MANAGER', 'CONTENT_MANAGER', 'EVENT_COORDINATOR']
+      : ['SUPER_ADMIN', 'ADMIN', 'VOLUNTEER_MANAGER'];
+
+  const stats = db.getDashboardStats();
+  const targetUrl =
+    opts.adminTab === 'memberships'
+      ? '/admin/memberships'
+      : '/admin';
+
+  broadcastAdminNotificationEvent(targetRoles, {
+    type: 'admin:new_application',
+    id: `alert_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    applicationKind: opts.kind,
+    title: opts.title,
+    body: opts.body,
+    adminTab: opts.adminTab,
+    applicationId: opts.applicationId,
+    referenceCode: opts.referenceCode,
+    pendingApplications: stats.pendingApplications,
+    pendingMembershipApplications: stats.pendingMembershipApplications,
+    createdAt: opts.createdAt
+  });
+
+  const subs = db
+    .getPushSubscriptionsForRoles(targetRoles)
+    .filter(s => s.notifyApplications !== false);
+
+  if (subs.length > 0) {
+    void sendWebPushToSubscriptions(subs, {
+      kind: opts.kind,
+      title: opts.title,
+      body: opts.body,
+      url: targetUrl,
+      adminTab: opts.adminTab,
+      tag: `nx_app_${opts.kind}_${opts.applicationId}`
+    }).catch(() => {});
+  }
+}
+
+function notifyTeamChatPush(room: AdminChatRoom, message: AdminChatMessage) {
+  const allUsers = db.getUsers();
+  const eligibleUserIds =
+    room.type === 'public'
+      ? allUsers.map(u => u.id).filter(uid => uid !== message.senderId)
+      : (room.memberIds || []).filter(uid => uid !== message.senderId);
+
+  if (eligibleUserIds.length === 0) return;
+
+  const mentionSet = new Set(Array.isArray(message.mentions) ? message.mentions : []);
+  const subs = db.getPushSubscriptionsForUsers(eligibleUserIds).filter(sub => {
+    const mode = sub.notifyMode || 'all';
+    if (mode === 'muted') return false;
+    if (mode === 'mentions') {
+      return room.type === 'dm' || mentionSet.has(sub.userId);
+    }
+    return true;
+  });
+
+  if (subs.length === 0) return;
+
+  const isDm = room.type === 'dm';
+  const title = isDm ? `Direct Message · ${message.senderName}` : `${message.senderName} in #${room.name}`;
+  const preview = message.text
+    ? message.text.slice(0, 140)
+    : message.attachments?.length
+    ? `Sent ${message.attachments.length} attachment${message.attachments.length > 1 ? 's' : ''}`
+    : 'New message in Team Chat';
+
+  void sendWebPushToSubscriptions(subs, {
+    kind: 'team-chat',
+    title,
+    body: preview,
+    url: '/admin/team-chat',
+    adminTab: 'team-chat',
+    roomId: room.id,
+    tag: `nx_chat_${room.id}`
+  }).catch(() => {});
 }
 
 // ----------------------------------------------------
@@ -1631,6 +1810,16 @@ app.post('/api/applications', publicIntakeLimiter, requireTurnstile('volunteer_a
     ipAddress: req.ip || 'unknown'
   });
 
+  notifyAdminsNewApplication({
+    kind: 'volunteer',
+    title: 'New Volunteer Application',
+    body: `${application.fullName} (${application.city}) submitted application ${application.referenceCode}.`,
+    adminTab: 'applications',
+    applicationId: application.id,
+    referenceCode: application.referenceCode,
+    createdAt: application.createdAt
+  });
+
   res.status(201).json({
     ok: true,
     referenceCode: application.referenceCode,
@@ -1883,6 +2072,16 @@ app.post('/api/memberships/apply', publicIntakeLimiter, requireTurnstile('member
     entityId: application.id,
     details: `New ${application.membershipTier} membership application submitted by ${application.fullName} (${application.referenceCode}) from ${application.city}.${linkedPayment ? ` Invoice ${linkedPayment.invoiceNumber} — ${linkedPayment.status} (PKR ${linkedPayment.amountPkr.toLocaleString()}).` : ''}`,
     ipAddress: req.ip || 'unknown'
+  });
+
+  notifyAdminsNewApplication({
+    kind: 'membership',
+    title: 'New Membership Application',
+    body: `${application.fullName} (${application.city}) applied for ${application.membershipTier} (${application.referenceCode}).`,
+    adminTab: 'memberships',
+    applicationId: application.id,
+    referenceCode: application.referenceCode,
+    createdAt: application.createdAt
   });
 
   res.status(201).json({
@@ -9213,6 +9412,8 @@ app.post('/api/admin/chat/rooms/:roomId/messages', requireAuth(ALL_STAFF_ROLES),
       room
     });
 
+    notifyTeamChatPush(room, message);
+
     res.status(201).json({ success: true, message, room });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err.message || 'Failed to send message.' });
@@ -9315,6 +9516,121 @@ app.post('/api/admin/chat/rooms/:roomId/read', requireAuth(ALL_STAFF_ROLES), (re
     res.json({ success: true, readState });
   } catch (err: any) {
     res.status(400).json({ success: false, error: err.message });
+  }
+});
+
+// ----------------------------------------------------
+// BACKGROUND WEB PUSH NOTIFICATION SUBSCRIPTION ROUTES
+// ----------------------------------------------------
+
+app.get('/api/push/vapid-public-key', requireAuth(ALL_STAFF_ROLES), (_req, res) => {
+  try {
+    const keys = ensureVapidConfigured();
+    res.json({ publicKey: keys.publicKey });
+  } catch (err: any) {
+    res.status(500).json({ error: safeErrorMessage(err, 'Could not retrieve VAPID public key.') });
+  }
+});
+
+app.get('/api/push/status', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  ensureVapidConfigured();
+  const userSubs = db.getPushSubscriptionsForUser(session.userId);
+  const latest = userSubs[userSubs.length - 1];
+  res.json({
+    vapidConfigured: true,
+    subscriptionCount: userSubs.length,
+    notifyMode: latest?.notifyMode || 'all',
+    notifyApplications: latest?.notifyApplications !== false
+  });
+});
+
+app.post('/api/push/subscribe', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  try {
+    const sub = req.body?.subscription || req.body;
+    const endpoint = typeof sub?.endpoint === 'string' ? sub.endpoint.trim() : '';
+    const p256dh = typeof sub?.keys?.p256dh === 'string' ? sub.keys.p256dh.trim() : '';
+    const auth = typeof sub?.keys?.auth === 'string' ? sub.keys.auth.trim() : '';
+
+    if (!endpoint || !/^https:\/\//i.test(endpoint) || !p256dh || !auth) {
+      return res.status(400).json({ error: 'Valid HTTPS push subscription keys are required.' });
+    }
+
+    const notifyMode =
+      req.body?.notifyMode === 'mentions' || req.body?.notifyMode === 'muted'
+        ? req.body.notifyMode
+        : 'all';
+    const notifyApplications =
+      typeof req.body?.notifyApplications === 'boolean' ? req.body.notifyApplications : true;
+
+    const saved = db.upsertPushSubscription({
+      userId: session.userId,
+      userName: session.name,
+      userRole: session.role,
+      endpoint,
+      keys: { p256dh, auth },
+      notifyMode,
+      notifyApplications,
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 200)
+    });
+
+    const userSubs = db.getPushSubscriptionsForUser(session.userId);
+    res.json({
+      ok: true,
+      subscriptionId: saved.id,
+      subscriptionCount: userSubs.length
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Could not save push subscription.' });
+  }
+});
+
+app.patch('/api/push/preferences', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const session = (req as any).user as AuthSession;
+  const patch: { notifyMode?: 'all' | 'mentions' | 'muted'; notifyApplications?: boolean } = {};
+  if (req.body?.notifyMode === 'all' || req.body?.notifyMode === 'mentions' || req.body?.notifyMode === 'muted') {
+    patch.notifyMode = req.body.notifyMode;
+  }
+  if (typeof req.body?.notifyApplications === 'boolean') {
+    patch.notifyApplications = req.body.notifyApplications;
+  }
+  const updatedCount = db.updatePushPreferencesForUser(session.userId, patch);
+  res.json({ ok: true, updatedCount });
+});
+
+app.post('/api/push/unsubscribe', requireAuth(ALL_STAFF_ROLES), (req, res) => {
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+  if (!endpoint) {
+    return res.status(400).json({ error: 'Subscription endpoint is required.' });
+  }
+  const removed = db.removePushSubscriptionByEndpoint(endpoint);
+  res.json({ ok: true, removed });
+});
+
+app.post('/api/push/test', requireAuth(ALL_STAFF_ROLES), async (req, res) => {
+  const session = (req as any).user as AuthSession;
+  const userSubs = db.getPushSubscriptionsForUser(session.userId);
+  if (userSubs.length === 0) {
+    return res.json({
+      ok: false,
+      sent: 0,
+      failed: 0,
+      reason: 'No active push subscription registered on this browser yet.'
+    });
+  }
+  try {
+    const result = await sendWebPushToSubscriptions(userSubs, {
+      kind: 'system',
+      title: 'NexGen Council · Background Push Active',
+      body: 'Live alerts for new Applications and Team Chat messages will arrive even when this tab is closed.',
+      url: '/admin',
+      adminTab: 'applications',
+      tag: `nx_test_${Date.now()}`
+    });
+    res.json({ ok: result.sent > 0, sent: result.sent, failed: result.failed });
+  } catch (err: any) {
+    res.status(500).json({ ok: false, error: safeErrorMessage(err, 'Push test failed.') });
   }
 });
 
@@ -9629,6 +9945,16 @@ app.post('/api/programs/:id/register', publicIntakeLimiter, requireTurnstile('pr
     endDate: program.endDate || ''
   });
 
+  notifyAdminsNewApplication({
+    kind: 'program',
+    title: 'New Program Application',
+    body: `${reg.fullName} applied for ${reg.programTitle} (${reg.registrationCode || reg.id}).`,
+    adminTab: 'programs',
+    applicationId: reg.id,
+    referenceCode: reg.registrationCode || reg.id,
+    createdAt: reg.createdAt
+  });
+
   res.json({
     ok: true,
     registration: reg,
@@ -9814,6 +10140,32 @@ async function startServer() {
       res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
     }
   }));
+
+  // Explicit Service Worker & Web App Manifest routes (work in both dev and production builds)
+  app.get('/sw.js', (_req, res) => {
+    const publicSw = path.join(process.cwd(), 'public', 'sw.js');
+    const distSw = path.join(process.cwd(), 'dist', 'sw.js');
+    const target = fs.existsSync(publicSw) ? publicSw : distSw;
+    if (!fs.existsSync(target)) {
+      return res.status(404).send('// Service worker not found');
+    }
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    return res.sendFile(target);
+  });
+
+  app.get('/manifest.webmanifest', (_req, res) => {
+    const publicMan = path.join(process.cwd(), 'public', 'manifest.webmanifest');
+    const distMan = path.join(process.cwd(), 'dist', 'manifest.webmanifest');
+    const target = fs.existsSync(publicMan) ? publicMan : distMan;
+    if (!fs.existsSync(target)) {
+      return res.status(404).json({ error: 'Manifest not found' });
+    }
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    return res.sendFile(target);
+  });
 
   // 1. Host, protocol, trailing-slash, and legacy alias 301 canonicalization (runs before short-link & SSR handlers)
   const aliasRedirects: Record<string, string> = {

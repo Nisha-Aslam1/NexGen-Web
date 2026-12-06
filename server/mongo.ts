@@ -325,9 +325,11 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const adminChatMessages = await dbInstance.collection('adminChatMessages').find({}).sort({ createdAt: -1 }).limit(3000).toArray();
     const adminChatReadStates = await dbInstance.collection('adminChatReadStates').find({}).toArray();
     const adminAiSessions = await dbInstance.collection('adminAiSessions').find({}).sort({ updatedAt: -1 }).limit(500).toArray();
+    const pushSubscriptions = await dbInstance.collection('pushSubscriptions').find({}).toArray();
 
     const settingsDoc = await dbInstance.collection('settings').findOne({ _id: 'global_settings' as any });
     const paymentConfigDoc = await dbInstance.collection('settings').findOne({ _id: 'payment_config' as any });
+    const vapidKeysDoc = await dbInstance.collection('settings').findOne({ _id: 'vapid_keys' as any });
 
     // Strip MongoDB _id fields to preserve schema purity
     const stripMongoId = (arr: any[]) => arr.map(({ _id, ...rest }) => rest);
@@ -400,6 +402,8 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
       adminChatMessages: stripMongoId(adminChatMessages) as any,
       adminChatReadStates: stripMongoId(adminChatReadStates) as any,
       adminAiSessions: stripMongoId(adminAiSessions) as any,
+      pushSubscriptions: stripMongoId(pushSubscriptions) as any,
+      vapidKeys: vapidKeysDoc ? (({ _id, updatedAt, ...v }) => v)(vapidKeysDoc as any) : fallbackData.vapidKeys,
       paymentConfig: paymentConfigDoc ? (({ _id, ...p }) => p)(paymentConfigDoc as any) : fallbackData.paymentConfig
     };
   } catch (err: any) {
@@ -417,8 +421,9 @@ export async function mongoUpsert(collectionName: string, id: string, doc: any) 
     const col = dbInstance.collection(collectionName);
     const { _id, ...cleanDoc } = doc;
     if (collectionName === 'settings') {
+      const targetDocId = id === 'vapid_keys' || id === 'payment_config' ? id : 'global_settings';
       await col.updateOne(
-        { _id: 'global_settings' as any },
+        { _id: targetDocId as any },
         { $set: { ...cleanDoc, updatedAt: new Date() } },
         { upsert: true }
       );
@@ -635,7 +640,8 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       adminChatRooms: schema.adminChatRooms || [],
       adminChatMessages: schema.adminChatMessages || [],
       adminChatReadStates: schema.adminChatReadStates || [],
-      adminAiSessions: schema.adminAiSessions || []
+      adminAiSessions: schema.adminAiSessions || [],
+      pushSubscriptions: schema.pushSubscriptions || []
     };
 
     for (const [colName, items] of Object.entries(collectionsMap)) {
@@ -684,6 +690,14 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       await dbInstance.collection('settings').updateOne(
         { _id: 'payment_config' as any },
         { $set: { ...cleanPayCfg, updatedAt: new Date() } },
+        { upsert: true }
+      );
+    }
+    if (schema.vapidKeys) {
+      const { _id, ...cleanVapid } = schema.vapidKeys as any;
+      await dbInstance.collection('settings').updateOne(
+        { _id: 'vapid_keys' as any },
+        { $set: { ...cleanVapid, updatedAt: new Date() } },
         { upsert: true }
       );
     }
@@ -1841,6 +1855,9 @@ export async function ensureMongoIndexes(): Promise<{
   await ensure('adminAiSessions', { id: 1 }, { unique: true });
   await ensure('adminAiSessions', { userId: 1, updatedAt: -1 });
   await ensure('adminAiSessions', { expiresAt: 1 });
+  await ensure('pushSubscriptions', { id: 1 }, { unique: true });
+  await ensure('pushSubscriptions', { endpoint: 1 }, { unique: true });
+  await ensure('pushSubscriptions', { userId: 1 });
   await ensure('media', { filename: 1 }, { unique: true });
 
   return { ok: true, indexCount, collectionsIndexed: touchedCols.size };

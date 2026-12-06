@@ -41,22 +41,30 @@ export const AdminApplications: React.FC = () => {
   const [existingAppointmentLetter, setExistingAppointmentLetter] = useState<AppointmentLetter | null>(null);
   const [openingLetterForId, setOpeningLetterForId] = useState<string | null>(null);
 
-  const fetchApplications = async () => {
-    setLoading(true);
+  const fetchApplications = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await authFetch('/api/applications?perPage=500');
       const data = await res.json();
       const list = Array.isArray(data) ? data : (Array.isArray(data?.data) ? data.data : []);
       setApplications(list);
     } catch {
-      addToast('Failed to load volunteer applications', 'error');
+      if (!silent) addToast('Failed to load volunteer applications', 'error');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchApplications();
+    const handleNewApp = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail || detail.applicationKind === 'volunteer') {
+        void fetchApplications(true);
+      }
+    };
+    window.addEventListener('ng:new-application', handleNewApp);
+    return () => window.removeEventListener('ng:new-application', handleNewApp);
   }, []);
 
   const openDossier = (app: VolunteerApplication) => {
@@ -238,7 +246,7 @@ export const AdminApplications: React.FC = () => {
             <span>Export CSV</span>
           </button>
           <button
-            onClick={fetchApplications}
+            onClick={() => void fetchApplications(false)}
             className="px-3.5 py-2 rounded-xl bg-indigo-950 text-white text-xs font-semibold hover:bg-indigo-900 transition-colors cursor-pointer"
           >
             Refresh

@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp, AdminTab, canAccessAdminTab, normalizeUserRole } from '../../context/AppContext.tsx';
-import { useAdminChat } from '../../context/AdminChatContext.tsx';
+import { useAdminChat, ChatNotifyMode } from '../../context/AdminChatContext.tsx';
 import { authFetch, setInMemoryAuthToken } from '../../lib/api.ts';
 import { TwoFactorSettingsCard } from './TwoFactorSettingsCard.tsx';
 import { VolunteerIdCardModal } from './VolunteerIdCardModal.tsx';
@@ -22,6 +22,7 @@ import {
   X,
   ExternalLink,
   Bell,
+  BellRing,
   Search,
   Plus,
   Database,
@@ -43,7 +44,10 @@ import {
   MessageSquare,
   Link2,
   Sparkles,
-  Layers
+  Layers,
+  Volume2,
+  VolumeX,
+  Inbox
 } from 'lucide-react';
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -69,7 +73,26 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     triggerRealtimeSync,
     addToast
   } = useApp();
-  const { totalUnreadCount, notificationPermission, requestBrowserNotifications } = useAdminChat();
+  const {
+    totalUnreadCount,
+    notificationPermission,
+    backgroundPushActive,
+    backgroundPushError,
+    isInIframe,
+    notifyMode,
+    setNotifyMode,
+    notifyApplications,
+    setNotifyApplications,
+    soundEnabled,
+    setSoundEnabled,
+    recentAlerts,
+    markAllAlertsRead,
+    clearRecentAlerts,
+    requestBrowserNotifications,
+    testNotificationAlert,
+    selectRoom,
+    wsConnected
+  } = useAdminChat();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
   const [showMyIdCard, setShowMyIdCard] = useState(false);
@@ -78,6 +101,31 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   const [savingPwd, setSavingPwd] = useState(false);
 
   const [dismissed2faReminder, setDismissed2faReminder] = useState(false);
+  const [dismissedNotifBanner, setDismissedNotifBanner] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const notifPanelRef = useRef<HTMLDivElement | null>(null);
+  const notifBellBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!notificationsOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        notifPanelRef.current &&
+        !notifPanelRef.current.contains(target) &&
+        notifBellBtnRef.current &&
+        !notifBellBtnRef.current.contains(target)
+      ) {
+        setNotificationsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [notificationsOpen]);
+
+  const unreadAlertsCount = recentAlerts.filter(a => !a.read).length;
+  const totalAttentionCount =
+    unreadAlertsCount + pendingApplicationsCount + (pendingMembershipApplicationsCount || 0) + totalUnreadCount;
 
   const handleChangeOwnPassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -399,26 +447,64 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
                 type="button"
                 onClick={requestBrowserNotifications}
                 className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2 sm:px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer shrink-0"
-                title="Allow browser desktop alerts for incoming admin chat messages"
+                title="Allow browser & background push notifications for Applications and Team Chat"
               >
-                <Bell className="w-3.5 h-3.5 text-amber-600 animate-pulse" />
-                <span className="hidden sm:inline">Enable Alerts</span>
+                <BellRing className="w-3.5 h-3.5 text-amber-600 animate-pulse" />
+                <span className="hidden sm:inline">Enable Push</span>
               </button>
             )}
 
-            {canAccessAdminTab('applications', currentUser?.role) && (
+            {notificationPermission === 'granted' && (
               <button
-                onClick={() => setAdminTab('applications')}
-                className="relative p-2 text-slate-400 hover:text-slate-600 cursor-pointer shrink-0"
-                title="View Applications Queue"
-                aria-label="Notifications"
+                type="button"
+                onClick={() => setNotificationsOpen(prev => !prev)}
+                className={`hidden md:flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer shrink-0 ${
+                  backgroundPushActive
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                    : 'bg-blue-50 text-blue-800 border-blue-200 hover:bg-blue-100'
+                }`}
+                title={
+                  backgroundPushActive
+                    ? 'Background Web Push is active even when tabs are minimized or closed'
+                    : 'Foreground browser alerts are active'
+                }
               >
-                <Bell className="w-4 h-4" />
-                {pendingApplicationsCount > 0 && (
-                  <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full border-2 border-white"></span>
-                )}
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    backgroundPushActive ? 'bg-emerald-500 animate-pulse' : 'bg-blue-500'
+                  }`}
+                />
+                <span>{backgroundPushActive ? 'Push Active' : 'Alerts On'}</span>
               </button>
             )}
+
+            <button
+              ref={notifBellBtnRef}
+              type="button"
+              onClick={() => {
+                setNotificationsOpen(prev => {
+                  const next = !prev;
+                  if (next && unreadAlertsCount > 0) {
+                    markAllAlertsRead();
+                  }
+                  return next;
+                });
+              }}
+              className={`relative p-2 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                notificationsOpen
+                  ? 'bg-slate-100 text-slate-900'
+                  : 'text-slate-500 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+              title="Notifications & Background Push Settings"
+              aria-label="Notifications"
+            >
+              <Bell className="w-4 h-4" />
+              {totalAttentionCount > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 bg-rose-600 text-white text-[9px] font-bold rounded-full flex items-center justify-center tabular-nums">
+                  {totalAttentionCount > 99 ? '99+' : totalAttentionCount}
+                </span>
+              )}
+            </button>
 
             {canAccessAdminTab('programs', currentUser?.role) && (
               <>
@@ -436,6 +522,240 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
           </div>
         </header>
 
+        {/* Live Notification Center Popover (rendered outside overflow-x-hidden header) */}
+        {notificationsOpen && (
+          <div
+            ref={notifPanelRef}
+            className="fixed top-16 right-3 sm:right-8 z-50 w-[min(94vw,390px)] bg-white border border-slate-200 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
+          >
+            <div className="px-4 py-3 bg-slate-950 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <BellRing className="w-4 h-4 text-amber-300" />
+                <div>
+                  <h3 className="text-xs font-bold leading-tight">Notification Center</h3>
+                  <p className="text-[10px] text-slate-300">
+                    {backgroundPushActive
+                      ? 'Background Web Push Active (works in background)'
+                      : wsConnected
+                      ? 'Live Real-Time Stream Active'
+                      : 'Reconnecting live stream...'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNotificationsOpen(false)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer"
+                aria-label="Close notifications"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Permission / Full Tab Helper */}
+            {notificationPermission !== 'granted' && (
+              <div className="p-3 bg-amber-50 border-b border-amber-200 space-y-2 text-xs">
+                <p className="text-amber-950 font-medium leading-snug">
+                  {notificationPermission === 'default'
+                    ? 'Allow OS notifications so New Applications & Team Chat alerts arrive even when this window is minimized or closed.'
+                    : isInIframe
+                    ? 'OS notifications are blocked inside this embedded preview frame. Open in a full browser tab to enable background push.'
+                    : 'Notifications are blocked in browser site settings. Click the padlock icon near your URL bar to allow.'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {notificationPermission === 'default' && (
+                    <button
+                      type="button"
+                      onClick={() => void requestBrowserNotifications()}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      Allow Background Push
+                    </button>
+                  )}
+                  {isInIframe && (
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '/admin'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-[11px]"
+                    >
+                      <span>Open Full Tab</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {notificationPermission === 'granted' && !backgroundPushActive && backgroundPushError && (
+              <div className="px-3 py-2 bg-blue-50 border-b border-blue-200 text-[11px] text-blue-900 flex items-center justify-between gap-2">
+                <span className="leading-snug">{backgroundPushError}</span>
+                {isInIframe && (
+                  <a
+                    href={typeof window !== 'undefined' ? window.location.href : '/admin'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="shrink-0 font-bold underline text-blue-800"
+                  >
+                    Full Tab
+                  </a>
+                )}
+              </div>
+            )}
+
+            {/* Quick Queues Summary */}
+            <div className="grid grid-cols-3 gap-1.5 p-2.5 bg-slate-50 border-b border-slate-200 text-center">
+              {canAccessAdminTab('applications', currentUser?.role) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminTab('applications');
+                    setNotificationsOpen(false);
+                  }}
+                  className="p-2 rounded-xl bg-white hover:bg-indigo-50 border border-slate-200 transition-colors cursor-pointer"
+                >
+                  <div className="text-sm font-bold text-indigo-950 tabular-nums">{pendingApplicationsCount}</div>
+                  <div className="text-[10px] font-medium text-slate-500 truncate">Volunteer Apps</div>
+                </button>
+              )}
+              {canAccessAdminTab('memberships', currentUser?.role) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminTab('memberships');
+                    setNotificationsOpen(false);
+                  }}
+                  className="p-2 rounded-xl bg-white hover:bg-indigo-50 border border-slate-200 transition-colors cursor-pointer"
+                >
+                  <div className="text-sm font-bold text-indigo-950 tabular-nums">{pendingMembershipApplicationsCount || 0}</div>
+                  <div className="text-[10px] font-medium text-slate-500 truncate">Memberships</div>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setAdminTab('team-chat');
+                  setNotificationsOpen(false);
+                }}
+                className="p-2 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 transition-colors cursor-pointer"
+              >
+                <div className="text-sm font-bold text-blue-700 tabular-nums">{totalUnreadCount}</div>
+                <div className="text-[10px] font-medium text-slate-500 truncate">Unread Chat</div>
+              </button>
+            </div>
+
+            {/* Notification Preferences */}
+            <div className="p-3 border-b border-slate-200 space-y-2.5 text-xs bg-white">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-700">New Application Alerts</span>
+                <button
+                  type="button"
+                  onClick={() => setNotifyApplications(!notifyApplications)}
+                  className={`px-2.5 py-1 rounded-lg font-bold text-[11px] transition-colors cursor-pointer ${
+                    notifyApplications
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                      : 'bg-slate-100 text-slate-500 border border-slate-200'
+                  }`}
+                >
+                  {notifyApplications ? 'Active' : 'Off'}
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-700">Team Chat Alerts</span>
+                <select
+                  value={notifyMode}
+                  onChange={e => setNotifyMode(e.target.value as ChatNotifyMode)}
+                  className="text-[11px] font-semibold bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-slate-700 cursor-pointer"
+                >
+                  <option value="all">All Messages</option>
+                  <option value="mentions">@Mentions &amp; DMs</option>
+                  <option value="muted">Muted</option>
+                </select>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSoundEnabled(!soundEnabled)}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 hover:text-slate-900 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 cursor-pointer"
+                >
+                  {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-emerald-700" /> : <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
+                  <span>{soundEnabled ? 'Sound On' : 'Sound Off'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void testNotificationAlert()}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-white bg-indigo-950 hover:bg-indigo-900 px-3 py-1.5 rounded-lg cursor-pointer"
+                >
+                  <BellRing className="w-3.5 h-3.5 text-amber-300" />
+                  <span>Test Push &amp; Sound</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Recent Alerts Feed */}
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 bg-white">
+              <div className="px-3.5 py-2 bg-slate-50/80 flex items-center justify-between sticky top-0 border-b border-slate-100">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  Recent Real-Time Alerts
+                </span>
+                {recentAlerts.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearRecentAlerts}
+                    className="text-[10px] font-semibold text-slate-500 hover:text-rose-600 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              {recentAlerts.length === 0 ? (
+                <div className="p-6 text-center text-slate-400 text-xs space-y-1.5">
+                  <Inbox className="w-6 h-6 mx-auto text-slate-300" />
+                  <p className="font-medium text-slate-500">No new alerts yet this session</p>
+                  <p className="text-[11px]">
+                    New volunteer, membership, and program applications plus incoming Team Chat messages will appear here live.
+                  </p>
+                </div>
+              ) : (
+                recentAlerts.map(alert => (
+                  <button
+                    key={alert.id}
+                    type="button"
+                    onClick={() => {
+                      setAdminTab(alert.adminTab as AdminTab);
+                      if (alert.roomId) {
+                        void selectRoom(alert.roomId);
+                      }
+                      markAllAlertsRead();
+                      setNotificationsOpen(false);
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-slate-50 transition-colors flex items-start gap-2.5 cursor-pointer"
+                  >
+                    <span
+                      className={`mt-1 w-2 h-2 rounded-full shrink-0 ${
+                        alert.kind === 'team-chat'
+                          ? 'bg-blue-500'
+                          : alert.kind === 'membership'
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-500'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-900 truncate">{alert.title}</span>
+                        <span className="text-[10px] text-slate-400 shrink-0">
+                          {new Date(alert.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 line-clamp-2 mt-0.5">{alert.body}</p>
+                    </div>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Scrollable Dashboard Body (Viewport-locked for Admin AI & Team Chat) */}
         <div
           className={
@@ -451,6 +771,70 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
                 : 'max-w-7xl mx-auto w-full space-y-5'
             }
           >
+            {/* Global Admin Notification Permission Banner (outside Team Chat which has its own tailored banner) */}
+            {!isViewportLockedTab && !dismissedNotifBanner && notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
+              <div
+                className={`shrink-0 rounded-2xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+                  notificationPermission === 'denied'
+                    ? 'border-rose-200 bg-rose-50 text-rose-950'
+                    : 'border-indigo-200 bg-gradient-to-r from-indigo-50 via-blue-50/70 to-amber-50 text-slate-900'
+                }`}
+              >
+                <div className="flex items-start sm:items-center gap-2.5">
+                  <BellRing
+                    className={`w-4 h-4 shrink-0 mt-0.5 sm:mt-0 ${
+                      notificationPermission === 'denied' ? 'text-rose-600' : 'text-indigo-700 animate-bounce'
+                    }`}
+                  />
+                  <span>
+                    {notificationPermission === 'default' ? (
+                      <>
+                        <strong>Enable Real-Time &amp; Background Notifications:</strong> Allow notifications to receive instant OS alerts for every <strong>New Application</strong> and <strong>Team Chat</strong> message—even when minimized or closed.
+                      </>
+                    ) : isInIframe ? (
+                      <>
+                        <strong>Preview Frame Blocked Notification Permission:</strong> Open the console in a full browser tab to enable background OS push notifications, or rely on live in-app sounds and toast alerts here.
+                      </>
+                    ) : (
+                      <>
+                        <strong>Browser Notifications Are Blocked:</strong> Click the padlock icon in your browser address bar and set <strong>Notifications</strong> to <strong>Allow</strong> for live New Application &amp; Team Chat alerts.
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {notificationPermission === 'default' && (
+                    <button
+                      type="button"
+                      onClick={() => void requestBrowserNotifications()}
+                      className="px-3.5 py-1.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white font-bold cursor-pointer transition-colors"
+                    >
+                      Allow Notifications Now
+                    </button>
+                  )}
+                  {isInIframe && (
+                    <a
+                      href={typeof window !== 'undefined' ? window.location.href : '/admin'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-semibold"
+                    >
+                      <span>Open Full Tab</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDismissedNotifBanner(true)}
+                    className="px-2 py-1 text-slate-600 hover:text-slate-900 cursor-pointer"
+                    aria-label="Dismiss notification prompt"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
+
             {currentUser && !currentUser.twoFactorEnabled && !dismissed2faReminder && (
               <div className="shrink-0 rounded-2xl border border-amber-300/80 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
                 <div className="flex items-center gap-2.5">

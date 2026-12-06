@@ -62,8 +62,10 @@ import {
   ShortLinkClickEvent,
   ShortLinkCategory,
   AdminAiMessage,
-  AdminAiSession
+  AdminAiSession,
+  AdminPushSubscription
 } from '../src/types.ts';
+import webpush from 'web-push';
 import { normalizeTid } from './paymentParser.ts';
 import { sanitizeRichHtmlServer, sanitizeSafeUrl } from '../src/lib/richText.ts';
 import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoDeleteManyByRoomId, mongoClearCollections, isMongoConnected } from './mongo.ts';
@@ -213,6 +215,8 @@ export interface DatabaseSchema {
   adminChatMessages?: AdminChatMessage[];
   adminChatReadStates?: AdminChatReadState[];
   adminAiSessions?: AdminAiSession[];
+  pushSubscriptions?: AdminPushSubscription[];
+  vapidKeys?: { publicKey: string; privateKey: string };
   paymentConfig?: PaymentGatewayConfig;
   minValidTokenIssuedAt?: number;
 }
@@ -852,6 +856,7 @@ class Database {
     if (!Array.isArray(this.data.adminChatMessages)) this.data.adminChatMessages = [];
     if (!Array.isArray(this.data.adminChatReadStates)) this.data.adminChatReadStates = [];
     if (!Array.isArray(this.data.adminAiSessions)) this.data.adminAiSessions = [];
+    if (!Array.isArray(this.data.pushSubscriptions)) this.data.pushSubscriptions = [];
     if (this.data.adminChatRooms.length === 0) {
       const now = new Date().toISOString();
       this.data.adminChatRooms.push({
@@ -8163,6 +8168,7 @@ class Database {
     { key: 'adminChatMessages', mongoName: 'adminChatMessages', label: 'Admin Team Chat Messages', category: 'Communications & Meetings', kind: 'array', idPrefix: 'cmsg' },
     { key: 'adminChatReadStates', mongoName: 'adminChatReadStates', label: 'Admin Chat Read States', category: 'Communications & Meetings', kind: 'array', idPrefix: 'cread' },
     { key: 'adminAiSessions', mongoName: 'adminAiSessions', label: 'Admin AI 3-Day Chat History', category: 'Communications & Meetings', kind: 'array', idPrefix: 'aisess' },
+    { key: 'pushSubscriptions', mongoName: 'pushSubscriptions', label: 'Admin Push Subscriptions', category: 'Communications & Meetings', kind: 'array', idPrefix: 'push' },
     { key: 'users', mongoName: 'users', label: 'Users & Staff Accounts', category: 'System & Audit', kind: 'array', protectedClear: true, idPrefix: 'usr' },
     { key: 'activityLogs', mongoName: 'activityLogs', label: 'Admin Activity Logs', category: 'System & Audit', kind: 'array', idPrefix: 'act' },
     { key: 'settings', mongoName: 'settings', label: 'Global Website Settings', category: 'System & Audit', kind: 'singleton', protectedClear: true, idPrefix: 'settings' }
@@ -9613,6 +9619,157 @@ class Database {
       mongoDelete('adminAiSessions', s.id).catch(() => {});
     }
     return toDelete.length;
+  }
+
+  // ----------------------------------------------------
+  // WEB PUSH VAPID KEYS & SUBSCRIPTIONS
+  // ----------------------------------------------------
+
+  public getOrCreateVapidKeys(): { publicKey: string; privateKey: string } {
+    const envPub = process.env.VAPID_PUBLIC_KEY?.trim();
+    const envPriv = process.env.VAPID_PRIVATE_KEY?.trim();
+    if (envPub && envPriv) {
+      return { publicKey: envPub, privateKey: envPriv };
+    }
+    if (
+      this.data.vapidKeys &&
+      typeof this.data.vapidKeys.publicKey === 'string' &&
+      typeof this.data.vapidKeys.privateKey === 'string' &&
+      this.data.vapidKeys.publicKey.length > 20 &&
+      this.data.vapidKeys.privateKey.length > 20
+    ) {
+      return this.data.vapidKeys;
+    }
+    const generated = webpush.generateVAPIDKeys();
+    this.data.vapidKeys = {
+      publicKey: generated.publicKey,
+      privateKey: generated.privateKey
+    };
+    this.save();
+    mongoUpsert('settings', 'vapid_keys', this.data.vapidKeys).catch(() => {});
+    return this.data.vapidKeys;
+  }
+
+  public upsertPushSubscription(input: {
+    userId: string;
+    userName: string;
+    userRole: string;
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+    notifyMode?: 'all' | 'mentions' | 'muted';
+    notifyApplications?: boolean;
+    userAgent?: string;
+  }): AdminPushSubscription {
+    if (!Array.isArray(this.data.pushSubscriptions)) {
+      this.data.pushSubscriptions = [];
+    }
+    const now = new Date().toISOString();
+    const cleanEndpoint = String(input.endpoint || '').trim();
+    const idx = this.data.pushSubscriptions.findIndex(s => s.endpoint === cleanEndpoint);
+
+    if (idx !== -1) {
+      const existing = this.data.pushSubscriptions[idx];
+      const updated: AdminPushSubscription = {
+        ...existing,
+        userId: input.userId,
+        userName: input.userName,
+        userRole: input.userRole,
+        keys: input.keys,
+        notifyMode: input.notifyMode || existing.notifyMode || 'all',
+        notifyApplications:
+          input.notifyApplications !== undefined
+            ? input.notifyApplications
+            : existing.notifyApplications !== undefined
+            ? existing.notifyApplications
+            : true,
+        userAgent: input.userAgent || existing.userAgent,
+        updatedAt: now
+      };
+      this.data.pushSubscriptions[idx] = updated;
+      this.save();
+      mongoUpsert('pushSubscriptions', updated.id, updated).catch(() => {});
+      return updated;
+    }
+
+    const created: AdminPushSubscription = {
+      id: `push_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      userId: input.userId,
+      userName: input.userName,
+      userRole: input.userRole,
+      endpoint: cleanEndpoint,
+      keys: input.keys,
+      notifyMode: input.notifyMode || 'all',
+      notifyApplications: input.notifyApplications !== undefined ? input.notifyApplications : true,
+      userAgent: input.userAgent,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.data.pushSubscriptions.push(created);
+    if (this.data.pushSubscriptions.length > 500) {
+      const dropped = this.data.pushSubscriptions.shift();
+      if (dropped) mongoDelete('pushSubscriptions', dropped.id).catch(() => {});
+    }
+    this.save();
+    mongoUpsert('pushSubscriptions', created.id, created).catch(() => {});
+    return created;
+  }
+
+  public updatePushPreferencesForUser(
+    userId: string,
+    patch: { notifyMode?: 'all' | 'mentions' | 'muted'; notifyApplications?: boolean }
+  ): number {
+    if (!Array.isArray(this.data.pushSubscriptions)) return 0;
+    let count = 0;
+    const now = new Date().toISOString();
+    this.data.pushSubscriptions = this.data.pushSubscriptions.map(sub => {
+      if (sub.userId !== userId) return sub;
+      count += 1;
+      const updated: AdminPushSubscription = {
+        ...sub,
+        notifyMode: patch.notifyMode !== undefined ? patch.notifyMode : sub.notifyMode,
+        notifyApplications:
+          patch.notifyApplications !== undefined ? patch.notifyApplications : sub.notifyApplications,
+        updatedAt: now
+      };
+      mongoUpsert('pushSubscriptions', updated.id, updated).catch(() => {});
+      return updated;
+    });
+    if (count > 0) this.save();
+    return count;
+  }
+
+  public removePushSubscriptionByEndpoint(endpoint: string): boolean {
+    if (!Array.isArray(this.data.pushSubscriptions)) return false;
+    const target = this.data.pushSubscriptions.find(s => s.endpoint === endpoint);
+    if (!target) return false;
+    this.data.pushSubscriptions = this.data.pushSubscriptions.filter(s => s.endpoint !== endpoint);
+    this.save();
+    mongoDelete('pushSubscriptions', target.id).catch(() => {});
+    return true;
+  }
+
+  public getPushSubscriptionsForUser(userId: string): AdminPushSubscription[] {
+    return (this.data.pushSubscriptions || []).filter(s => s.userId === userId);
+  }
+
+  public getPushSubscriptionsForUsers(userIds?: string[]): AdminPushSubscription[] {
+    const list = this.data.pushSubscriptions || [];
+    if (!userIds) return list;
+    const set = new Set(userIds);
+    return list.filter(s => set.has(s.userId));
+  }
+
+  public getPushSubscriptionsForRoles(roles: string[], excludeUserId?: string): AdminPushSubscription[] {
+    const normRoles = new Set(roles.map(r => String(r).toUpperCase().replace(/[\s-]+/g, '_')));
+    const activeUsers = new Map(this.data.users.map(u => [u.id, u]));
+    return (this.data.pushSubscriptions || []).filter(sub => {
+      if (excludeUserId && sub.userId === excludeUserId) return false;
+      const user = activeUsers.get(sub.userId);
+      if (!user) return false;
+      const roleNorm = String(user.role || sub.userRole || '').toUpperCase().replace(/[\s-]+/g, '_');
+      if (roleNorm === 'SUPER_ADMIN' || roleNorm === 'SUPERADMIN') return true;
+      return normRoles.has(roleNorm);
+    });
   }
 }
 

@@ -32,7 +32,8 @@ import {
   Smile,
   Copy,
   Eraser,
-  ArrowDown
+  ArrowDown,
+  ExternalLink
 } from 'lucide-react';
 
 const QUICK_REACTION_EMOJIS = ['👍', '❤️', '😂', '🎉', '🔥', '✅'];
@@ -217,6 +218,8 @@ export const AdminChat: React.FC = () => {
     wsConnected,
     typingByRoom,
     notificationPermission,
+    backgroundPushActive,
+    isInIframe,
     notifyMode,
     soundEnabled,
     setNotifyMode,
@@ -825,17 +828,17 @@ export const AdminChat: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Desktop Alert Permission in Header */}
+          {/* Desktop & Background Push Alert Permission in Header */}
           {notificationPermission === 'default' && (
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={requestBrowserNotifications}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-all shadow-xs cursor-pointer active:scale-95"
-                title="Click to allow desktop message notifications in your browser"
+                title="Click to allow desktop & background push notifications"
               >
                 <Bell className="w-3.5 h-3.5 animate-pulse" />
-                <span>Allow Desktop Alerts</span>
+                <span>Allow Push Alerts</span>
               </button>
               <button
                 type="button"
@@ -850,9 +853,20 @@ export const AdminChat: React.FC = () => {
           )}
           {notificationPermission === 'denied' && (
             <div className="flex items-center gap-1.5">
-              <span className="text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-lg" title="Click the padlock icon next to the address bar to unblock">
-                Desktop Blocked (Click 🔒)
+              <span className="text-[11px] font-medium text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1.5 rounded-lg" title={isInIframe ? 'Open full browser tab to allow OS notifications' : 'Click the padlock icon next to the address bar to unblock'}>
+                {isInIframe ? 'Iframe Blocked Alerts' : 'Desktop Blocked (Click 🔒)'}
               </span>
+              {isInIframe && (
+                <a
+                  href={typeof window !== 'undefined' ? window.location.href : '/admin/team-chat'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+                >
+                  <span>Full Tab</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
               <button
                 type="button"
                 onClick={testNotificationAlert}
@@ -868,16 +882,18 @@ export const AdminChat: React.FC = () => {
             <div className="flex items-center gap-1.5">
               <span className="inline-flex items-center gap-1.5 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-lg font-medium">
                 <Bell className="w-3.5 h-3.5 text-emerald-600" />
-                <span className="hidden sm:inline">Desktop Alerts Active</span>
+                <span className="hidden sm:inline">
+                  {backgroundPushActive ? 'Background Push Active' : 'Desktop Alerts Active'}
+                </span>
               </span>
               <button
                 type="button"
                 onClick={testNotificationAlert}
-                title="Test audio chime & desktop alert"
+                title="Test audio chime, desktop & background push alert"
                 className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:text-blue-600 hover:bg-slate-50 transition-colors cursor-pointer text-xs flex items-center gap-1 font-medium"
               >
                 <Bell className="w-3.5 h-3.5 text-blue-600" />
-                <span className="hidden sm:inline">Test Alert</span>
+                <span className="hidden sm:inline">Test Push</span>
               </button>
             </div>
           )}
@@ -967,17 +983,38 @@ export const AdminChat: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <Info className="w-4 h-4 text-rose-600 shrink-0" />
             <span>
-              <strong>Desktop notifications are blocked by your browser:</strong> Click the padlock or tune icon <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-rose-300 text-slate-800">🔒</span> on the left of the website URL address bar, and set <strong>Notifications</strong> to <strong>Allow</strong>.
+              {isInIframe ? (
+                <>
+                  <strong>Preview frame blocked OS notification permission:</strong> Open this console in a full browser tab to enable background OS push notifications, or keep using live in-app sounds &amp; alerts here.
+                </>
+              ) : (
+                <>
+                  <strong>Desktop notifications are blocked by your browser:</strong> Click the padlock or tune icon <span className="font-mono bg-white px-1.5 py-0.5 rounded border border-rose-300 text-slate-800">🔒</span> on the left of the website URL address bar, and set <strong>Notifications</strong> to <strong>Allow</strong>.
+                </>
+              )}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={testNotificationAlert}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 text-rose-900 text-xs font-semibold shrink-0 cursor-pointer self-start sm:self-auto"
-          >
-            <Volume2 className="w-3.5 h-3.5 text-rose-600" />
-            <span>Test In-App Alert</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0 self-start sm:self-auto">
+            {isInIframe && (
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '/admin/team-chat'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+              >
+                <span>Open Full Tab</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={testNotificationAlert}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-rose-100 border border-rose-200 text-rose-900 text-xs font-semibold cursor-pointer"
+            >
+              <Volume2 className="w-3.5 h-3.5 text-rose-600" />
+              <span>Test In-App Alert</span>
+            </button>
+          </div>
         </div>
       )}
 

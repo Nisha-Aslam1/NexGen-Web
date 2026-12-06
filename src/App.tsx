@@ -127,58 +127,56 @@ const AppContent: React.FC = () => {
     const hasTabAccess = canAccessAdminTab(adminTab, currentUser.role);
 
     return (
-      <AdminChatProvider>
-        <Suspense fallback={<div className="min-h-screen bg-slate-950" />}>
-          <AdminLayout>
-            {!hasTabAccess ? (
-              <div className="bg-white rounded-3xl border border-rose-200 p-8 sm:p-12 text-center max-w-lg mx-auto my-8 shadow-sm space-y-4">
-                <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto border border-rose-100">
-                  <ShieldAlert className="w-7 h-7" />
-                </div>
-                <h2 className="text-xl font-serif font-bold text-slate-900">Access Restricted</h2>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  Your current role (<span className="font-bold text-slate-800">{currentUser.role}</span>) does not have permission to open this administrative module.
-                </p>
-                <button
-                  onClick={() => setAdminTab('dashboard')}
-                  className="px-5 py-2.5 bg-slate-950 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors cursor-pointer"
-                >
-                  Return to Dashboard
-                </button>
+      <Suspense fallback={<div className="min-h-screen bg-slate-950" />}>
+        <AdminLayout>
+          {!hasTabAccess ? (
+            <div className="bg-white rounded-3xl border border-rose-200 p-8 sm:p-12 text-center max-w-lg mx-auto my-8 shadow-sm space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto border border-rose-100">
+                <ShieldAlert className="w-7 h-7" />
               </div>
-            ) : (
-              <Suspense fallback={<div className="p-8 text-xs text-slate-400">Loading section...</div>}>
-                {adminTab === 'dashboard' && <AdminDashboard />}
-                {adminTab === 'team-chat' && <AdminChat />}
-                {adminTab === 'meetings' && <AdminMeetings />}
-                {adminTab === 'analytics' && <AdminAnalytics />}
-                {adminTab === 'short-links' && <AdminShortLinks />}
-                {adminTab === 'applications' && <AdminApplications />}
-                {adminTab === 'volunteers' && <AdminVolunteers />}
-                {adminTab === 'memberships' && <AdminMemberships />}
-                {adminTab === 'payments' && <AdminPayments />}
-                {adminTab === 'donations' && <AdminDonations />}
-                {adminTab === 'id-cards' && <AdminIdCards />}
-                {adminTab === 'appointment-letters' && <AdminAppointmentLetters />}
-                {adminTab === 'programs' && <AdminPrograms />}
-                {adminTab === 'events' && <AdminEvents />}
-                {adminTab === 'news' && <AdminNews />}
-                {adminTab === 'team' && <AdminTeam />}
-                {adminTab === 'gallery' && <AdminGallery />}
-                {adminTab === 'faqs' && <AdminFaqs />}
-                {adminTab === 'contacts' && <AdminContacts />}
-                {adminTab === 'email' && <AdminEmailComposer />}
-                {adminTab === 'settings' && <AdminSettings />}
-                {adminTab === 'users' && <AdminUsers />}
-                {adminTab === 'database' && <AdminDatabase />}
-                {adminTab === 'activity' && <AdminActivityLogs />}
-                {adminTab === 'admin-ai' && <AdminAiAssistant />}
-                {adminTab === 'drafts' && <AdminDraftCenter />}
-              </Suspense>
-            )}
-          </AdminLayout>
-        </Suspense>
-      </AdminChatProvider>
+              <h2 className="text-xl font-serif font-bold text-slate-900">Access Restricted</h2>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                Your current role (<span className="font-bold text-slate-800">{currentUser.role}</span>) does not have permission to open this administrative module.
+              </p>
+              <button
+                onClick={() => setAdminTab('dashboard')}
+                className="px-5 py-2.5 bg-slate-950 text-white rounded-xl text-xs font-bold hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                Return to Dashboard
+              </button>
+            </div>
+          ) : (
+            <Suspense fallback={<div className="p-8 text-xs text-slate-400">Loading section...</div>}>
+              {adminTab === 'dashboard' && <AdminDashboard />}
+              {adminTab === 'team-chat' && <AdminChat />}
+              {adminTab === 'meetings' && <AdminMeetings />}
+              {adminTab === 'analytics' && <AdminAnalytics />}
+              {adminTab === 'short-links' && <AdminShortLinks />}
+              {adminTab === 'applications' && <AdminApplications />}
+              {adminTab === 'volunteers' && <AdminVolunteers />}
+              {adminTab === 'memberships' && <AdminMemberships />}
+              {adminTab === 'payments' && <AdminPayments />}
+              {adminTab === 'donations' && <AdminDonations />}
+              {adminTab === 'id-cards' && <AdminIdCards />}
+              {adminTab === 'appointment-letters' && <AdminAppointmentLetters />}
+              {adminTab === 'programs' && <AdminPrograms />}
+              {adminTab === 'events' && <AdminEvents />}
+              {adminTab === 'news' && <AdminNews />}
+              {adminTab === 'team' && <AdminTeam />}
+              {adminTab === 'gallery' && <AdminGallery />}
+              {adminTab === 'faqs' && <AdminFaqs />}
+              {adminTab === 'contacts' && <AdminContacts />}
+              {adminTab === 'email' && <AdminEmailComposer />}
+              {adminTab === 'settings' && <AdminSettings />}
+              {adminTab === 'users' && <AdminUsers />}
+              {adminTab === 'database' && <AdminDatabase />}
+              {adminTab === 'activity' && <AdminActivityLogs />}
+              {adminTab === 'admin-ai' && <AdminAiAssistant />}
+              {adminTab === 'drafts' && <AdminDraftCenter />}
+            </Suspense>
+          )}
+        </AdminLayout>
+      </Suspense>
     );
   }
 
@@ -239,8 +237,10 @@ const AppContent: React.FC = () => {
 export default function App() {
   return (
     <AppProvider>
-      <ToastContainer />
-      <AppContent />
+      <AdminChatProvider>
+        <ToastContainer />
+        <AppContent />
+      </AdminChatProvider>
     </AppProvider>
   );
 }

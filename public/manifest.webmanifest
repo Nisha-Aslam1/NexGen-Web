@@ -1,0 +1,31 @@
+{
+  "id": "/",
+  "name": "NexGen Council — Operations & Leadership Platform",
+  "short_name": "NexGen",
+  "description": "NexGen Women Empowerment & Youth Leadership Council administrative portal with live application alerts and team chat.",
+  "start_url": "/admin",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#1e1b4b",
+  "background_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

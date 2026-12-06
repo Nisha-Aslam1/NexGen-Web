@@ -1,7 +1,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from './AppContext.tsx';
 import { authFetch, getInMemoryAuthToken, setInMemoryAuthToken } from '../lib/api.ts';
+import {
+  isRunningInIframe,
+  registerPushServiceWorker,
+  subscribeBrowserToWebPush,
+  syncPushPreferencesOnServer,
+  sendServerTestPush,
+  showOsNotificationViaSwOrFallback
+} from '../lib/pushNotifications.ts';
 import type {
+  AdminAlertNotification,
   AdminChatAttachment,
   AdminChatMessage,
   AdminChatRoom,
@@ -30,10 +39,18 @@ interface AdminChatContextValue {
   totalUnreadCount: number;
   typingByRoom: Record<string, { userId: string; userName: string }[]>;
   notificationPermission: NotificationPermission | 'unsupported';
+  backgroundPushActive: boolean;
+  backgroundPushError: string | null;
+  isInIframe: boolean;
   notifyMode: ChatNotifyMode;
+  notifyApplications: boolean;
   soundEnabled: boolean;
+  recentAlerts: AdminAlertNotification[];
   setNotifyMode: (mode: ChatNotifyMode) => void;
+  setNotifyApplications: (enabled: boolean) => void;
   setSoundEnabled: (enabled: boolean) => void;
+  markAllAlertsRead: () => void;
+  clearRecentAlerts: () => void;
   requestBrowserNotifications: () => Promise<NotificationPermission | 'unsupported'>;
   selectRoom: (roomId: string) => Promise<void>;
   loadOlderMessages: (roomId: string) => Promise<void>;
@@ -68,12 +85,13 @@ interface AdminChatContextValue {
   uploadAttachment: (file: File) => Promise<AdminChatAttachment>;
   sendTyping: (roomId: string, isTyping: boolean) => void;
   playNotificationSound: () => void;
-  testNotificationAlert: () => void;
+  testNotificationAlert: () => Promise<void>;
 }
 
 const AdminChatContext = createContext<AdminChatContextValue | undefined>(undefined);
 
 const NOTIFY_MODE_KEY = 'nexgen_admin_chat_notify_mode';
+const NOTIFY_APPLICATIONS_KEY = 'nexgen_admin_notify_applications';
 const SOUND_ENABLED_KEY = 'nexgen_admin_chat_sound_enabled';
 
 export function playNotificationChime() {
@@ -140,7 +158,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { currentUser, activePage, adminTab, setActivePage, setAdminTab, addToast } = useApp();
+  const { currentUser, adminTab, setActivePage, setAdminTab, triggerRealtimeSync, addToast } = useApp();
 
   const [rooms, setRooms] = useState<AdminChatRoom[]>([]);
   const [staff, setStaff] = useState<AdminChatStaffMember[]>([]);
@@ -157,11 +175,21 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
     return Notification.permission;
   });
+  const [backgroundPushActive, setBackgroundPushActive] = useState<boolean>(false);
+  const [backgroundPushError, setBackgroundPushError] = useState<string | null>(null);
+  const [isInIframe] = useState<boolean>(() => isRunningInIframe());
+  const [recentAlerts, setRecentAlerts] = useState<AdminAlertNotification[]>([]);
 
   const [notifyMode, setNotifyModeState] = useState<ChatNotifyMode>(() => {
     if (typeof window === 'undefined') return 'all';
     const saved = window.localStorage.getItem(NOTIFY_MODE_KEY);
     return saved === 'mentions' || saved === 'muted' ? saved : 'all';
+  });
+
+  const [notifyApplications, setNotifyApplicationsState] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    const saved = window.localStorage.getItem(NOTIFY_APPLICATIONS_KEY);
+    return saved !== 'false';
   });
 
   const [soundEnabled, setSoundEnabledState] = useState<boolean>(() => {
@@ -175,6 +203,19 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       window.localStorage.setItem(NOTIFY_MODE_KEY, mode);
     } catch {}
+    if (currentUserRef.current) {
+      void syncPushPreferencesOnServer({ notifyMode: mode });
+    }
+  }, []);
+
+  const setNotifyApplications = useCallback((enabled: boolean) => {
+    setNotifyApplicationsState(enabled);
+    try {
+      window.localStorage.setItem(NOTIFY_APPLICATIONS_KEY, enabled ? 'true' : 'false');
+    } catch {}
+    if (currentUserRef.current) {
+      void syncPushPreferencesOnServer({ notifyApplications: enabled });
+    }
   }, []);
 
   const setSoundEnabled = useCallback((enabled: boolean) => {
@@ -184,6 +225,21 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } catch {}
   }, []);
 
+  const pushRecentAlert = useCallback((alert: AdminAlertNotification) => {
+    setRecentAlerts(prev => {
+      const deduped = prev.filter(a => a.id !== alert.id);
+      return [alert, ...deduped].slice(0, 30);
+    });
+  }, []);
+
+  const markAllAlertsRead = useCallback(() => {
+    setRecentAlerts(prev => prev.map(a => (a.read ? a : { ...a, read: true })));
+  }, []);
+
+  const clearRecentAlerts = useCallback(() => {
+    setRecentAlerts([]);
+  }, []);
+
   // Refs to keep WebSocket event handlers always fresh without reconnecting
   const activeRoomIdRef = useRef<string | null>(activeRoomId);
   const adminTabRef = useRef(adminTab);
@@ -191,12 +247,15 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const roomsRef = useRef(rooms);
   const staffRef = useRef(staff);
   const notifyModeRef = useRef(notifyMode);
+  const notifyApplicationsRef = useRef(notifyApplications);
   const soundEnabledRef = useRef(soundEnabled);
+  const backgroundPushActiveRef = useRef(backgroundPushActive);
   const wsRef = useRef<WebSocket | null>(null);
 
   const addToastRef = useRef(addToast);
   const setActivePageRef = useRef(setActivePage);
   const setAdminTabRef = useRef(setAdminTab);
+  const triggerRealtimeSyncRef = useRef(triggerRealtimeSync);
 
   useEffect(() => { activeRoomIdRef.current = activeRoomId; }, [activeRoomId]);
   useEffect(() => { adminTabRef.current = adminTab; }, [adminTab]);
@@ -204,15 +263,18 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => { roomsRef.current = rooms; }, [rooms]);
   useEffect(() => { staffRef.current = staff; }, [staff]);
   useEffect(() => { notifyModeRef.current = notifyMode; }, [notifyMode]);
+  useEffect(() => { notifyApplicationsRef.current = notifyApplications; }, [notifyApplications]);
   useEffect(() => { soundEnabledRef.current = soundEnabled; }, [soundEnabled]);
+  useEffect(() => { backgroundPushActiveRef.current = backgroundPushActive; }, [backgroundPushActive]);
   useEffect(() => { addToastRef.current = addToast; }, [addToast]);
   useEffect(() => { setActivePageRef.current = setActivePage; }, [setActivePage]);
   useEffect(() => { setAdminTabRef.current = setAdminTab; }, [setAdminTab]);
+  useEffect(() => { triggerRealtimeSyncRef.current = triggerRealtimeSync; }, [triggerRealtimeSync]);
 
   const requestBrowserNotifications = useCallback(async (): Promise<NotificationPermission | 'unsupported'> => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setNotificationPermission('unsupported');
-      addToastRef.current('Desktop notifications are not supported in this browser.', 'info');
+      addToastRef.current('Browser notifications are not supported on this device.', 'info');
       return 'unsupported';
     }
     try {
@@ -220,15 +282,39 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setNotificationPermission(result);
       if (result === 'granted') {
         playNotificationChime();
-        addToastRef.current('Desktop chat alerts enabled! Test alert sent.', 'success');
-        try {
-          new Notification('NexGen Team Chat', {
-            body: 'Desktop notifications are active! You will receive live alerts for incoming team messages.',
-            icon: '/logo.png'
-          });
-        } catch {}
+        const subResult = await subscribeBrowserToWebPush({
+          notifyMode: notifyModeRef.current,
+          notifyApplications: notifyApplicationsRef.current
+        });
+        setBackgroundPushActive(subResult.ok);
+        setBackgroundPushError(subResult.ok ? null : subResult.reason || null);
+
+        if (subResult.ok) {
+          addToastRef.current('Background Web Push active! Notifications will arrive even when this tab is minimized or closed.', 'success');
+        } else {
+          addToastRef.current('Browser alerts allowed! (Background push unavailable in this preview frame—open in full browser tab for closed-tab push.)', 'success');
+        }
+
+        await showOsNotificationViaSwOrFallback({
+          title: 'NexGen Alerts Active',
+          body: 'You will now receive instant alerts for New Applications & Team Chat messages.',
+          url: '/admin',
+          adminTab: 'applications',
+          kind: 'system',
+          tag: 'nx_alerts_enabled',
+          onClickNavigate: () => {
+            setActivePageRef.current('admin');
+            setAdminTabRef.current('applications');
+          }
+        });
       } else if (result === 'denied') {
-        addToastRef.current('Desktop alerts are blocked in site settings. Click the padlock icon in the browser address bar to allow.', 'error');
+        setBackgroundPushActive(false);
+        addToastRef.current(
+          isRunningInIframe()
+            ? 'Notification prompt was blocked inside the preview frame. Click "Open Full Tab" to allow OS notifications.'
+            : 'Notifications are blocked in browser site settings. Click the padlock icon next to the URL to allow.',
+          'error'
+        );
       }
       return result;
     } catch {
@@ -236,25 +322,49 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
-  const testNotificationAlert = useCallback(() => {
+  const testNotificationAlert = useCallback(async () => {
     if (soundEnabledRef.current) {
       playNotificationChime();
     }
-    addToastRef.current('🔔 Test Alert: In-app chat alert sound & notification working!', 'info');
-    if (typeof window !== 'undefined' && 'Notification' in window) {
-      if (Notification.permission === 'granted') {
-        try {
-          new Notification('NexGen Team Chat · Live Test Alert', {
-            body: 'Desktop notifications are active! You will receive instant alerts for incoming team messages.',
-            icon: '/logo.png'
-          });
-        } catch {}
-      } else if (Notification.permission === 'default') {
-        requestBrowserNotifications();
-      } else if (Notification.permission === 'denied') {
-        addToastRef.current('Desktop alerts are blocked in site settings. Click the URL lock icon in your browser address bar to allow.', 'error');
+    addToastRef.current('Live Test Alert: Sound chime & notification pipeline triggered!', 'info');
+
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+
+    if (Notification.permission === 'default') {
+      await requestBrowserNotifications();
+      return;
+    }
+
+    if (Notification.permission === 'denied') {
+      addToastRef.current(
+        isRunningInIframe()
+          ? 'OS popups are blocked by preview iframe. Open in a full browser tab to enable OS push alerts.'
+          : 'OS alerts are blocked in site settings. Click the URL padlock icon to allow.',
+        'error'
+      );
+      return;
+    }
+
+    if (backgroundPushActiveRef.current) {
+      const serverRes = await sendServerTestPush();
+      if (serverRes.ok && (serverRes.sent || 0) > 0) {
+        addToastRef.current(`Background Web Push delivered to ${serverRes.sent} active browser subscription(s)!`, 'success');
+        return;
       }
     }
+
+    await showOsNotificationViaSwOrFallback({
+      title: 'NexGen Council · Live Test Alert',
+      body: 'Real-time & background alerts are active for New Applications and Team Chat messages.',
+      url: '/admin/team-chat',
+      adminTab: 'team-chat',
+      kind: 'team-chat',
+      tag: `nx_test_${Date.now()}`,
+      onClickNavigate: () => {
+        setActivePageRef.current('admin');
+        setAdminTabRef.current('team-chat');
+      }
+    });
   }, [requestBrowserNotifications]);
 
   const markRoomRead = useCallback(async (roomId: string) => {
@@ -385,20 +495,93 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => clearInterval(timer);
   }, []);
 
-  // Sync notification permission state on focus
+  // Sync notification permission state on focus & keep background Web Push registered
   useEffect(() => {
-    const syncPerm = () => {
-      if (typeof window !== 'undefined' && 'Notification' in window) {
-        setNotificationPermission(Notification.permission);
+    const syncPermAndPush = async () => {
+      if (typeof window === 'undefined' || !('Notification' in window)) return;
+      setNotificationPermission(Notification.permission);
+      if (currentUserRef.current && Notification.permission === 'granted') {
+        const res = await subscribeBrowserToWebPush({
+          notifyMode: notifyModeRef.current,
+          notifyApplications: notifyApplicationsRef.current
+        });
+        setBackgroundPushActive(res.ok);
+        setBackgroundPushError(res.ok ? null : res.reason || null);
       }
     };
-    window.addEventListener('focus', syncPerm);
-    return () => window.removeEventListener('focus', syncPerm);
+    window.addEventListener('focus', syncPermAndPush);
+    return () => window.removeEventListener('focus', syncPermAndPush);
   }, []);
 
-  // Persistent Admin Chat WebSocket + Bootstrap lifecycle
+  // Register Push Service Worker & auto-subscribe on login if permission is already granted
   useEffect(() => {
-    if (!currentUser || activePage !== 'admin') {
+    if (!currentUser) {
+      setBackgroundPushActive(false);
+      setBackgroundPushError(null);
+      setRecentAlerts([]);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      await registerPushServiceWorker();
+      if (cancelled) return;
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        const res = await subscribeBrowserToWebPush({
+          notifyMode: notifyModeRef.current,
+          notifyApplications: notifyApplicationsRef.current
+        });
+        if (!cancelled) {
+          setBackgroundPushActive(res.ok);
+          setBackgroundPushError(res.ok ? null : res.reason || null);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id]);
+
+  // Listen to Service Worker click routing & resubscription requests
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const payload = event.data;
+      if (!payload || typeof payload !== 'object') return;
+
+      if (payload.type === 'NEXGEN_NOTIFICATION_CLICK') {
+        if (!currentUserRef.current) return;
+        setActivePageRef.current('admin');
+        if (payload.adminTab) {
+          setAdminTabRef.current(payload.adminTab as any);
+        }
+        if (payload.roomId) {
+          void selectRoomRef.current(String(payload.roomId));
+        }
+        void triggerRealtimeSyncRef.current(false);
+      } else if (payload.type === 'NEXGEN_PUSH_RESUBSCRIBE') {
+        if (currentUserRef.current && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          void subscribeBrowserToWebPush({
+            notifyMode: notifyModeRef.current,
+            notifyApplications: notifyApplicationsRef.current
+          }).then(res => {
+            setBackgroundPushActive(res.ok);
+            setBackgroundPushError(res.ok ? null : res.reason || null);
+          });
+        }
+      }
+    };
+
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+    };
+  }, []);
+
+  // Persistent Admin Chat & Application Alerts WebSocket lifecycle (stays active across all pages when logged in)
+  useEffect(() => {
+    if (!currentUser) {
       setRooms([]);
       setStaff([]);
       setOnlineUserIds([]);
@@ -451,6 +634,18 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ? `Sent ${message.attachments.length} attachment${message.attachments.length > 1 ? 's' : ''}`
         : 'New message';
 
+      const title = isDm ? `Direct Message · ${message.senderName}` : `${message.senderName} in ${roomLabel}`;
+      pushRecentAlert({
+        id: `chat_${message.id}`,
+        kind: 'team-chat',
+        title,
+        body: preview,
+        adminTab: 'team-chat',
+        roomId: message.roomId,
+        createdAt: message.createdAt || new Date().toISOString(),
+        read: false
+      });
+
       if (adminTabRef.current !== 'team-chat' || activeRoomIdRef.current !== message.roomId) {
         addToastRef.current(`${message.senderName} (${roomLabel}): ${preview}`, 'info');
       }
@@ -462,25 +657,20 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         (document.hidden || adminTabRef.current !== 'team-chat' || activeRoomIdRef.current !== message.roomId);
 
       if (shouldFireDesktop) {
-        try {
-          const title = isDm ? `Direct Message · ${message.senderName}` : `${message.senderName} in ${roomLabel}`;
-          const notif = new Notification(title, {
-            body: preview,
-            icon: '/logo.png',
-            tag: `nx_chat_${message.roomId}`
-          });
-          notif.onclick = () => {
-            try {
-              window.focus();
-            } catch {}
+        void showOsNotificationViaSwOrFallback({
+          title,
+          body: preview,
+          url: '/admin/team-chat',
+          adminTab: 'team-chat',
+          roomId: message.roomId,
+          kind: 'team-chat',
+          tag: `nx_chat_${message.roomId}`,
+          onClickNavigate: () => {
             setActivePageRef.current('admin');
             setAdminTabRef.current('team-chat');
-            selectRoomRef.current(message.roomId);
-            notif.close();
-          };
-        } catch {
-          // Ignore browser Notification constructor errors
-        }
+            void selectRoomRef.current(message.roomId);
+          }
+        });
       }
     };
 
@@ -877,6 +1067,62 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 [msg.roomId]: existing.map(m => (m.id === msg.id ? msg : m))
               };
             });
+            return;
+          }
+
+          if (data.type === 'admin:new_application') {
+            const appKind: AdminAlertNotification['kind'] =
+              data.applicationKind === 'membership' || data.applicationKind === 'program'
+                ? data.applicationKind
+                : 'volunteer';
+            const title = String(data.title || 'New Application Received');
+            const body = String(data.body || 'A new application was submitted.');
+            const targetTab = String(data.adminTab || 'applications');
+            const appId = String(data.applicationId || Date.now());
+            const referenceCode = data.referenceCode ? String(data.referenceCode) : undefined;
+            const createdAt = String(data.createdAt || new Date().toISOString());
+
+            // Refresh pending application badges immediately & notify open queue tables
+            void triggerRealtimeSyncRef.current(false);
+            try {
+              window.dispatchEvent(new CustomEvent('ng:new-application', { detail: data }));
+            } catch {}
+
+            if (!notifyApplicationsRef.current) return;
+
+            if (soundEnabledRef.current) {
+              playNotificationChime();
+            }
+
+            pushRecentAlert({
+              id: String(data.id || `app_${appKind}_${appId}`),
+              kind: appKind,
+              title,
+              body,
+              adminTab: targetTab,
+              referenceCode,
+              createdAt,
+              read: false
+            });
+
+            addToastRef.current(`${title}: ${body}`, 'info');
+
+            if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+              const targetUrl = targetTab === 'memberships' ? '/admin/memberships' : '/admin';
+              void showOsNotificationViaSwOrFallback({
+                title,
+                body,
+                url: targetUrl,
+                adminTab: targetTab,
+                kind: appKind,
+                tag: `nx_app_${appKind}_${appId}`,
+                onClickNavigate: () => {
+                  setActivePageRef.current('admin');
+                  setAdminTabRef.current(targetTab as any);
+                }
+              });
+            }
+            return;
           }
         } catch {
           // Ignore malformed payloads
@@ -975,7 +1221,7 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       setWsConnected(false);
     };
-  }, [currentUser?.id, activePage]);
+  }, [currentUser?.id]);
 
   const createRoom = useCallback(async (payload: {
     type: 'public' | 'private';
@@ -1243,10 +1489,18 @@ export const AdminChatProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     totalUnreadCount,
     typingByRoom,
     notificationPermission,
+    backgroundPushActive,
+    backgroundPushError,
+    isInIframe,
     notifyMode,
+    notifyApplications,
     soundEnabled,
+    recentAlerts,
     setNotifyMode,
+    setNotifyApplications,
     setSoundEnabled,
+    markAllAlertsRead,
+    clearRecentAlerts,
     requestBrowserNotifications,
     selectRoom,
     loadOlderMessages,

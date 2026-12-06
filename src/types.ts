@@ -1243,3 +1243,37 @@ export interface AdminAiSession {
   updatedAt: string;
   expiresAt: string;
 }
+
+// ----------------------------------------------------
+// BACKGROUND WEB PUSH & REAL-TIME ADMIN ALERTS
+// ----------------------------------------------------
+
+export interface AdminPushSubscription {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: string;
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+  notifyMode?: 'all' | 'mentions' | 'muted';
+  notifyApplications?: boolean;
+  userAgent?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminAlertNotification {
+  id: string;
+  kind: 'volunteer' | 'membership' | 'program' | 'team-chat';
+  title: string;
+  body: string;
+  adminTab: string;
+  roomId?: string;
+  referenceCode?: string;
+  createdAt: string;
+  read?: boolean;
+}
+
