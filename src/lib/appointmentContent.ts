@@ -1,4 +1,4 @@
-import { AppointmentType } from '../types.ts';
+import type { AppointmentType } from '../types.ts';
 
 export interface AppointmentBodyInput {
   appointeeName: string;

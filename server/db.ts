@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import {
+import type {
   User,
   VolunteerApplication,
   Volunteer,
@@ -65,7 +65,7 @@ import {
   AdminAiSession,
   AdminPushSubscription
 } from '../src/types.ts';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import { normalizeTid } from './paymentParser.ts';
 import { sanitizeRichHtmlServer, sanitizeSafeUrl } from '../src/lib/richText.ts';
 import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoDeleteManyByRoomId, mongoClearCollections, isMongoConnected } from './mongo.ts';

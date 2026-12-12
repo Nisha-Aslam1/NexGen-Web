@@ -1,4 +1,4 @@
-import { Program, EventRegistrationFormConfig } from '../types.ts';
+import type { Program, EventRegistrationFormConfig } from '../types.ts';
 
 export const DEFAULT_PROGRAM_REGISTRATION_FORM: EventRegistrationFormConfig = {
   enabled: true,

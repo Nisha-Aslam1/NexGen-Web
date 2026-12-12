@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import { EventCertificate, EventCertificateCategory } from '../src/types.ts';
+import type { EventCertificate, EventCertificateCategory } from '../src/types.ts';
 
 /**
  * Server-side A4 landscape certificate.

@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import { AppointmentLetter, SignatoryProfile } from '../src/types.ts';
+import type { AppointmentLetter, SignatoryProfile } from '../src/types.ts';
 import { buildAppointmentLetterContent } from '../src/lib/appointmentContent.ts';
 import { mongoGetMedia } from './mongo.ts';
 

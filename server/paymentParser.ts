@@ -1,4 +1,4 @@
-import { EmailButton, PaymentAlertRecord } from '../src/types.ts';
+import type { EmailButton, PaymentAlertRecord } from '../src/types.ts';
 
 export interface ParsedPaymentEmail {
   provider: PaymentAlertRecord['provider'];

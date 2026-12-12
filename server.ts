@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express, { Request, Response, NextFunction } from 'express';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
 import compression from 'compression';
@@ -8,10 +9,10 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { generateSecret, generateURI, verifySync } from 'otplib';
 import QRCode from 'qrcode';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import { createServer as createViteServer } from 'vite';
 import { db } from './server/db.ts';
-import {
+import type {
   Role,
   EventRegistrationStatus,
   EventCertificateCategory,
@@ -37,7 +38,7 @@ import {
   recordAnalyticsEvent,
   recordVisitorHeartbeat,
   getRealtimeInsights,
-  AnalyticsRange,
+  type AnalyticsRange,
   mongoSaveMedia,
   mongoGetMedia,
   mongoDeleteMedia,
@@ -58,7 +59,7 @@ import {
 import {
   buildEntityImageBaseName,
   cleanRawFilenameStem,
-  MediaEntityType,
+  type MediaEntityType,
   resolveUniqueUploadFilename,
   slugifyImageFilename,
   syncAllEntityImageFilenames,
@@ -103,7 +104,7 @@ import {
 // android download zip packaging handled dynamically or via prebuilt assets
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
@@ -10849,8 +10850,13 @@ async function startServer() {
 
   httpServer.on('error', (err: any) => {
     if (err.code === 'EADDRINUSE') {
-      console.warn(`[Server] Port ${PORT} is already in use. Existing process will handle requests.`);
-      process.exit(0);
+      console.warn(`[Server] Port ${PORT} is currently busy, retrying in 1s...`);
+      setTimeout(() => {
+        try {
+          httpServer.close();
+        } catch {}
+        httpServer.listen(PORT, '0.0.0.0');
+      }, 1000);
     } else {
       console.error('[Server] Uncaught error event:', err);
     }
@@ -10859,6 +10865,20 @@ async function startServer() {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`NexGen Council Server + WebSocket Support running on http://0.0.0.0:${PORT}`);
   });
+
+  if (PORT !== 3000) {
+    try {
+      const secondaryServer = http.createServer(app);
+      secondaryServer.on('error', (err: any) => {
+        console.warn(`[Server] Secondary port 3000 notice: ${err.message}`);
+      });
+      secondaryServer.listen(3000, '0.0.0.0', () => {
+        console.log(`NexGen Council Server also listening on http://0.0.0.0:3000`);
+      });
+    } catch (e: any) {
+      console.warn(`[Server] Could not bind secondary port 3000: ${e.message}`);
+    }
+  }
 }
 
 startServer();

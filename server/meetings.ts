@@ -1,10 +1,11 @@
-import express, { Request, Response } from 'express';
+import express from 'express';
+import type { Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { db } from './db.ts';
 import { getSessionSecret } from './sessionSecret.ts';
-import { EventCertificate, Meeting } from '../src/types.ts';
+import type { EventCertificate, Meeting } from '../src/types.ts';
 
 export const meetingsRouter = express.Router();
 

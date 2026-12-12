@@ -2,7 +2,7 @@ import { MongoClient, Db } from 'mongodb';
 import { execSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { DatabaseSchema } from './db.ts';
+import type { DatabaseSchema } from './db.ts';
 
 let client: MongoClient | null = null;
 let dbInstance: Db | null = null;

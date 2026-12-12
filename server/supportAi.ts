@@ -1,12 +1,7 @@
-import {
-  GoogleGenAI,
-  FunctionDeclaration,
-  Type,
-  Content,
-  GenerateContentResponse
-} from '@google/genai';
+import { GoogleGenAI, Type, GenerateContentResponse } from '@google/genai';
+import type { FunctionDeclaration, Content } from '@google/genai';
 import { db, readDirectEnvFile } from './db.ts';
-import { ContactMessage, SupportChatMessage } from '../src/types.ts';
+import type { ContactMessage, SupportChatMessage } from '../src/types.ts';
 import { stripRichTextToPlain } from '../src/lib/richText.ts';
 
 export const SUPPORT_AI_MODEL = 'gemini-4-hydrogen';

@@ -1,8 +1,10 @@
 import crypto from 'crypto';
-import { FunctionDeclaration, Type, Content, GenerateContentResponse } from '@google/genai';
+import { Type, GenerateContentResponse } from '@google/genai';
+import type { FunctionDeclaration, Content } from '@google/genai';
 import { db } from './db.ts';
 import { listAdminDrafts, publishAdminDraft } from './drafts.ts';
-import { getRealtimeInsights, getMongoStatus, AnalyticsRange } from './mongo.ts';
+import { getRealtimeInsights, getMongoStatus } from './mongo.ts';
+import type { AnalyticsRange } from './mongo.ts';
 import { sendCouncilEmail, parseRecipientList } from './email.ts';
 import { getGeminiClient, SUPPORT_AI_MODEL } from './supportAi.ts';
 import { sanitizeRichHtmlServer } from '../src/lib/richText.ts';
