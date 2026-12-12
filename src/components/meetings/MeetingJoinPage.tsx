@@ -59,10 +59,14 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
   const [isJoining, setIsJoining] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
+  const [guestKeyParam, setGuestKeyParam] = useState('');
+
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const passParam = params.get('pass') || '';
+      const guestParam = params.get('guest') || params.get('guestKey') || '';
+      if (guestParam) setGuestKeyParam(guestParam.trim());
       const storedPass = sessionStorage.getItem('nexgen_event_pass_prefill') || '';
       if (storedPass) sessionStorage.removeItem('nexgen_event_pass_prefill');
       const initialPass = (passParam || storedPass).trim().toUpperCase();
@@ -91,7 +95,8 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
         const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
         const token = getInMemoryAuthToken();
         if (token) headers['Authorization'] = `Bearer ${token}`;
-        const res = await fetch(`/api/meetings/${encodeURIComponent(meetingCode)}`, {
+        const qs = guestKeyParam ? `?guest=${encodeURIComponent(guestKeyParam)}` : '';
+        const res = await fetch(`/api/meetings/${encodeURIComponent(meetingCode)}${qs}`, {
           headers,
           credentials: 'include'
         });
@@ -213,6 +218,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
           displayName: displayName.trim(),
           email: guestEmail.trim(),
           password,
+          ...(guestKeyParam ? { guestKey: guestKeyParam } : {}),
           ...(eventPassCode.trim() ? { eventPassCode: eventPassCode.trim().toUpperCase() } : {}),
           ...(savedGuestId ? { participantId: savedGuestId } : {})
         })
@@ -480,6 +486,18 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
                 {(meeting.minAttendanceMinutes ?? 5) > 0
                   ? `(minimum ${meeting.minAttendanceMinutes ?? 5} min session time required).`
                   : '(issued upon joining).'}
+              </p>
+            </div>
+          )}
+
+          {(meeting?.isGuestBypass || guestKeyParam) && (
+            <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-1 text-emerald-200">
+              <div className="flex items-center gap-2 font-bold text-emerald-300">
+                <UserCheck className="w-4 h-4 shrink-0" />
+                <span>VIP Guest Speaker / Host Pass Active</span>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Room password and event registration requirements have been automatically bypassed for your session.
               </p>
             </div>
           )}

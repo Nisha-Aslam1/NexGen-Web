@@ -325,12 +325,42 @@ export const AdminMeetings: React.FC = () => {
     return `${origin}/meeting/${roomSlug}`;
   };
 
+  const getGuestInviteUrl = (roomSlug: string, guestKey?: string) => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://nexgencouncil.bond';
+    return `${origin}/meeting/${roomSlug}${guestKey ? `?guest=${guestKey}` : ''}`;
+  };
+
   const handleCopyLink = (meetingCode: string) => {
     const url = getInviteUrl(meetingCode);
     navigator.clipboard.writeText(url);
     setCopiedCode(meetingCode);
     addToast(`Invite link copied: ${url}`, 'success');
     setTimeout(() => setCopiedCode(null), 3000);
+  };
+
+  const handleCopyGuestLink = (m: Meeting) => {
+    const url = getGuestInviteUrl(m.meetingCode, m.guestInviteKey);
+    navigator.clipboard.writeText(url);
+    setCopiedCode(`guest_${m.meetingCode}`);
+    addToast(`Guest Speaker Invite Pass Link copied for ${m.title}!`, 'success');
+    setTimeout(() => setCopiedCode(null), 3000);
+  };
+
+  const handleRegenerateGuestKey = async (m: Meeting) => {
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+      const res = await fetch(`/api/meetings/${m.id}/regenerate-guest-key`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to regenerate guest key');
+      addToast('New secure guest speaker invite key generated!', 'success');
+      fetchMeetings();
+    } catch (err: any) {
+      addToast(err.message || 'Error regenerating guest key', 'error');
+    }
   };
 
   const handleJoinAsHost = (e: React.MouseEvent, meetingCode: string) => {
@@ -986,6 +1016,20 @@ export const AdminMeetings: React.FC = () => {
 
                     <button
                       type="button"
+                      onClick={() => handleCopyGuestLink(m)}
+                      className="min-h-[40px] px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      title="Copy Guest Speaker Bypass Link"
+                    >
+                      {copiedCode === `guest_${m.meetingCode}` ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
+                      )}
+                      <span>{copiedCode === `guest_${m.meetingCode}` ? 'Copied' : 'Guest Pass'}</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => handleToggleLock(m)}
                       className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border text-xs cursor-pointer ${
                         m.isLocked
@@ -1118,23 +1162,54 @@ export const AdminMeetings: React.FC = () => {
 
                       <td className="px-6 py-4">
                         <div className="text-xs font-mono font-semibold text-slate-800">{m.meetingCode}</div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyLink(m.meetingCode)}
-                          className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          {copiedCode === m.meetingCode ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              <span className="text-emerald-700">Copied Invite Link</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy Invite Link</span>
-                            </>
-                          )}
-                        </button>
+                        <div className="flex flex-col gap-1.5 mt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyLink(m.meetingCode)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap w-fit"
+                          >
+                            {copiedCode === m.meetingCode ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                <span className="text-emerald-700">Copied Invite Link</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Copy Invite Link</span>
+                              </>
+                            )}
+                          </button>
+
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyGuestLink(m)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-[11px] font-semibold transition-colors cursor-pointer"
+                              title="Guest Speaker bypasses password, registration & lobby (e.g. Prof. Shazia Waheed)"
+                            >
+                              {copiedCode === `guest_${m.meetingCode}` ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                  <span>Copied Guest Pass</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ShieldCheck className="w-3 h-3 text-amber-600" />
+                                  <span>Copy Guest Pass Link</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRegenerateGuestKey(m)}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-medium cursor-pointer"
+                              title="Regenerate secure guest speaker key"
+                            >
+                              New Key
+                            </button>
+                          </div>
+                        </div>
                       </td>
 
                       <td className="px-6 py-4 whitespace-nowrap">

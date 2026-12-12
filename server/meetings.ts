@@ -671,14 +671,28 @@ meetingsRouter.post('/meetings', (req: Request, res: Response) => {
 // 3. GET /api/meetings/:code - Direct invite-link room lookup (never lists rooms)
 meetingsRouter.get('/meetings/:code', (req: Request, res: Response) => {
   const code = req.params.code;
+  const guestKey = String(req.query.guest || req.query.guestKey || '').trim();
   const meeting = db.getMeetingByCode(code);
 
   if (!meeting) {
     return res.status(404).json({ error: 'Private meeting not found. Please verify your invitation link.' });
   }
 
+  const user = (req as any).user;
+  const isHost = !!user && isMeetingModerator(user, meeting);
+  const isStaff = !!user && isAuthenticatedStaff(user);
+  const isValidGuestKey = Boolean(guestKey && meeting.guestInviteKey && guestKey === meeting.guestInviteKey);
+
+  const publicMtg = toPublicMeeting(meeting);
+  if (isHost || isStaff || isValidGuestKey) {
+    (publicMtg as any).guestInviteKey = meeting.guestInviteKey;
+    if (isValidGuestKey) {
+      (publicMtg as any).isGuestBypass = true;
+    }
+  }
+
   res.json({
-    meeting: toPublicMeeting(meeting),
+    meeting: publicMtg,
     jitsiDomain: JITSI_DOMAIN
   });
 });
@@ -825,6 +839,32 @@ meetingsRouter.delete('/meetings/:id', (req: Request, res: Response) => {
   });
 });
 
+// 5b. POST /api/meetings/:id/regenerate-guest-key - Regenerate secure guest speaker invite key
+meetingsRouter.post('/meetings/:id/regenerate-guest-key', (req: Request, res: Response) => {
+  const user = (req as any).user;
+  if (!user) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+  const id = req.params.id;
+  const meeting = db.getMeetingById(id);
+  if (!meeting) {
+    return res.status(404).json({ error: 'Meeting not found' });
+  }
+  if (!isMeetingModerator(user, meeting)) {
+    return res.status(403).json({ error: 'Only the meeting host or administrator can regenerate guest keys.' });
+  }
+  const updated = db.updateMeeting(id, { regenerateGuestKey: true });
+  if (!updated) {
+    return res.status(500).json({ error: 'Failed to regenerate guest key' });
+  }
+  res.json({
+    message: 'Guest speaker invite key regenerated successfully',
+    meeting: toPublicMeeting(updated),
+    guestInviteKey: updated.guestInviteKey,
+    guestInviteUrl: `${typeof window !== 'undefined' ? window.location.origin : 'https://nexgencouncil.bond'}/meeting/${updated.meetingCode}?guest=${updated.guestInviteKey}`
+  });
+});
+
 // 6. POST /api/meetings/:code/join - Join private meeting verification & Jitsi room config
 meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
   const code = req.params.code;
@@ -841,7 +881,12 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
   const user = (req as any).user;
   const dbUser = user?.userId ? db.getUserById(user.userId) : null;
   const isHost = !!user && isMeetingModerator(user, meeting);
-  const canBypassAccessGates = isHost || (!!user && isAuthenticatedStaff(user));
+  const { password, displayName, email, participantId, eventPassCode, guestKey: bodyGuestKey } = req.body || {};
+  const queryGuestKey = String(req.query.guest || req.query.guestKey || '').trim();
+  const providedGuestKey = (bodyGuestKey || queryGuestKey).trim();
+  const isValidGuestKey = Boolean(providedGuestKey && meeting.guestInviteKey && providedGuestKey === meeting.guestInviteKey);
+
+  const canBypassAccessGates = isHost || (!!user && isAuthenticatedStaff(user)) || isValidGuestKey;
 
   // Scheduled time check: if meeting is Scheduled and scheduledStart is in the future, non-hosts must wait
   if (!canBypassAccessGates && meeting.status === 'Scheduled' && meeting.scheduledStart) {
@@ -858,7 +903,7 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
     }
   }
 
-  const { password, displayName, email, participantId, eventPassCode } = req.body || {};
+
 
   // Verify Password / PIN for guests if required (authenticated admins/hosts/staff bypass)
   if (meeting.hasPassword && !canBypassAccessGates) {

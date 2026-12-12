@@ -952,6 +952,7 @@ export interface Meeting {
   requireEventRegistration?: boolean;
   minAttendanceMinutes?: number;
   autoIssueCertificateOnAttendance?: boolean;
+  guestInviteKey?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -7581,6 +7581,7 @@ class Database {
       startWithVideoMuted: meetingData.startWithVideoMuted !== undefined ? meetingData.startWithVideoMuted : false,
       maxParticipants,
       isLocked: false,
+      guestInviteKey: `gkey_${crypto.randomBytes(6).toString('hex')}`,
       ...(isEventLinked && linkedEvt
         ? {
             linkWithEvent: true,
@@ -7603,7 +7604,7 @@ class Database {
     return newMeeting;
   }
 
-  updateMeeting(id: string, updates: Partial<Meeting> & { password?: string }): Meeting | null {
+  updateMeeting(id: string, updates: Partial<Meeting> & { password?: string; regenerateGuestKey?: boolean }): Meeting | null {
     this.ensureMeetingArrays();
     const index = this.data.meetings!.findIndex(m => m.id === id || m.meetingCode === id);
     if (index === -1) return null;
@@ -7623,7 +7624,11 @@ class Database {
       }
     }
 
-    const { password, maxParticipants: rawUpdateMax, ...restUpdates } = updates;
+    const nextGuestKey = updates.regenerateGuestKey
+      ? `gkey_${crypto.randomBytes(6).toString('hex')}`
+      : current.guestInviteKey || `gkey_${crypto.randomBytes(6).toString('hex')}`;
+
+    const { password, regenerateGuestKey: _reg, maxParticipants: rawUpdateMax, ...restUpdates } = updates;
     let nextMaxParticipants = current.maxParticipants || 50;
     if (rawUpdateMax !== undefined) {
       const parsedMax = Number(rawUpdateMax);
@@ -7638,6 +7643,7 @@ class Database {
       maxParticipants: nextMaxParticipants,
       passwordHash,
       hasPassword,
+      guestInviteKey: nextGuestKey,
       updatedAt: new Date().toISOString()
     };
 
