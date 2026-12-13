@@ -18,6 +18,7 @@ import {
 import { EventCertificate, EventCertificateCategory } from '../../types.ts';
 import { authFetch } from '../../lib/api.ts';
 import { useApp } from '../../context/AppContext.tsx';
+import { GuestSignatureInput } from './GuestSignatureInput.tsx';
 
 interface EventCertificateModalProps {
   certificate: EventCertificate;
@@ -312,8 +313,10 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
     signatoryName: c.signatoryName || 'Minahil Imran Awan',
     signatoryTitle:
       c.signatoryTitle || 'Founder & Director, NexGen Women Empowerment & Youth Leadership Council',
+    signatorySignatureUrl: c.signatorySignatureUrl || '',
     coSignatoryName: c.coSignatoryName || '',
-    coSignatoryTitle: c.coSignatoryTitle || ''
+    coSignatoryTitle: c.coSignatoryTitle || '',
+    coSignatorySignatureUrl: c.coSignatorySignatureUrl || ''
   });
   const [draft, setDraft] = useState(buildDraft(initialCertificate));
 
@@ -348,9 +351,10 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
   const paintCertificateCanvas = async (): Promise<HTMLCanvasElement> => {
     await ensureCertificateFonts();
 
-    const [logoImg, sigImg, goldSealImg, qrImg] = await Promise.all([
+    const [logoImg, sigImg, coSigImg, goldSealImg, qrImg] = await Promise.all([
       loadImage('/logo.png'),
-      loadImage('/assets/minahil_signature.png'),
+      loadImage(cert.signatorySignatureUrl || '/assets/minahil_signature.png'),
+      cert.coSignatorySignatureUrl ? loadImage(cert.coSignatorySignatureUrl) : Promise.resolve(null),
       loadImage('/assets/nexgen_gold_seal.png'),
       loadImage(qrDataUrl || (await generateBrandedQrDataUrl(verificationUrl, 480)))
     ]);
@@ -668,16 +672,32 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
     ctx.stroke();
     ctx.textAlign = 'center';
 
-    if (cert.coSignatoryName) {
+    if (cert.coSignatoryName || coSigImg) {
+      if (coSigImg) {
+        drawContainImage(ctx, coSigImg, rightCx - 170, ruleY - 116, 340, 108);
+      }
+      const coName = cert.coSignatoryName || 'Guest Speaker';
       ctx.fillStyle = NAVY;
-      fitFont(ctx, cert.coSignatoryName, 460, 30, 22, 0, s => `700 ${s}px ${SANS}`);
-      ctx.fillText(cert.coSignatoryName, rightCx, footerBaseY - 38);
+      fitFont(ctx, coName, 460, 30, 22, 0, s => `700 ${s}px ${SANS}`);
+      ctx.fillText(coName, rightCx, footerBaseY - 38);
 
       ctx.fillStyle = MUTED;
       ctx.font = `500 21px ${SANS}`;
-      wrapCanvasLines(ctx, cert.coSignatoryTitle || 'Event Directorate', 460)
+      wrapCanvasLines(ctx, cert.coSignatoryTitle || 'Distinguished Guest Speaker', 460)
         .slice(0, 2)
         .forEach((line, idx) => ctx.fillText(line, rightCx, footerBaseY - 6 + idx * 28));
+
+      if (cert.status !== 'Revoked') {
+        ctx.fillStyle = MUTED;
+        ctx.font = `700 17px ${SANS}`;
+        drawTracked(
+          ctx,
+          `SERIAL NO: ${cert.certificateCode}   ·   ISSUED ${formattedIssuedDate.toUpperCase()}   ·   VERIFY AT NEXGENCOUNCIL.BOND/TRACK`,
+          CX,
+          1628,
+          2.2
+        );
+      }
     } else {
       ctx.fillStyle = MUTED;
       ctx.font = `700 19px ${SANS}`;
@@ -1061,26 +1081,48 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-slate-300 font-semibold mb-1">Co-Signatory (Optional)</label>
+              <label className="block text-slate-300 font-semibold mb-1">Primary Signatory Title</label>
+              <input
+                type="text"
+                value={draft.signatoryTitle}
+                onChange={e => setDraft(d => ({ ...d, signatoryTitle: e.target.value }))}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-600 text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-slate-300 font-semibold mb-1">
+                Guest Speaker / Co-Signatory Name (Optional)
+              </label>
               <input
                 type="text"
                 value={draft.coSignatoryName}
                 onChange={e => setDraft(d => ({ ...d, coSignatoryName: e.target.value }))}
-                placeholder="Leave blank for Serial Registry block"
+                placeholder="e.g. Prof. Shazia Waheed (blank = Serial block)"
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-600 text-white"
               />
             </div>
-            <div className="flex items-end">
-              <button
-                type="submit"
-                disabled={savingEdit}
-                className="w-full py-1.5 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>{savingEdit ? 'Saving...' : 'Save Changes'}</span>
-              </button>
+            <div>
+              <label className="block text-slate-300 font-semibold mb-1">
+                Guest Speaker Title / Designation
+              </label>
+              <input
+                type="text"
+                value={draft.coSignatoryTitle}
+                onChange={e => setDraft(d => ({ ...d, coSignatoryTitle: e.target.value }))}
+                placeholder="e.g. Keynote Speaker & Mentor"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-600 text-white"
+              />
             </div>
-            <div className="sm:col-span-2 lg:col-span-4">
+            <div className="sm:col-span-2 lg:col-span-4 bg-slate-900/60 border border-slate-700 rounded-xl p-3">
+              <GuestSignatureInput
+                dark
+                label="Guest Speaker / Co-Signatory Signature (2nd Signature)"
+                value={draft.coSignatorySignatureUrl}
+                onChange={url => setDraft(d => ({ ...d, coSignatorySignatureUrl: url }))}
+                suggestedName={draft.coSignatoryName || cert.eventTitle || 'guest-speaker'}
+              />
+            </div>
+            <div className="sm:col-span-2 lg:col-span-3">
               <label className="block text-slate-300 font-semibold mb-1">Citation Text</label>
               <textarea
                 rows={2}
@@ -1088,6 +1130,16 @@ export const EventCertificateModal: React.FC<EventCertificateModalProps> = ({
                 onChange={e => setDraft(d => ({ ...d, citationText: e.target.value }))}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-600 text-white"
               />
+            </div>
+            <div className="flex items-end">
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="w-full py-2 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingEdit ? 'Saving...' : 'Save Changes'}</span>
+              </button>
             </div>
           </form>
         )}

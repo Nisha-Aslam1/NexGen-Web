@@ -410,8 +410,10 @@ export interface EventCertificate {
   citationText?: string;
   signatoryName: string;
   signatoryTitle: string;
+  signatorySignatureUrl?: string;
   coSignatoryName?: string;
   coSignatoryTitle?: string;
+  coSignatorySignatureUrl?: string;
   issuedBy?: string;
   issuedByName?: string;
   issuedAt: string;
@@ -587,6 +589,9 @@ export interface EventItem {
   autoIssueCertificate?: boolean;
   certificateDefaultType?: EventCertificateCategory;
   certificateDefaultRole?: string;
+  certificateGuestSpeakerName?: string;
+  certificateGuestSpeakerTitle?: string;
+  certificateGuestSpeakerSignatureUrl?: string;
   registrationForm?: EventRegistrationFormConfig;
   createdBy?: string;
   createdByName?: string;

@@ -4330,6 +4330,17 @@ class Database {
     if (typeof out.certificateDefaultRole === 'string') {
       out.certificateDefaultRole = out.certificateDefaultRole.trim().slice(0, 80);
     }
+    if (typeof out.certificateGuestSpeakerName === 'string') {
+      out.certificateGuestSpeakerName = out.certificateGuestSpeakerName.trim().slice(0, 100);
+    }
+    if (typeof out.certificateGuestSpeakerTitle === 'string') {
+      out.certificateGuestSpeakerTitle = out.certificateGuestSpeakerTitle.trim().slice(0, 140);
+    }
+    if (out.certificateGuestSpeakerSignatureUrl !== undefined) {
+      out.certificateGuestSpeakerSignatureUrl = this.sanitizeCertificateSignatureUrl(
+        out.certificateGuestSpeakerSignatureUrl
+      );
+    }
     if (out.registrationForm !== undefined) {
       out.registrationForm = this.sanitizeRegistrationFormConfig(out.registrationForm);
     }
@@ -4337,6 +4348,24 @@ class Database {
       out.description = sanitizeRichHtmlServer(out.description);
     }
     return out;
+  }
+
+  public sanitizeCertificateSignatureUrl(rawVal?: unknown): string | undefined {
+    if (typeof rawVal !== 'string') return undefined;
+    const trimmed = rawVal.trim();
+    if (!trimmed) return undefined;
+    if (/^data:image\/(png|jpeg|jpg|webp)(?:;[^;,=]+=[^;,]+)*;base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+      return trimmed.length <= 2_000_000 ? trimmed : undefined;
+    }
+    if (trimmed.startsWith('uploads/') || trimmed.startsWith('assets/')) {
+      return `/${trimmed}`;
+    }
+    const safe = sanitizeSafeUrl(trimmed);
+    if (!safe) return undefined;
+    if (safe.startsWith('/') || /^https?:\/\//i.test(safe)) {
+      return safe.slice(0, 1000);
+    }
+    return undefined;
   }
 
   public sanitizeRegistrationFormConfig(raw: any): EventRegistrationFormConfig | undefined {
@@ -4829,8 +4858,10 @@ class Database {
     citationText?: string;
     signatoryName?: string;
     signatoryTitle?: string;
+    signatorySignatureUrl?: string;
     coSignatoryName?: string;
     coSignatoryTitle?: string;
+    coSignatorySignatureUrl?: string;
     issuedBy?: string;
     issuedByName?: string;
   }): { ok: boolean; certificate?: EventCertificate; alreadyExisted?: boolean; error?: string } {
@@ -4867,6 +4898,15 @@ class Database {
       'Official Delegate'
     ).trim();
 
+    const resolvedCoSignatoryName =
+      input.coSignatoryName?.trim() || evt.certificateGuestSpeakerName?.trim() || undefined;
+    const resolvedCoSignatoryTitle =
+      input.coSignatoryTitle?.trim() || evt.certificateGuestSpeakerTitle?.trim() || undefined;
+    const resolvedCoSignatorySig =
+      this.sanitizeCertificateSignatureUrl(input.coSignatorySignatureUrl) ||
+      this.sanitizeCertificateSignatureUrl(evt.certificateGuestSpeakerSignatureUrl) ||
+      undefined;
+
     const now = new Date().toISOString();
     const cert: EventCertificate = {
       id: `ecert_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
@@ -4898,8 +4938,10 @@ class Database {
       signatoryTitle: (
         input.signatoryTitle || 'Founder & Director, NexGen Women Empowerment & Youth Leadership Council'
       ).trim(),
-      coSignatoryName: input.coSignatoryName?.trim() || undefined,
-      coSignatoryTitle: input.coSignatoryTitle?.trim() || undefined,
+      signatorySignatureUrl: this.sanitizeCertificateSignatureUrl(input.signatorySignatureUrl),
+      coSignatoryName: resolvedCoSignatoryName,
+      coSignatoryTitle: resolvedCoSignatoryTitle,
+      coSignatorySignatureUrl: resolvedCoSignatorySig,
       issuedBy: input.issuedBy || 'system',
       issuedByName: input.issuedByName || 'Council Secretariat',
       issuedAt: now,
@@ -4924,8 +4966,10 @@ class Database {
       citationText?: string;
       signatoryName?: string;
       signatoryTitle?: string;
+      signatorySignatureUrl?: string;
       coSignatoryName?: string;
       coSignatoryTitle?: string;
+      coSignatorySignatureUrl?: string;
       issuedBy?: string;
       issuedByName?: string;
     } = {}
@@ -4966,8 +5010,10 @@ class Database {
         citationText: opts.citationText,
         signatoryName: opts.signatoryName,
         signatoryTitle: opts.signatoryTitle,
+        signatorySignatureUrl: opts.signatorySignatureUrl,
         coSignatoryName: opts.coSignatoryName,
         coSignatoryTitle: opts.coSignatoryTitle,
+        coSignatorySignatureUrl: opts.coSignatorySignatureUrl,
         issuedBy: opts.issuedBy,
         issuedByName: opts.issuedByName
       });
@@ -4994,8 +5040,10 @@ class Database {
         | 'citationText'
         | 'signatoryName'
         | 'signatoryTitle'
+        | 'signatorySignatureUrl'
         | 'coSignatoryName'
         | 'coSignatoryTitle'
+        | 'coSignatorySignatureUrl'
       >
     >
   ): EventCertificate | null {
@@ -5005,9 +5053,30 @@ class Database {
     if (idx === -1) return null;
 
     const current = list[idx];
+    const cleanUpdates: Partial<EventCertificate> = { ...updates };
+
+    if (updates.signatorySignatureUrl !== undefined) {
+      cleanUpdates.signatorySignatureUrl =
+        updates.signatorySignatureUrl === ''
+          ? undefined
+          : this.sanitizeCertificateSignatureUrl(updates.signatorySignatureUrl);
+    }
+    if (updates.coSignatoryName !== undefined) {
+      cleanUpdates.coSignatoryName = updates.coSignatoryName.trim() || undefined;
+    }
+    if (updates.coSignatoryTitle !== undefined) {
+      cleanUpdates.coSignatoryTitle = updates.coSignatoryTitle.trim() || undefined;
+    }
+    if (updates.coSignatorySignatureUrl !== undefined) {
+      cleanUpdates.coSignatorySignatureUrl =
+        updates.coSignatorySignatureUrl === ''
+          ? undefined
+          : this.sanitizeCertificateSignatureUrl(updates.coSignatorySignatureUrl);
+    }
+
     const updated: EventCertificate = {
       ...current,
-      ...updates,
+      ...cleanUpdates,
       recipientName:
         typeof updates.recipientName === 'string' && updates.recipientName.trim()
           ? updates.recipientName.trim()
@@ -5019,6 +5088,55 @@ class Database {
     this.save();
     mongoUpsert('eventCertificates', updated.id, updated).catch(() => {});
     return updated;
+  }
+
+  applyEventCoSignatoryToCertificates(
+    eventId: string,
+    coSignatory: {
+      coSignatoryName?: string;
+      coSignatoryTitle?: string;
+      coSignatorySignatureUrl?: string;
+    }
+  ): { ok: boolean; updatedCount: number; error?: string } {
+    this.ensureMeetingArrays();
+    const evt = this.getEventBySlug(eventId);
+    if (!evt) {
+      return { ok: false, updatedCount: 0, error: 'Event not found.' };
+    }
+
+    const cleanName = typeof coSignatory.coSignatoryName === 'string'
+      ? coSignatory.coSignatoryName.trim() || undefined
+      : undefined;
+    const cleanTitle = typeof coSignatory.coSignatoryTitle === 'string'
+      ? coSignatory.coSignatoryTitle.trim() || undefined
+      : undefined;
+    const cleanSig = coSignatory.coSignatorySignatureUrl === ''
+      ? undefined
+      : this.sanitizeCertificateSignatureUrl(coSignatory.coSignatorySignatureUrl);
+
+    const now = new Date().toISOString();
+    const list = this.data.eventCertificates || [];
+    let updatedCount = 0;
+
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].eventId === evt.id) {
+        const nextCert: EventCertificate = {
+          ...list[i],
+          coSignatoryName: cleanName,
+          coSignatoryTitle: cleanTitle,
+          coSignatorySignatureUrl: cleanSig,
+          updatedAt: now
+        };
+        list[i] = nextCert;
+        updatedCount++;
+        mongoUpsert('eventCertificates', nextCert.id, nextCert).catch(() => {});
+      }
+    }
+
+    if (updatedCount > 0) {
+      this.save();
+    }
+    return { ok: true, updatedCount };
   }
 
   updateEventCertificateStatus(

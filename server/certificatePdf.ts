@@ -3,6 +3,7 @@ import path from 'path';
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import type { EventCertificate, EventCertificateCategory } from '../src/types.ts';
+import { mongoGetMedia } from './mongo.ts';
 
 /**
  * Server-side A4 landscape certificate.
@@ -91,6 +92,17 @@ function getCertificateSubtitle(cat: EventCertificateCategory): string {
 }
 
 /* ───────────────────────── assets ───────────────────────── */
+function detectImageFormat(buffer: Buffer): 'PNG' | 'JPEG' | null {
+  if (buffer.length < 8) return null;
+  if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47) {
+    return 'PNG';
+  }
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'JPEG';
+  }
+  return null;
+}
+
 function loadPublicAssetDataUrl(relPath: string): string | null {
   const candidates = [path.join(process.cwd(), 'public', relPath), path.join(process.cwd(), 'dist', relPath)];
   for (const p of candidates) {
@@ -103,6 +115,97 @@ function loadPublicAssetDataUrl(relPath: string): string | null {
     }
   }
   return null;
+}
+
+async function loadSignatureAsset(rawUrl?: string): Promise<{ dataUrl: string; format: 'PNG' | 'JPEG' } | null> {
+  if (!rawUrl || !rawUrl.trim()) return null;
+  const trimmed = rawUrl.trim();
+
+  if (/^data:image\/png(?:;[^;,=]+=[^;,]+)*;base64,/i.test(trimmed)) {
+    return { dataUrl: trimmed, format: 'PNG' };
+  }
+  if (/^data:image\/(?:jpeg|jpg)(?:;[^;,=]+=[^;,]+)*;base64,/i.test(trimmed)) {
+    return { dataUrl: trimmed, format: 'JPEG' };
+  }
+
+  if (trimmed.startsWith('/uploads/') || trimmed.startsWith('uploads/')) {
+    const safeName = path.basename(trimmed);
+    const candidates = [
+      path.join(process.cwd(), 'public', 'uploads', safeName),
+      path.join(process.cwd(), 'data', 'uploads', safeName)
+    ];
+    for (const p of candidates) {
+      try {
+        if (fs.existsSync(p)) {
+          const buf = fs.readFileSync(p);
+          const fmt = detectImageFormat(buf);
+          if (fmt) {
+            const mime = fmt === 'PNG' ? 'image/png' : 'image/jpeg';
+            return { dataUrl: `data:${mime};base64,${buf.toString('base64')}`, format: fmt };
+          }
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      const media = await mongoGetMedia(safeName);
+      if (media?.dataUrl) {
+        if (/^data:image\/png/i.test(media.dataUrl)) return { dataUrl: media.dataUrl, format: 'PNG' };
+        if (/^data:image\/(?:jpeg|jpg)/i.test(media.dataUrl)) return { dataUrl: media.dataUrl, format: 'JPEG' };
+      }
+    } catch {
+      /* ignore */
+    }
+    return null;
+  }
+
+  if (trimmed.startsWith('/assets/') || trimmed.startsWith('assets/')) {
+    const rel = trimmed.replace(/^\/+/, '');
+    const assetData = loadPublicAssetDataUrl(rel);
+    if (assetData) return { dataUrl: assetData, format: 'PNG' };
+    return null;
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const resp = await fetch(trimmed, { signal: AbortSignal.timeout(4500) });
+      if (resp.ok) {
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const fmt = detectImageFormat(buf);
+        if (fmt) {
+          const mime = fmt === 'PNG' ? 'image/png' : 'image/jpeg';
+          return { dataUrl: `data:${mime};base64,${buf.toString('base64')}`, format: fmt };
+        }
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  return null;
+}
+
+function drawContainPdfImage(
+  doc: jsPDF,
+  asset: { dataUrl: string; format: 'PNG' | 'JPEG' },
+  x: number,
+  y: number,
+  w: number,
+  h: number
+) {
+  try {
+    const props = doc.getImageProperties(asset.dataUrl);
+    const imgRatio = (props.width || 1) / (props.height || 1);
+    const boxRatio = w / h;
+    let dw = w;
+    let dh = h;
+    if (imgRatio > boxRatio) dh = w / imgRatio;
+    else dw = h * imgRatio;
+    doc.addImage(asset.dataUrl, asset.format, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh, undefined, 'FAST');
+  } catch {
+    /* ignore broken image */
+  }
 }
 
 const FONT_DIRS = [
@@ -217,7 +320,13 @@ export async function generateEventCertificatePdfBuffer(params: {
   });
 
   const logo = loadPublicAssetDataUrl('logo.png');
-  const signature = loadPublicAssetDataUrl(path.join('assets', 'minahil_signature.png'));
+  const defaultSignature = loadPublicAssetDataUrl(path.join('assets', 'minahil_signature.png'));
+  const [primarySignature, coSignature] = await Promise.all([
+    loadSignatureAsset(certificate.signatorySignatureUrl),
+    loadSignatureAsset(certificate.coSignatorySignatureUrl)
+  ]);
+  const resolvedPrimarySignature =
+    primarySignature || (defaultSignature ? { dataUrl: defaultSignature, format: 'PNG' as const } : null);
   const goldSeal = loadPublicAssetDataUrl(path.join('assets', 'nexgen_gold_seal.png'));
 
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4', compress: true });
@@ -431,7 +540,9 @@ export async function generateEventCertificatePdfBuffer(params: {
   const ruleHalf = M(230);
 
   // Left – signatory
-  if (signature) doc.addImage(signature, 'PNG', leftCx - M(170), M(ruleY - 116), M(340), M(108), undefined, 'FAST');
+  if (resolvedPrimarySignature) {
+    drawContainPdfImage(doc, resolvedPrimarySignature, leftCx - M(170), M(ruleY - 116), M(340), M(108));
+  }
   doc.setDrawColor(...NAVY);
   doc.setLineWidth(M(3));
   doc.line(leftCx - ruleHalf, M(ruleY), leftCx + ruleHalf, M(ruleY));
@@ -512,16 +623,33 @@ export async function generateEventCertificatePdfBuffer(params: {
   doc.setLineWidth(M(3));
   doc.line(rightCx - ruleHalf, M(ruleY), rightCx + ruleHalf, M(ruleY));
 
-  if (certificate.coSignatoryName) {
-    const coName = sanitizePdfText(certificate.coSignatoryName);
+  if (certificate.coSignatoryName || coSignature) {
+    if (coSignature) {
+      drawContainPdfImage(doc, coSignature, rightCx - M(170), M(ruleY - 116), M(340), M(108));
+    }
+    const coName = sanitizePdfText(certificate.coSignatoryName || 'Guest Speaker');
     font(SANS, 'bold', 30, NAVY);
     fitFont(doc, coName, M(460), 30, 22);
     doc.text(coName, rightCx, M(footerBase - 38), { align: 'center' });
 
     font(SANS, 'normal', 21, MUTED);
-    (doc.splitTextToSize(sanitizePdfText(certificate.coSignatoryTitle || 'Event Directorate'), M(460)) as string[])
+    (doc.splitTextToSize(
+      sanitizePdfText(certificate.coSignatoryTitle || 'Distinguished Guest Speaker'),
+      M(460)
+    ) as string[])
       .slice(0, 2)
       .forEach((line, i) => doc.text(line, rightCx, M(footerBase - 6 + i * 28), { align: 'center' }));
+
+    if (certificate.status !== 'Revoked') {
+      font(SANS, 'bold', 17, MUTED);
+      drawTracked(
+        doc,
+        `SERIAL NO: ${sanitizePdfText(certificate.certificateCode)}   -   ISSUED ${issuedDate.toUpperCase()}   -   VERIFY AT NEXGENCOUNCIL.BOND/TRACK`,
+        CX,
+        M(1628),
+        M(2.2)
+      );
+    }
   } else {
     font(SANS, 'bold', 19, MUTED);
     drawTracked(doc, 'CERTIFICATE SERIAL NO.', rightCx, M(ruleY - 26), M(4));

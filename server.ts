@@ -4640,6 +4640,9 @@ app.post('/api/events', requireAuth(['ADMIN', 'CONTENT_MANAGER', 'EVENT_COORDINA
     autoIssueCertificate: Boolean(body.autoIssueCertificate),
     certificateDefaultType: body.certificateDefaultType || 'Participation',
     certificateDefaultRole: typeof body.certificateDefaultRole === 'string' ? body.certificateDefaultRole.trim().slice(0, 80) : undefined,
+    certificateGuestSpeakerName: typeof body.certificateGuestSpeakerName === 'string' ? body.certificateGuestSpeakerName.trim().slice(0, 100) : undefined,
+    certificateGuestSpeakerTitle: typeof body.certificateGuestSpeakerTitle === 'string' ? body.certificateGuestSpeakerTitle.trim().slice(0, 140) : undefined,
+    certificateGuestSpeakerSignatureUrl: typeof body.certificateGuestSpeakerSignatureUrl === 'string' ? body.certificateGuestSpeakerSignatureUrl.trim() : undefined,
     registrationForm: body.registrationForm || undefined,
     createdBy: user.userId,
     createdByName: user.name,
@@ -4892,8 +4895,10 @@ app.post(
       citationText: typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 500) : undefined,
       signatoryName: typeof body.signatoryName === 'string' ? body.signatoryName.trim().slice(0, 100) : undefined,
       signatoryTitle: typeof body.signatoryTitle === 'string' ? body.signatoryTitle.trim().slice(0, 140) : undefined,
+      signatorySignatureUrl: typeof body.signatorySignatureUrl === 'string' ? body.signatorySignatureUrl.trim() : undefined,
       coSignatoryName: typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : undefined,
       coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined,
+      coSignatorySignatureUrl: typeof body.coSignatorySignatureUrl === 'string' ? body.coSignatorySignatureUrl.trim() : undefined,
       issuedBy: user.userId,
       issuedByName: user.name
     });
@@ -4942,8 +4947,10 @@ app.post(
       citationText: typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 500) : undefined,
       signatoryName: typeof body.signatoryName === 'string' ? body.signatoryName.trim().slice(0, 100) : undefined,
       signatoryTitle: typeof body.signatoryTitle === 'string' ? body.signatoryTitle.trim().slice(0, 140) : undefined,
+      signatorySignatureUrl: typeof body.signatorySignatureUrl === 'string' ? body.signatorySignatureUrl.trim() : undefined,
       coSignatoryName: typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : undefined,
       coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined,
+      coSignatorySignatureUrl: typeof body.coSignatorySignatureUrl === 'string' ? body.coSignatorySignatureUrl.trim() : undefined,
       issuedBy: user.userId,
       issuedByName: user.name
     });
@@ -4967,6 +4974,50 @@ app.post(
   }
 );
 
+app.post(
+  '/api/admin/events/:eventId/certificates/apply-co-signatory',
+  requireAuth(CERT_ADMIN_ROLES),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const coSignatoryName = typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : '';
+    const coSignatoryTitle = typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : '';
+    const coSignatorySignatureUrl =
+      typeof body.coSignatorySignatureUrl === 'string' ? body.coSignatorySignatureUrl.trim() : '';
+
+    const result = db.applyEventCoSignatoryToCertificates(req.params.eventId, {
+      coSignatoryName,
+      coSignatoryTitle,
+      coSignatorySignatureUrl
+    });
+
+    if (!result.ok) {
+      return res.status(404).json({ error: result.error || 'Event not found.' });
+    }
+
+    if (body.saveAsEventDefault !== false) {
+      db.updateEvent(req.params.eventId, {
+        certificateGuestSpeakerName: coSignatoryName,
+        certificateGuestSpeakerTitle: coSignatoryTitle,
+        certificateGuestSpeakerSignatureUrl: coSignatorySignatureUrl
+      });
+    }
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'EVENT_CERTIFICATES_CO_SIGNATORY_SYNCED',
+      entityType: 'Event',
+      entityId: req.params.eventId,
+      details: `Synced Guest Speaker / Co-Signatory (${coSignatoryName || 'Cleared'}) across ${result.updatedCount} existing E-Certificate(s).`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ ok: true, updatedCount: result.updatedCount });
+  }
+);
+
 app.patch(
   '/api/admin/event-certificates/:id',
   requireAuth(CERT_ADMIN_ROLES),
@@ -4983,8 +5034,10 @@ app.patch(
       citationText: typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 500) : undefined,
       signatoryName: typeof body.signatoryName === 'string' ? body.signatoryName.trim().slice(0, 100) : undefined,
       signatoryTitle: typeof body.signatoryTitle === 'string' ? body.signatoryTitle.trim().slice(0, 140) : undefined,
+      signatorySignatureUrl: typeof body.signatorySignatureUrl === 'string' ? body.signatorySignatureUrl.trim() : undefined,
       coSignatoryName: typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : undefined,
-      coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined
+      coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined,
+      coSignatorySignatureUrl: typeof body.coSignatorySignatureUrl === 'string' ? body.coSignatorySignatureUrl.trim() : undefined
     });
     if (!updated) return res.status(404).json({ error: 'E-Certificate record not found.' });
 

@@ -42,6 +42,7 @@ import { stripRichTextToPlain } from '../../lib/richText.ts';
 import { EventFormDesignerModal } from './EventFormDesignerModal.tsx';
 import { EventRegistrationsModal } from './EventRegistrationsModal.tsx';
 import { EventCertificateModal } from '../shared/EventCertificateModal.tsx';
+import { GuestSignatureInput } from '../shared/GuestSignatureInput.tsx';
 
 const REG_STATUS_BADGE: Record<EventRegistrationStatus, string> = {
   Confirmed: 'bg-indigo-50 text-indigo-800 border-indigo-200',
@@ -89,6 +90,7 @@ export const AdminEvents: React.FC = () => {
   const [isManualCertOpen, setIsManualCertOpen] = useState(false);
   const [manualCertSaving, setManualCertSaving] = useState(false);
   const [bulkIssuingEvent, setBulkIssuingEvent] = useState(false);
+  const [applyingCoSignatory, setApplyingCoSignatory] = useState(false);
   const [manualCertDraft, setManualCertDraft] = useState({
     eventId: '',
     recipientName: '',
@@ -97,7 +99,10 @@ export const AdminEvents: React.FC = () => {
     city: '',
     certificateType: 'Participation' as EventCertificateCategory,
     roleLabel: 'Official Delegate',
-    citationText: ''
+    citationText: '',
+    coSignatoryName: '',
+    coSignatoryTitle: '',
+    coSignatorySignatureUrl: ''
   });
 
   const fetchAllRegistrations = async () => {
@@ -152,6 +157,9 @@ export const AdminEvents: React.FC = () => {
       autoIssueCertificate: false,
       certificateDefaultType: 'Participation',
       certificateDefaultRole: 'Official Delegate',
+      certificateGuestSpeakerName: '',
+      certificateGuestSpeakerTitle: '',
+      certificateGuestSpeakerSignatureUrl: '',
       status: 'Upcoming'
     });
     setIsModalOpen(true);
@@ -166,9 +174,43 @@ export const AdminEvents: React.FC = () => {
       waitlistEnabled: Boolean(evt.waitlistEnabled),
       autoIssueCertificate: Boolean(evt.autoIssueCertificate),
       certificateDefaultType: evt.certificateDefaultType || 'Participation',
-      certificateDefaultRole: evt.certificateDefaultRole || 'Official Delegate'
+      certificateDefaultRole: evt.certificateDefaultRole || 'Official Delegate',
+      certificateGuestSpeakerName: evt.certificateGuestSpeakerName || '',
+      certificateGuestSpeakerTitle: evt.certificateGuestSpeakerTitle || '',
+      certificateGuestSpeakerSignatureUrl: evt.certificateGuestSpeakerSignatureUrl || ''
     });
     setIsModalOpen(true);
+  };
+
+  const handleApplyGuestSignatoryToExisting = async () => {
+    if (!editingEvent?.id) return;
+    setApplyingCoSignatory(true);
+    try {
+      const res = await authFetch(
+        `/api/admin/events/${encodeURIComponent(editingEvent.id)}/certificates/apply-co-signatory`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            coSignatoryName: (editingEvent.certificateGuestSpeakerName || '').trim(),
+            coSignatoryTitle: (editingEvent.certificateGuestSpeakerTitle || '').trim(),
+            coSignatorySignatureUrl: (editingEvent.certificateGuestSpeakerSignatureUrl || '').trim(),
+            saveAsEventDefault: true
+          })
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not update existing certificates.');
+      addToast(
+        `Updated ${data.updatedCount || 0} existing certificate(s) for this event.`,
+        'success'
+      );
+      await Promise.all([fetchAllCertificates(), refreshData()]);
+    } catch (err: any) {
+      addToast(err.message || 'Could not sync guest speaker signature.', 'error');
+    } finally {
+      setApplyingCoSignatory(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -196,7 +238,10 @@ export const AdminEvents: React.FC = () => {
         waitlistEnabled: Boolean(editingEvent.waitlistEnabled),
         autoIssueCertificate: Boolean(editingEvent.autoIssueCertificate),
         certificateDefaultType: editingEvent.certificateDefaultType || 'Participation',
-        certificateDefaultRole: editingEvent.certificateDefaultRole || 'Official Delegate'
+        certificateDefaultRole: editingEvent.certificateDefaultRole || 'Official Delegate',
+        certificateGuestSpeakerName: (editingEvent.certificateGuestSpeakerName || '').trim(),
+        certificateGuestSpeakerTitle: (editingEvent.certificateGuestSpeakerTitle || '').trim(),
+        certificateGuestSpeakerSignatureUrl: (editingEvent.certificateGuestSpeakerSignatureUrl || '').trim()
       };
 
       const isNew = !editingEvent.id;
@@ -1011,17 +1056,21 @@ export const AdminEvents: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  setManualCertDraft(prev => ({
-                    ...prev,
-                    eventId: certEventFilter !== 'All' ? certEventFilter : events[0]?.id || '',
+                  const defaultEvtId = certEventFilter !== 'All' ? certEventFilter : events[0]?.id || '';
+                  const targetEvt = events.find(ev => ev.id === defaultEvtId);
+                  setManualCertDraft({
+                    eventId: defaultEvtId,
                     recipientName: '',
                     recipientEmail: '',
                     organization: '',
                     city: '',
-                    certificateType: 'Participation',
-                    roleLabel: 'Official Delegate',
-                    citationText: ''
-                  }));
+                    certificateType: targetEvt?.certificateDefaultType || 'Participation',
+                    roleLabel: targetEvt?.certificateDefaultRole || 'Official Delegate',
+                    citationText: '',
+                    coSignatoryName: targetEvt?.certificateGuestSpeakerName || '',
+                    coSignatoryTitle: targetEvt?.certificateGuestSpeakerTitle || '',
+                    coSignatorySignatureUrl: targetEvt?.certificateGuestSpeakerSignatureUrl || ''
+                  });
                   setIsManualCertOpen(true);
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
@@ -1553,6 +1602,86 @@ export const AdminEvents: React.FC = () => {
                     />
                   </div>
                 </div>
+
+                {/* Guest Speaker / Co-Signatory (2nd Signature) Settings */}
+                <div className="pt-3 border-t border-amber-200/80 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <span className="font-semibold text-amber-950 block">
+                        Guest Speaker Signature (2nd Signature — Optional)
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        Adds a Guest Speaker / Co-Signatory beside the Council Director signature on this event&apos;s E-Certificates.
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">Guest Speaker Name</label>
+                      <input
+                        type="text"
+                        value={editingEvent.certificateGuestSpeakerName || ''}
+                        onChange={e =>
+                          setEditingEvent({
+                            ...editingEvent,
+                            certificateGuestSpeakerName: e.target.value
+                          })
+                        }
+                        placeholder="e.g. Prof. Shazia Waheed"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 mb-1">
+                        Guest Speaker Designation / Title
+                      </label>
+                      <input
+                        type="text"
+                        value={editingEvent.certificateGuestSpeakerTitle || ''}
+                        onChange={e =>
+                          setEditingEvent({
+                            ...editingEvent,
+                            certificateGuestSpeakerTitle: e.target.value
+                          })
+                        }
+                        placeholder="e.g. Keynote Speaker & Mentor"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
+                      />
+                    </div>
+                  </div>
+
+                  <GuestSignatureInput
+                    label="Guest Speaker Signature (Upload or Draw)"
+                    value={editingEvent.certificateGuestSpeakerSignatureUrl || ''}
+                    onChange={url =>
+                      setEditingEvent(prev =>
+                        prev ? { ...prev, certificateGuestSpeakerSignatureUrl: url } : prev
+                      )
+                    }
+                    suggestedName={
+                      editingEvent.certificateGuestSpeakerName || editingEvent.slug || editingEvent.title || 'guest-speaker'
+                    }
+                  />
+
+                  {editingEvent.id && (
+                    <div className="flex items-center justify-between gap-3 pt-1">
+                      <span className="text-[11px] text-slate-500">
+                        Already issued certificates for this event?
+                      </span>
+                      <button
+                        type="button"
+                        disabled={applyingCoSignatory}
+                        onClick={handleApplyGuestSignatoryToExisting}
+                        className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {applyingCoSignatory
+                          ? 'Updating Certificates...'
+                          : 'Apply Guest Speaker to Existing Certificates'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div>
@@ -1661,7 +1790,7 @@ export const AdminEvents: React.FC = () => {
           onClick={() => setIsManualCertOpen(false)}
         >
           <div
-            className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-6 space-y-4 shadow-2xl"
+            className="bg-white rounded-2xl border border-slate-200 max-w-lg w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto my-4"
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -1684,7 +1813,17 @@ export const AdminEvents: React.FC = () => {
                 <select
                   required
                   value={manualCertDraft.eventId}
-                  onChange={e => setManualCertDraft(d => ({ ...d, eventId: e.target.value }))}
+                  onChange={e => {
+                    const nextId = e.target.value;
+                    const evt = events.find(ev => ev.id === nextId);
+                    setManualCertDraft(d => ({
+                      ...d,
+                      eventId: nextId,
+                      coSignatoryName: evt?.certificateGuestSpeakerName || '',
+                      coSignatoryTitle: evt?.certificateGuestSpeakerTitle || '',
+                      coSignatorySignatureUrl: evt?.certificateGuestSpeakerSignatureUrl || ''
+                    }));
+                  }}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
                 >
                   {events.map(ev => (
@@ -1786,6 +1925,46 @@ export const AdminEvents: React.FC = () => {
                   onChange={e => setManualCertDraft(d => ({ ...d, citationText: e.target.value }))}
                   placeholder="Leave blank to use NexGen Council's formal citation template..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-300"
+                />
+              </div>
+
+              <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2.5">
+                <span className="font-semibold text-amber-950 block">
+                  Guest Speaker / Co-Signatory (2nd Signature — Optional)
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Guest Speaker Name</label>
+                    <input
+                      type="text"
+                      value={manualCertDraft.coSignatoryName}
+                      onChange={e =>
+                        setManualCertDraft(d => ({ ...d, coSignatoryName: e.target.value }))
+                      }
+                      placeholder="e.g. Prof. Shazia Waheed"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 mb-1">Guest Speaker Title</label>
+                    <input
+                      type="text"
+                      value={manualCertDraft.coSignatoryTitle}
+                      onChange={e =>
+                        setManualCertDraft(d => ({ ...d, coSignatoryTitle: e.target.value }))
+                      }
+                      placeholder="e.g. Keynote Speaker"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white"
+                    />
+                  </div>
+                </div>
+                <GuestSignatureInput
+                  label="Guest Speaker Signature"
+                  value={manualCertDraft.coSignatorySignatureUrl}
+                  onChange={url =>
+                    setManualCertDraft(d => ({ ...d, coSignatorySignatureUrl: url }))
+                  }
+                  suggestedName={manualCertDraft.coSignatoryName || 'guest-speaker'}
                 />
               </div>
 
