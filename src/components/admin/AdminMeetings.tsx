@@ -48,6 +48,21 @@ function generateRandomRoomSlug(): string {
   return `nex-${part1}-${part2}`;
 }
 
+function toLocalDateTimeInputValue(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function localInputToIso(val?: string): string | undefined {
+  if (!val || !val.trim()) return undefined;
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return val;
+  return d.toISOString();
+}
+
 interface SwitchProps {
   checked: boolean;
   onChange: (next: boolean) => void;
@@ -225,7 +240,8 @@ export const AdminMeetings: React.FC = () => {
     linkedEventId: '',
     requireEventRegistration: true,
     minAttendanceMinutes: 5,
-    autoIssueCertificateOnAttendance: true
+    autoIssueCertificateOnAttendance: true,
+    resetToScheduled: false
   });
   const [viewingHistoryMeeting, setViewingHistoryMeeting] = useState<Meeting | null>(null);
   const [historyParticipants, setHistoryParticipants] = useState<any[]>([]);
@@ -405,8 +421,8 @@ export const AdminMeetings: React.FC = () => {
         title: formData.title.trim(),
         roomSlug: cleanSlug || undefined,
         description: formData.description.trim(),
-        scheduledStart: formData.scheduledStart || new Date().toISOString(),
-        scheduledEnd: formData.scheduledEnd || undefined,
+        scheduledStart: localInputToIso(formData.scheduledStart) || new Date().toISOString(),
+        scheduledEnd: localInputToIso(formData.scheduledEnd),
         password: formData.enablePassword ? formData.password.trim() : undefined,
         startWithAudioMuted: formData.startWithAudioMuted,
         startWithVideoMuted: formData.startWithVideoMuted,
@@ -463,7 +479,8 @@ export const AdminMeetings: React.FC = () => {
           startWithVideoMuted: false,
           waitingRoomEnabled: false,
           screenShareEnabled: true,
-          maxParticipants: 50
+          maxParticipants: 50,
+          startImmediately: true
         })
       });
 
@@ -493,6 +510,29 @@ export const AdminMeetings: React.FC = () => {
       }
     } catch {
       addToast('Error toggling lock state', 'error');
+    }
+  };
+
+  const handleStartMeetingNow = async (meeting: Meeting, openRoomAfter = true) => {
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+
+      const res = await fetch(`/api/meetings/${meeting.id}/start`, {
+        method: 'POST',
+        headers,
+        credentials: 'include'
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not start meeting');
+
+      addToast('Meeting started — Active Live now!', 'success');
+      await fetchMeetings();
+      if (openRoomAfter) {
+        setActivePage('room', meeting.meetingCode);
+      }
+    } catch (err: any) {
+      addToast(err.message || 'Error starting meeting', 'error');
     }
   };
 
@@ -533,8 +573,8 @@ export const AdminMeetings: React.FC = () => {
     setEditForm({
       title: m.title || '',
       description: m.description || '',
-      scheduledStart: m.scheduledStart ? m.scheduledStart.slice(0, 16) : '',
-      scheduledEnd: m.scheduledEnd ? m.scheduledEnd.slice(0, 16) : '',
+      scheduledStart: toLocalDateTimeInputValue(m.scheduledStart),
+      scheduledEnd: toLocalDateTimeInputValue(m.scheduledEnd),
       enablePassword: Boolean(m.hasPassword),
       password: '',
       clearPassword: false,
@@ -547,7 +587,8 @@ export const AdminMeetings: React.FC = () => {
       linkedEventId: m.linkedEventId || '',
       requireEventRegistration: m.requireEventRegistration !== false,
       minAttendanceMinutes: m.minAttendanceMinutes ?? 5,
-      autoIssueCertificateOnAttendance: m.autoIssueCertificateOnAttendance !== false
+      autoIssueCertificateOnAttendance: m.autoIssueCertificateOnAttendance !== false,
+      resetToScheduled: false
     });
   };
 
@@ -571,8 +612,8 @@ export const AdminMeetings: React.FC = () => {
       const payload: Record<string, any> = {
         title: editForm.title.trim(),
         description: editForm.description.trim(),
-        scheduledStart: editForm.scheduledStart || editingMeeting.scheduledStart,
-        scheduledEnd: editForm.scheduledEnd || undefined,
+        scheduledStart: localInputToIso(editForm.scheduledStart) || editingMeeting.scheduledStart,
+        scheduledEnd: localInputToIso(editForm.scheduledEnd),
         startWithAudioMuted: editForm.startWithAudioMuted,
         startWithVideoMuted: editForm.startWithVideoMuted,
         waitingRoomEnabled: editForm.waitingRoomEnabled,
@@ -586,6 +627,10 @@ export const AdminMeetings: React.FC = () => {
         payload.requireEventRegistration = editForm.requireEventRegistration;
         payload.minAttendanceMinutes = Math.max(0, Math.min(240, Number(editForm.minAttendanceMinutes) || 0));
         payload.autoIssueCertificateOnAttendance = editForm.autoIssueCertificateOnAttendance;
+      }
+
+      if (editForm.resetToScheduled && editingMeeting.status === 'Active') {
+        payload.status = 'Scheduled';
       }
 
       if (!editForm.enablePassword) {
@@ -990,15 +1035,37 @@ export const AdminMeetings: React.FC = () => {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {m.status !== 'Ended' && m.status !== 'Cancelled' && (
-                      <a
-                        href={`/meeting/${m.meetingCode}`}
-                        onClick={(e) => handleJoinAsHost(e, m.meetingCode)}
-                        className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-white" />
-                        <span>Join as Host</span>
-                      </a>
+                    {m.status === 'Scheduled' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => handleStartMeetingNow(m, true)}
+                          className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          title="Mark Active Live now & open room"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-white" />
+                          <span>Start Meeting</span>
+                        </button>
+                        <a
+                          href={`/meeting/${m.meetingCode}`}
+                          onClick={(e) => handleJoinAsHost(e, m.meetingCode)}
+                          className="min-h-[40px] px-3 py-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          title="Open room to check camera/mic without starting early"
+                        >
+                          <span>Check</span>
+                        </a>
+                      </>
+                    ) : (
+                      m.status !== 'Ended' && m.status !== 'Cancelled' && (
+                        <a
+                          href={`/meeting/${m.meetingCode}`}
+                          onClick={(e) => handleJoinAsHost(e, m.meetingCode)}
+                          className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-white" />
+                          <span>Join as Host</span>
+                        </a>
+                      )
                     )}
 
                     <button
@@ -1249,15 +1316,37 @@ export const AdminMeetings: React.FC = () => {
 
                       <td className="px-6 py-4 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
-                          {m.status !== 'Ended' && m.status !== 'Cancelled' && (
-                            <a
-                              href={`/meeting/${m.meetingCode}`}
-                              onClick={(e) => handleJoinAsHost(e, m.meetingCode)}
-                              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                            >
-                              <Play className="w-3 h-3 fill-white" />
-                              <span>Start / Join as Host</span>
-                            </a>
+                          {m.status === 'Scheduled' ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => handleStartMeetingNow(m, true)}
+                                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                                title="Explicitly start this scheduled meeting Live now"
+                              >
+                                <Play className="w-3 h-3 fill-white" />
+                                <span>Start Meeting</span>
+                              </button>
+                              <a
+                                href={`/meeting/${m.meetingCode}`}
+                                onClick={(e) => handleJoinAsHost(e, m.meetingCode)}
+                                className="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 text-xs font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap"
+                                title="Open room for checking/preview without setting it Live early"
+                              >
+                                <span>Check</span>
+                              </a>
+                            </>
+                          ) : (
+                            m.status !== 'Ended' && m.status !== 'Cancelled' && (
+                              <a
+                                href={`/meeting/${m.meetingCode}`}
+                                onClick={(e) => handleJoinAsHost(e, m.meetingCode)}
+                                className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <Play className="w-3 h-3 fill-white" />
+                                <span>Join as Host</span>
+                              </a>
+                            )
                           )}
 
                           <button
@@ -1650,6 +1739,9 @@ export const AdminMeetings: React.FC = () => {
                     onChange={(e) => setFormData({ ...formData, scheduledStart: e.target.value })}
                     className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    Auto-starts max 5 min before scheduled time, or on Start Meeting click.
+                  </p>
                 </div>
 
                 <div>
@@ -2133,6 +2225,9 @@ export const AdminMeetings: React.FC = () => {
                     onChange={e => setEditForm({ ...editForm, scheduledStart: e.target.value })}
                     className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    Auto-starts max 5 min before scheduled time, or on Start Meeting click.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -2146,6 +2241,20 @@ export const AdminMeetings: React.FC = () => {
                   />
                 </div>
               </div>
+
+              {editingMeeting.status === 'Active' &&
+                editForm.scheduledStart &&
+                new Date(localInputToIso(editForm.scheduledStart) || '').getTime() > Date.now() + 5 * 60 * 1000 && (
+                  <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200">
+                    <ToggleSwitchRow
+                      checked={editForm.resetToScheduled}
+                      onChange={val => setEditForm({ ...editForm, resetToScheduled: val })}
+                      label="Reset Status Back to Scheduled"
+                      description="Meeting will wait in Scheduled mode until 5 minutes before start or until you click Start Meeting."
+                      icon={<Clock className="w-4 h-4 text-amber-700" />}
+                    />
+                  </div>
+                )}
 
               <MaxParticipantsField
                 value={editForm.maxParticipants}

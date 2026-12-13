@@ -73,8 +73,28 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     const autoJoinLoggedInUser = async () => {
       setAutoJoining(true);
       try {
-        const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
         const token = authToken || getInMemoryAuthToken();
+        const getHeaders: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
+        if (token) getHeaders['Authorization'] = `Bearer ${token}`;
+
+        // Check meeting schedule first so opening an early Scheduled meeting to check never auto-activates it
+        const infoRes = await fetch(`/api/meetings/${encodeURIComponent(code)}`, {
+          headers: getHeaders,
+          credentials: 'include'
+        });
+        if (infoRes.ok) {
+          const infoData = await infoRes.json();
+          const mtg = infoData.meeting;
+          if (mtg?.status === 'Scheduled' && mtg?.scheduledStart) {
+            const startMs = new Date(mtg.scheduledStart).getTime();
+            if (!Number.isNaN(startMs) && Date.now() < startMs - 5 * 60 * 1000) {
+              if (!cancelled) setAutoJoining(false);
+              return;
+            }
+          }
+        }
+
+        const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
         if (token) headers['Authorization'] = `Bearer ${token}`;
 
         const res = await fetch(`/api/meetings/${encodeURIComponent(code)}/join`, {

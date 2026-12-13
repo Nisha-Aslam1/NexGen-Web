@@ -34,7 +34,8 @@ import {
   Clock,
   PenTool,
   Camera,
-  CircleDot
+  CircleDot,
+  Play
 } from 'lucide-react';
 import { MeetingWhiteboard, WhiteboardSnapshot } from './MeetingWhiteboard.tsx';
 import { EventCertificate } from '../../types.ts';
@@ -161,6 +162,8 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
   const [activeDrawer, setActiveDrawer] = useState<DrawerType>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [meetingSeconds, setMeetingSeconds] = useState(0);
+  const [meetingStatus, setMeetingStatus] = useState<string>(meeting?.status || 'Active');
+  const [startingMeeting, setStartingMeeting] = useState(false);
 
   // Waiting Room & Roster
   const [waitingParticipants, setWaitingParticipants] = useState<any[]>([]);
@@ -576,6 +579,9 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
         }
 
         if (data.meeting) {
+          if (data.meeting.status) {
+            setMeetingStatus(data.meeting.status);
+          }
           setIsRoomLocked(Boolean(data.meeting.isLocked));
           setIsWaitingRoomEnabled(Boolean(data.meeting.waitingRoomEnabled));
           setScreenSharingAllowed(data.meeting.screenShareEnabled !== false);
@@ -709,6 +715,9 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
                   );
                 }
                 if (payload.meeting) {
+                  if (payload.meeting.status) {
+                    setMeetingStatus(payload.meeting.status);
+                  }
                   setIsRoomLocked(Boolean(payload.meeting.isLocked));
                   setIsWaitingRoomEnabled(Boolean(payload.meeting.waitingRoomEnabled));
                   setScreenSharingAllowed(payload.meeting.screenShareEnabled !== false);
@@ -882,7 +891,13 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
                   setMaxParticipants(payload.maxParticipants);
                   setCapacityDraft(String(payload.maxParticipants));
                 }
+                if (typeof payload.status === 'string') {
+                  setMeetingStatus(payload.status);
+                }
                 if (payload.meeting) {
+                  if (payload.meeting.status) {
+                    setMeetingStatus(payload.meeting.status);
+                  }
                   setIsRoomLocked(Boolean(payload.meeting.isLocked));
                   setIsWaitingRoomEnabled(Boolean(payload.meeting.waitingRoomEnabled));
                   setScreenSharingAllowed(payload.meeting.screenShareEnabled !== false);
@@ -2035,6 +2050,25 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
     }
   };
 
+  const handleStartScheduledMeetingNow = async () => {
+    setStartingMeeting(true);
+    try {
+      const res = await fetch(`/api/meetings/${meeting.id}/start`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildControlHeaders(false)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not start meeting');
+      setMeetingStatus('Active');
+      addToast('Meeting started and is now Active Live!', 'success');
+    } catch (err: any) {
+      addToast(err.message || 'Could not start meeting.', 'error');
+    } finally {
+      setStartingMeeting(false);
+    }
+  };
+
   const handleEndMeeting = async () => {
     try {
       if (isRecordingRef.current || recordingUploadPromiseRef.current) {
@@ -2138,6 +2172,12 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
               <span className="text-emerald-400 font-sans font-semibold">
                 {isPrimaryHost ? 'Host' : currentRole === 'co-host' ? 'Co-Host' : 'Participant'}
               </span>
+              {meetingStatus === 'Scheduled' && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-300 font-sans font-semibold">Preview (Scheduled)</span>
+                </>
+              )}
               {isRoomLocked && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -2255,6 +2295,27 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Scheduled Preview Mode Banner (only shown if host opened early before scheduled start) */}
+      {isHost && meetingStatus === 'Scheduled' && (
+        <div className="bg-amber-500/15 border-b border-amber-500/35 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 z-20">
+          <div className="flex items-center gap-2 text-xs text-amber-100">
+            <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="leading-snug">
+              <strong className="text-amber-300">Preview Mode (Scheduled):</strong> Meeting is not Active Live yet. It auto-starts max 5 min before scheduled time.
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={startingMeeting}
+            onClick={handleStartScheduledMeetingNow}
+            className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            <Play className="w-3 h-3 fill-white" />
+            <span>{startingMeeting ? 'Starting...' : 'Start Meeting Now'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Live Host Announcement Banner */}
       {visibleAnnouncement && (

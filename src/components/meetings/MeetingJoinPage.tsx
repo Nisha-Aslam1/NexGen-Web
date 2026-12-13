@@ -16,7 +16,9 @@ import {
   Check,
   Camera,
   Award,
-  Ticket
+  Ticket,
+  Clock,
+  Play
 } from 'lucide-react';
 
 interface MeetingJoinPageProps {
@@ -60,6 +62,8 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
   const [copiedLink, setCopiedLink] = useState(false);
 
   const [guestKeyParam, setGuestKeyParam] = useState('');
+  const [isHostOrModerator, setIsHostOrModerator] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
 
   useEffect(() => {
     try {
@@ -89,8 +93,9 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
   const mediaStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
-    const fetchInfo = async () => {
-      setLoading(true);
+    let active = true;
+    const fetchInfo = async (silent = false) => {
+      if (!silent) setLoading(true);
       try {
         const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
         const token = getInMemoryAuthToken();
@@ -104,18 +109,30 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
         if (!res.ok) {
           throw new Error(data.error || 'Meeting not found');
         }
+        if (!active) return;
         setMeeting(data.meeting);
-        if (data.meeting?.startWithAudioMuted) setMicEnabled(false);
-        if (data.meeting?.startWithVideoMuted) setCamEnabled(false);
+        setIsHostOrModerator(Boolean(data.isHostOrModerator));
+        if (!silent) {
+          if (data.meeting?.startWithAudioMuted) setMicEnabled(false);
+          if (data.meeting?.startWithVideoMuted) setCamEnabled(false);
+        }
       } catch (err: any) {
-        setError(err.message || 'Could not load meeting');
+        if (!silent && active) setError(err.message || 'Could not load meeting');
       } finally {
-        setLoading(false);
+        if (!silent && active) setLoading(false);
       }
     };
 
-    fetchInfo();
-  }, [meetingCode]);
+    fetchInfo(false);
+    const pollTimer = setInterval(() => {
+      setNowTick(Date.now());
+      fetchInfo(true);
+    }, 8000);
+    return () => {
+      active = false;
+      clearInterval(pollTimer);
+    };
+  }, [meetingCode, guestKeyParam]);
 
   const startPreview = async () => {
     setMediaPermissionHint(null);
@@ -179,8 +196,8 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
     setTimeout(() => setCopiedLink(false), 2500);
   };
 
-  const handleJoin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleJoin = async (e?: React.FormEvent, startNow = false) => {
+    e?.preventDefault();
     if (!displayName.trim()) {
       addToast('Please enter your name to join the meeting', 'error');
       return;
@@ -191,6 +208,8 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
       isEventLinked &&
       meeting?.requireEventRegistration !== false &&
       !currentUser &&
+      !isHostOrModerator &&
+      !meeting?.isGuestBypass &&
       !eventPassCode.trim() &&
       !guestEmail.trim()
     ) {
@@ -218,6 +237,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
           displayName: displayName.trim(),
           email: guestEmail.trim(),
           password,
+          startNow,
           ...(guestKeyParam ? { guestKey: guestKeyParam } : {}),
           ...(eventPassCode.trim() ? { eventPassCode: eventPassCode.trim().toUpperCase() } : {}),
           ...(savedGuestId ? { participantId: savedGuestId } : {})
@@ -307,6 +327,24 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
   if (meeting.waitingRoomEnabled) roomNotices.push('Lobby Enabled');
   if (meeting.hasPassword) roomNotices.push('Password Required');
   if (meeting.startWithAudioMuted) roomNotices.push('Muted on Join');
+
+  const scheduledMs = meeting.scheduledStart ? new Date(meeting.scheduledStart).getTime() : NaN;
+  const isEarlyScheduled =
+    meeting.status === 'Scheduled' && !Number.isNaN(scheduledMs) && nowTick < scheduledMs - 5 * 60 * 1000;
+  const canJoinEarly = isHostOrModerator || Boolean(meeting?.isGuestBypass);
+  const blockParticipantJoin = isEarlyScheduled && !canJoinEarly;
+
+  const formatCountdown = (targetMs: number) => {
+    const diff = Math.max(0, targetMs - nowTick);
+    const totalMins = Math.ceil(diff / 60000);
+    if (totalMins < 60) return `${totalMins}m`;
+    const hours = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    if (hours < 24) return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+    const days = Math.floor(hours / 24);
+    const remHours = hours % 24;
+    return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+  };
 
   return (
     <div className="min-h-dvh bg-slate-950 text-slate-100 flex flex-col justify-between selection:bg-blue-600 selection:text-white">
@@ -502,7 +540,34 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
             </div>
           )}
 
-          <form onSubmit={handleJoin} className="space-y-4">
+          {isEarlyScheduled && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-xs space-y-1.5 text-amber-100">
+              <div className="flex items-center justify-between gap-2 font-bold text-amber-300">
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock className="w-4 h-4 shrink-0" />
+                  <span>{isHostOrModerator ? 'Scheduled — Not Active Live Yet' : 'Meeting Not Started Yet'}</span>
+                </span>
+                <span className="text-[11px] font-mono bg-amber-500/20 px-2 py-0.5 rounded-md">
+                  Starts in {formatCountdown(scheduledMs)}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-300 leading-relaxed">
+                Scheduled for{' '}
+                <strong className="text-white">
+                  {new Date(meeting.scheduledStart).toLocaleString([], {
+                    dateStyle: 'medium',
+                    timeStyle: 'short'
+                  })}
+                </strong>
+                .{' '}
+                {isHostOrModerator
+                  ? 'Previewing keeps status Scheduled. Click "Start Meeting Now" below to go Live early, or it auto-starts 5 minutes before scheduled time.'
+                  : 'This room opens automatically 5 minutes before the scheduled start time (or once started by the host).'}
+              </p>
+            </div>
+          )}
+
+          <form onSubmit={(e) => handleJoin(e, false)} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-300 mb-1.5">
                 Your Name *
@@ -591,23 +656,59 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
               </>
             )}
 
-            <button
-              type="submit"
-              disabled={isJoining}
-              className="w-full min-h-[48px] py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-sm font-bold transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-            >
-              {isJoining ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  <span>Launching Meeting...</span>
-                </>
-              ) : (
-                <>
-                  <span>{meeting.waitingRoomEnabled ? 'Request Admission' : 'Join Meeting'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </>
-              )}
-            </button>
+            {isEarlyScheduled && isHostOrModerator ? (
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  disabled={isJoining}
+                  onClick={() => handleJoin(undefined, true)}
+                  className="w-full min-h-[48px] py-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-sm font-bold transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  {isJoining ? (
+                    <>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Starting Live Session...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-4 h-4 fill-white" />
+                      <span>Start Meeting Now (Go Live)</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="submit"
+                  disabled={isJoining}
+                  className="w-full min-h-[44px] py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <span>Check / Preview Room (Keep Scheduled)</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="submit"
+                disabled={isJoining || blockParticipantJoin}
+                className="w-full min-h-[48px] py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-sm font-bold transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isJoining ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    <span>Launching Meeting...</span>
+                  </>
+                ) : blockParticipantJoin ? (
+                  <>
+                    <Clock className="w-4 h-4" />
+                    <span>Opens 5 Min Before Scheduled Time</span>
+                  </>
+                ) : (
+                  <>
+                    <span>{meeting.waitingRoomEnabled && !canJoinEarly ? 'Request Admission' : 'Join Meeting'}</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+            )}
           </form>
         </div>
       </main>

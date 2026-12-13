@@ -15,6 +15,33 @@ const JITSI_DOMAIN = (process.env.JITSI_DOMAIN || 'meet.nexgencouncil.bond')
   .replace(/\/$/, '');
 
 const MEETING_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+const EARLY_START_WINDOW_MS = 5 * 60 * 1000; // Maximum 5 minutes before scheduledStart
+
+function isMeetingWithinAutoStartWindow(m: Meeting, nowMs = Date.now()): boolean {
+  if (m.status !== 'Scheduled' || !m.scheduledStart) return false;
+  const startMs = new Date(m.scheduledStart).getTime();
+  if (Number.isNaN(startMs)) return false;
+  const endMs = m.scheduledEnd ? new Date(m.scheduledEnd).getTime() : NaN;
+  const effectiveEndMs = !Number.isNaN(endMs) ? endMs : startMs + 4 * 60 * 60 * 1000;
+  return nowMs >= startMs - EARLY_START_WINDOW_MS && nowMs <= effectiveEndMs;
+}
+
+function autoActivateScheduledMeetingIfWindowReached(m: Meeting, nowMs = Date.now()): Meeting {
+  if (!isMeetingWithinAutoStartWindow(m, nowMs)) return m;
+  const updated = db.updateMeeting(m.id, {
+    status: 'Active',
+    actualStart: m.actualStart || new Date(nowMs).toISOString()
+  });
+  if (updated) {
+    broadcastRoomEvent(m.id, {
+      type: 'room_updated',
+      status: 'Active',
+      meeting: toPublicMeeting(updated)
+    });
+    return updated;
+  }
+  return m;
+}
 
 interface MeetingTokenPayload {
   typ: 'meeting';
@@ -560,11 +587,29 @@ setInterval(() => {
   }
 }, 15000).unref();
 
+// Periodic background sweep: automatically mark Scheduled meetings Active up to 5 minutes before scheduledStart
+setInterval(() => {
+  try {
+    const nowMs = Date.now();
+    const scheduled = db.getMeetings('Scheduled');
+    for (const m of scheduled) {
+      autoActivateScheduledMeetingIfWindowReached(m, nowMs);
+    }
+  } catch {
+    // ignore transient sweep error
+  }
+}, 15000).unref();
+
 // 1. GET /api/meetings - Admin/Staff list private meetings (Strictly Authenticated)
 meetingsRouter.get('/meetings', (req: Request, res: Response) => {
   const user = (req as any).user;
   if (!user) {
     return res.status(401).json({ error: 'Authentication required' });
+  }
+
+  const nowMs = Date.now();
+  for (const m of db.getMeetings('Scheduled')) {
+    autoActivateScheduledMeetingIfWindowReached(m, nowMs);
   }
 
   const status = typeof req.query.status === 'string' ? req.query.status : 'All';
@@ -615,7 +660,8 @@ meetingsRouter.post('/meetings', (req: Request, res: Response) => {
     linkedEventId,
     requireEventRegistration,
     minAttendanceMinutes,
-    autoIssueCertificateOnAttendance
+    autoIssueCertificateOnAttendance,
+    startImmediately
   } = req.body;
 
   if (!title || !title.trim()) {
@@ -637,6 +683,11 @@ meetingsRouter.post('/meetings', (req: Request, res: Response) => {
     resolvedEventTitle = matchedEvt.title;
   }
 
+  const initialStartMs = scheduledStart ? new Date(scheduledStart).getTime() : NaN;
+  const shouldStartImmediately =
+    Boolean(startImmediately) ||
+    (!Number.isNaN(initialStartMs) && Date.now() >= initialStartMs - EARLY_START_WINDOW_MS && Date.now() <= initialStartMs + 4 * 60 * 60 * 1000);
+
   const meeting = db.createMeeting({
     title,
     roomSlug: roomSlug || meetingCode,
@@ -651,7 +702,7 @@ meetingsRouter.post('/meetings', (req: Request, res: Response) => {
     startWithAudioMuted: Boolean(startWithAudioMuted),
     startWithVideoMuted: Boolean(startWithVideoMuted),
     maxParticipants: clampMaxParticipants(maxParticipants, 50),
-    status: 'Scheduled',
+    status: shouldStartImmediately ? 'Active' : 'Scheduled',
     linkWithEvent: shouldLinkEvent,
     linkedEventId: resolvedEventId,
     linkedEventTitle: resolvedEventTitle,
@@ -662,9 +713,13 @@ meetingsRouter.post('/meetings', (req: Request, res: Response) => {
       : undefined
   });
 
+  if (shouldStartImmediately) {
+    db.updateMeeting(meeting.id, { actualStart: new Date().toISOString() });
+  }
+
   res.status(201).json({
     message: 'Private meeting room created successfully',
-    meeting: toPublicMeeting(meeting),
+    meeting: toPublicMeeting(db.getMeetingById(meeting.id) || meeting),
     joinUrl: `/meeting/${meeting.meetingCode}`
   });
 });
@@ -673,11 +728,13 @@ meetingsRouter.post('/meetings', (req: Request, res: Response) => {
 meetingsRouter.get('/meetings/:code', (req: Request, res: Response) => {
   const code = req.params.code;
   const guestKey = String(req.query.guest || req.query.guestKey || '').trim();
-  const meeting = db.getMeetingByCode(code);
+  const rawMeeting = db.getMeetingByCode(code);
 
-  if (!meeting) {
+  if (!rawMeeting) {
     return res.status(404).json({ error: 'Private meeting not found. Please verify your invitation link.' });
   }
+
+  const meeting = autoActivateScheduledMeetingIfWindowReached(rawMeeting);
 
   const user = (req as any).user;
   const isHost = !!user && isMeetingModerator(user, meeting);
@@ -694,7 +751,56 @@ meetingsRouter.get('/meetings/:code', (req: Request, res: Response) => {
 
   res.json({
     meeting: publicMtg,
-    jitsiDomain: JITSI_DOMAIN
+    jitsiDomain: JITSI_DOMAIN,
+    isHostOrModerator: isHost || isStaff,
+    earlyOpenMinutes: 5
+  });
+});
+
+// 3b. POST /api/meetings/:id/start - Explicitly start a Scheduled meeting now (Host / Admin only)
+meetingsRouter.post('/meetings/:id/start', (req: Request, res: Response) => {
+  const user = (req as any).user;
+  if (!user) {
+    return res.status(401).json({ error: 'Authentication required' });
+  }
+
+  const meeting = db.getMeetingById(req.params.id);
+  if (!meeting) {
+    return res.status(404).json({ error: 'Meeting not found' });
+  }
+
+  if (!isMeetingModerator(user, meeting)) {
+    return res.status(403).json({ error: 'Only the meeting host or administrator can start this meeting.' });
+  }
+
+  if (meeting.status === 'Ended' || meeting.status === 'Cancelled') {
+    return res.status(410).json({ error: 'This meeting has already ended or was cancelled.' });
+  }
+
+  if (meeting.status === 'Active') {
+    return res.json({
+      message: 'Meeting is already Active Live.',
+      meeting: toPublicMeeting(meeting)
+    });
+  }
+
+  const updated = db.updateMeeting(meeting.id, {
+    status: 'Active',
+    actualStart: meeting.actualStart || new Date().toISOString()
+  });
+  if (!updated) {
+    return res.status(500).json({ error: 'Could not start meeting.' });
+  }
+
+  broadcastRoomEvent(meeting.id, {
+    type: 'room_updated',
+    status: 'Active',
+    meeting: toPublicMeeting(updated)
+  });
+
+  res.json({
+    message: 'Meeting started and is now Active Live!',
+    meeting: toPublicMeeting(updated)
   });
 });
 
@@ -782,6 +888,10 @@ meetingsRouter.patch('/meetings/:id', (req: Request, res: Response) => {
     }
   }
 
+  if (patchUpdates.status === 'Scheduled') {
+    patchUpdates.actualStart = undefined;
+  }
+
   const updated = db.updateMeeting(meeting.id, patchUpdates);
   if (!updated) {
     return res.status(400).json({ error: 'Failed to update meeting' });
@@ -796,6 +906,7 @@ meetingsRouter.patch('/meetings/:id', (req: Request, res: Response) => {
   } else {
     broadcastRoomEvent(meeting.id, {
       type: 'room_updated',
+      status: updated.status,
       meeting: toPublicMeeting(updated),
       isLocked: updated.isLocked,
       waitingRoomEnabled: updated.waitingRoomEnabled,
@@ -869,11 +980,13 @@ meetingsRouter.post('/meetings/:id/regenerate-guest-key', (req: Request, res: Re
 // 6. POST /api/meetings/:code/join - Join private meeting verification & Jitsi room config
 meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
   const code = req.params.code;
-  const meeting = db.getMeetingByCode(code);
+  const rawMeeting = db.getMeetingByCode(code);
 
-  if (!meeting) {
+  if (!rawMeeting) {
     return res.status(404).json({ error: 'Meeting not found. Invalid private invitation link.' });
   }
+
+  let meeting = autoActivateScheduledMeetingIfWindowReached(rawMeeting);
 
   if (meeting.status === 'Ended' || meeting.status === 'Cancelled') {
     return res.status(410).json({ error: 'This meeting has ended or was cancelled.', meeting: toPublicMeeting(meeting) });
@@ -882,26 +995,27 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
   const user = (req as any).user;
   const dbUser = user?.userId ? db.getUserById(user.userId) : null;
   const isHost = !!user && isMeetingModerator(user, meeting);
-  const { password, displayName, email, participantId, eventPassCode, guestKey: bodyGuestKey } = req.body || {};
+  const { password, displayName, email, participantId, eventPassCode, guestKey: bodyGuestKey, startNow } = req.body || {};
   const queryGuestKey = String(req.query.guest || req.query.guestKey || '').trim();
   const providedGuestKey = (bodyGuestKey || queryGuestKey).trim();
   const isValidGuestKey = Boolean(providedGuestKey && meeting.guestInviteKey && providedGuestKey === meeting.guestInviteKey);
 
-  const canBypassAccessGates = isHost || (!!user && isAuthenticatedStaff(user)) || isValidGuestKey;
+  const isModeratorOrStaff = isHost || (!!user && isAuthenticatedStaff(user));
+  const canBypassAccessGates = isModeratorOrStaff || isValidGuestKey;
 
-  // Scheduled time check: if meeting is Scheduled and scheduledStart is in the future, non-hosts must wait
-  if (!canBypassAccessGates && meeting.status === 'Scheduled' && meeting.scheduledStart) {
-    const startTimeMs = new Date(meeting.scheduledStart).getTime();
-    const nowMs = Date.now();
-    // Allow joining up to 15 minutes before scheduled start time
-    if (!Number.isNaN(startTimeMs) && startTimeMs > nowMs + 15 * 60 * 1000) {
-      return res.status(425).json({
-        error: `This meeting is scheduled to start on ${new Date(meeting.scheduledStart).toLocaleString()}. You can join when the room opens shortly before the scheduled time.`,
-        scheduledStart: meeting.scheduledStart,
-        isFutureMeeting: true,
-        meeting: toPublicMeeting(meeting)
-      });
-    }
+  const startTimeMs = meeting.scheduledStart ? new Date(meeting.scheduledStart).getTime() : NaN;
+  const nowMs = Date.now();
+  const isBeforeFiveMinWindow = !Number.isNaN(startTimeMs) && nowMs < startTimeMs - EARLY_START_WINDOW_MS;
+
+  // Scheduled time check: non-hosts cannot join until 5 minutes before scheduledStart OR until host starts it
+  if (!canBypassAccessGates && meeting.status === 'Scheduled' && isBeforeFiveMinWindow) {
+    return res.status(425).json({
+      error: `This meeting is scheduled for ${new Date(meeting.scheduledStart!).toLocaleString()}. The room opens automatically 5 minutes before start or when the host starts it.`,
+      scheduledStart: meeting.scheduledStart,
+      isFutureMeeting: true,
+      meetingStatus: meeting.status,
+      meeting: toPublicMeeting(meeting)
+    });
   }
 
 
@@ -999,10 +1113,21 @@ meetingsRouter.post('/meetings/:code/join', (req: Request, res: Response) => {
     return res.status(403).json({ error: `Meeting has reached maximum participant limit (${maxCap}).` });
   }
 
-  // Automatically mark meeting as Active if starting
-  if (meeting.status === 'Scheduled') {
-    db.updateMeeting(meeting.id, { status: 'Active', actualStart: new Date().toISOString() });
-    broadcastRoomEvent(meeting.id, { type: 'room_updated', status: 'Active' });
+  // Only transition Scheduled -> Active if host explicitly clicked "Start Meeting Now" OR within 5 min before scheduledStart (or later)
+  const explicitStartNow = Boolean(startNow) && isModeratorOrStaff;
+  if (meeting.status === 'Scheduled' && (explicitStartNow || !isBeforeFiveMinWindow)) {
+    const startedMeeting = db.updateMeeting(meeting.id, {
+      status: 'Active',
+      actualStart: meeting.actualStart || new Date().toISOString()
+    });
+    if (startedMeeting) {
+      meeting = startedMeeting;
+      broadcastRoomEvent(meeting.id, {
+        type: 'room_updated',
+        status: 'Active',
+        meeting: toPublicMeeting(meeting)
+      });
+    }
   }
 
   // Waiting Room / Lobby Logic for unauthenticated guests if enabled
