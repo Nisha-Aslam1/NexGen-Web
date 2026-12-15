@@ -1082,25 +1082,8 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
         const slug = meeting?.meetingCode || 'nex-council';
         const targetRoomName = jitsiRoomName || meeting?.roomName || `nexgencouncil-${slug}`;
 
-        const enabledToolbarButtons = [
-          'microphone',
-          'camera',
-          ...(screenSharingAllowed ? ['desktop'] : []),
-          'chat',
-          'raisehand',
-          'participants-pane',
-          'tileview',
-          'recording',
-          'settings',
-          'fullscreen',
-          'hangup',
-          'closedcaptions',
-          'security',
-          'mute-everyone',
-          'videoquality',
-          'filmstrip',
-          'shortcuts'
-        ];
+        // Hide Jitsi's built-in floating toolbar so only the unified NexGen bottom control bar is shown
+        const enabledToolbarButtons: string[] = [];
 
         const effectiveAudioMuted =
           initialAudioMuted !== undefined ? initialAudioMuted : Boolean(meeting?.startWithAudioMuted);
@@ -1129,6 +1112,15 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
             hideAddRoomButton: true,
             disableDesktopSharing: !screenSharingAllowed,
             toolbarButtons: enabledToolbarButtons,
+            toolbarConfig: {
+              initialTimeout: 0,
+              timeout: 0,
+              alwaysVisible: false,
+              autoHideWhileChatIsOpen: true
+            },
+            hideConferenceSubject: true,
+            hideConferenceTimer: true,
+            disableReactions: true,
             notifications: [],
             lobby: {
               autoKnock: Boolean(meeting?.waitingRoomEnabled),
@@ -1144,7 +1136,9 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
             HIDE_INVITE_MORE_HEADER: true,
             MOBILE_APP_PROMO: false,
             DISABLE_JOIN_LEAVE_NOTIFICATIONS: false,
-            TOOLBAR_BUTTONS: enabledToolbarButtons
+            TOOLBAR_BUTTONS: enabledToolbarButtons,
+            TOOLBAR_ALWAYS_VISIBLE: false,
+            TOOLBAR_TIMEOUT: 0
           }
         };
 
