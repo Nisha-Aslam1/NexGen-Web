@@ -1120,12 +1120,23 @@ export interface PublicAppointmentVerification {
 
 export type RecommendationLetterStatus = 'Active' | 'Revoked';
 export type EffectiveRecommendationStatus = 'ACTIVE' | 'REVOKED' | 'EXPIRED' | 'NOT FOUND';
+export type RecommendationLetterCategory =
+  | 'Recommendation Letter'
+  | 'Designation Letter'
+  | 'Experience & Service Letter'
+  | 'Appreciation & Commendation'
+  | 'Employment & Character Reference'
+  | 'Visa & Delegation Support';
 
 export interface RecommendationLetter {
   id: string;
   letterNumber: string;
   verificationToken: string;
   referenceCode?: string;
+  letterCategory?: RecommendationLetterCategory | string;
+  documentTitle?: string;
+  tableHeading?: string;
+  purposeLabel?: string;
   recipientTitle?: string;
   recipientName: string;
   recipientEmail?: string;
@@ -1176,6 +1187,8 @@ export interface PublicRecommendationVerification {
   effectiveStatus: EffectiveRecommendationStatus;
   organizationName: string;
   documentType: string;
+  letterCategory?: string;
+  documentTitle?: string;
   letterId?: string;
   letterNumber?: string;
   referenceCode?: string;

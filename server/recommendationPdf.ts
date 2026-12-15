@@ -7,9 +7,10 @@ import { mongoGetMedia } from './mongo.ts';
 
 const PAGE_W = 210;
 const PAGE_H = 297;
-const MARGIN = 15;
+const MARGIN = 14;
 const CONTENT_W = PAGE_W - MARGIN * 2;
-const FOOTER_Y = PAGE_H - 18;
+const FOOTER_Y = PAGE_H - 14.5;
+const CONTENT_BOTTOM_MAX = FOOTER_Y - 4.0;
 
 const NAVY: [number, number, number] = [15, 35, 70];
 const ROYAL: [number, number, number] = [30, 58, 138];
@@ -196,16 +197,19 @@ function drawPageChrome(
   doc.setFontSize(6.6);
   doc.setTextColor(...SLATE_MUTED);
   const websiteClean = sanitizePdfText(letter.organizationWebsite || 'https://nexgencouncil.bond').replace(/^https?:\/\//i, '');
+  const footerDocLabel = sanitizePdfText(letter.documentTitle || 'Official Letter of Recommendation')
+    .toLowerCase()
+    .replace(/\b\w/g, c => c.toUpperCase());
   doc.text(
-    `Official Letter of Recommendation  |  Ref: ${sanitizePdfText(letter.letterNumber)}  |  Verify: ${websiteClean}/track`,
+    `${footerDocLabel}  |  Ref: ${sanitizePdfText(letter.letterNumber)}  |  Verify: ${websiteClean}/track`,
     MARGIN,
     FOOTER_Y + 5.6
   );
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
+  doc.setFontSize(7.0);
   doc.setTextColor(...GOLD);
-  doc.text(`PAGE ${pageNumber}`, PAGE_W - MARGIN, FOOTER_Y + 3.5, { align: 'right' });
+  doc.text(`PAGE ${pageNumber} OF 1`, PAGE_W - MARGIN, FOOTER_Y + 3.5, { align: 'right' });
 }
 
 export async function generateRecommendationLetterPdfBuffer(params: {
@@ -257,57 +261,58 @@ export async function generateRecommendationLetterPdfBuffer(params: {
     compress: true
   });
 
+  const docTitleText = sanitizePdfText(letter.documentTitle || 'OFFICIAL LETTER OF RECOMMENDATION').toUpperCase();
   doc.setProperties({
-    title: `${sanitizePdfText(letter.recipientName)} - Official Letter of Recommendation (${letter.letterNumber})`,
-    subject: sanitizePdfText(letter.subjectLine || `Recommendation for ${letter.recipientName}`),
+    title: `${sanitizePdfText(letter.recipientName)} - ${docTitleText} (${letter.letterNumber})`,
+    subject: sanitizePdfText(letter.subjectLine || `${docTitleText} for ${letter.recipientName}`),
     author: sanitizePdfText(letter.organizationName || 'NexGen Women Empowerment & Youth Leadership Council'),
     creator: 'NexGen Council Secretariat Credential System',
-    keywords: `NexGen Council, Recommendation Letter, ${letter.letterNumber}`
+    keywords: `NexGen Council, ${sanitizePdfText(letter.letterCategory || 'Official Letter')}, ${letter.letterNumber}`
   });
 
   let pageNumber = 1;
   drawPageChrome(doc, logoDataUrl, letter, effectiveStatus, pageNumber);
 
   // Page 1 Official Letterhead
-  let y = 15.5;
+  const headerTopY = 13.5;
   if (logoDataUrl) {
-    doc.addImage(logoDataUrl, 'PNG', MARGIN, y, 22, 22, undefined, 'FAST');
+    doc.addImage(logoDataUrl, 'PNG', MARGIN, headerTopY, 20, 20, undefined, 'FAST');
   }
 
-  const textStartX = logoDataUrl ? MARGIN + 25.5 : MARGIN;
-  const headerTextMaxW = CONTENT_W - (logoDataUrl ? 25.5 : 0) - 58;
+  const textStartX = logoDataUrl ? MARGIN + 23.5 : MARGIN;
+  const headerTextMaxW = CONTENT_W - (logoDataUrl ? 23.5 : 0) - 55;
 
   const orgNameLines = doc.splitTextToSize(
     sanitizePdfText(letter.organizationName || 'NEXGEN WOMEN EMPOWERMENT & YOUTH LEADERSHIP COUNCIL').toUpperCase(),
     headerTextMaxW
   ) as string[];
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.8);
+  doc.setFontSize(9.5);
   doc.setTextColor(...NAVY);
   orgNameLines.slice(0, 2).forEach((ln, idx) => {
-    doc.text(ln, textStartX, y + 4.4 + idx * 4.4);
+    doc.text(ln, textStartX, headerTopY + 4.0 + idx * 4.1);
   });
 
-  let headerMetaY = y + 4.4 + Math.min(2, orgNameLines.length) * 4.3;
+  let headerMetaY = headerTopY + 4.0 + Math.min(2, orgNameLines.length) * 4.0;
   if (letter.registrationNumber) {
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.8);
+    doc.setFontSize(6.6);
     doc.setTextColor(...GOLD);
     doc.text(sanitizePdfText(letter.registrationNumber).toUpperCase(), textStartX, headerMetaY);
-    headerMetaY += 3.6;
+    headerMetaY += 3.3;
   }
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.1);
+  doc.setFontSize(6.9);
   doc.setTextColor(...SLATE_DARK);
   const addrLines = doc.splitTextToSize(sanitizePdfText(letter.organizationAddress), headerTextMaxW) as string[];
   addrLines.slice(0, 2).forEach((ln, idx) => {
-    doc.text(ln, textStartX, headerMetaY + idx * 3.3);
+    doc.text(ln, textStartX, headerMetaY + idx * 3.1);
   });
-  headerMetaY += Math.min(2, addrLines.length) * 3.3 + 0.5;
+  headerMetaY += Math.min(2, addrLines.length) * 3.1 + 0.4;
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.0);
+  doc.setFontSize(6.8);
   doc.setTextColor(...ROYAL);
   doc.text(
     `${sanitizePdfText(letter.organizationEmail)}  |  ${sanitizePdfText(letter.organizationPhone)}`,
@@ -316,38 +321,52 @@ export async function generateRecommendationLetterPdfBuffer(params: {
   );
 
   // Top-right classification & reference card
-  const badgeX = PAGE_W - MARGIN - 54;
+  const badgeX = PAGE_W - MARGIN - 52;
   doc.setFillColor(...NAVY);
-  doc.roundedRect(badgeX, y + 0.3, 54, 6.2, 1.2, 1.2, 'F');
+  doc.roundedRect(badgeX, headerTopY + 0.2, 52, 5.8, 1.2, 1.2, 'F');
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(6.6);
+  doc.setFontSize(6.0);
   doc.setTextColor(255, 255, 255);
-  doc.text('OFFICIAL RECOMMENDATION', PAGE_W - MARGIN - 27, y + 4.4, { align: 'center' });
+  const categoryUpper = sanitizePdfText(letter.letterCategory || 'Recommendation Letter').toUpperCase();
+  const badgeLabel = categoryUpper.includes('DESIGNATION')
+    ? 'OFFICIAL DESIGNATION'
+    : categoryUpper.includes('EXPERIENCE') || categoryUpper.includes('SERVICE')
+    ? 'SERVICE VERIFICATION'
+    : categoryUpper.includes('APPRECIATION')
+    ? 'OFFICIAL COMMENDATION'
+    : categoryUpper.includes('VISA') || categoryUpper.includes('DELEGATION')
+    ? 'DELEGATION SUPPORT'
+    : categoryUpper.includes('EMPLOYMENT')
+    ? 'CAREER REFERENCE'
+    : 'OFFICIAL RECOMMENDATION';
+  doc.text(badgeLabel, PAGE_W - MARGIN - 26, headerTopY + 4.1, { align: 'center' });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.8);
+  doc.setFontSize(6.6);
   doc.setTextColor(...SLATE_MUTED);
-  doc.text('LETTER NO.', badgeX, y + 10.8);
+  doc.text('LETTER NO.', badgeX, headerTopY + 10.0);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.0);
+  doc.setFontSize(7.8);
   doc.setTextColor(...NAVY);
-  doc.text(sanitizePdfText(letter.letterNumber), PAGE_W - MARGIN, y + 10.8, { align: 'right' });
+  doc.text(sanitizePdfText(letter.letterNumber), PAGE_W - MARGIN, headerTopY + 10.0, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.8);
+  doc.setFontSize(6.6);
   doc.setTextColor(...SLATE_MUTED);
-  doc.text('ISSUE DATE', badgeX, y + 15.2);
+  doc.text('ISSUE DATE', badgeX, headerTopY + 14.1);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.6);
+  doc.setFontSize(7.4);
   doc.setTextColor(...SLATE_DARK);
-  doc.text(formatDateReadable(letter.issueDate || letter.issuedAt), PAGE_W - MARGIN, y + 15.2, { align: 'right' });
+  doc.text(formatDateReadable(letter.issueDate || letter.issuedAt), PAGE_W - MARGIN, headerTopY + 14.1, {
+    align: 'right'
+  });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.8);
+  doc.setFontSize(6.6);
   doc.setTextColor(...SLATE_MUTED);
-  doc.text('STATUS', badgeX, y + 19.6);
+  doc.text('STATUS', badgeX, headerTopY + 18.2);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.6);
+  doc.setFontSize(7.4);
   if (effectiveStatus === 'REVOKED') {
     doc.setTextColor(185, 28, 28);
   } else if (effectiveStatus === 'EXPIRED') {
@@ -355,61 +374,321 @@ export async function generateRecommendationLetterPdfBuffer(params: {
   } else {
     doc.setTextColor(5, 122, 85);
   }
-  doc.text(effectiveStatus === 'ACTIVE' ? 'ACTIVE / VERIFIED' : effectiveStatus, PAGE_W - MARGIN, y + 19.6, {
+  doc.text(effectiveStatus === 'ACTIVE' ? 'ACTIVE / VERIFIED' : effectiveStatus, PAGE_W - MARGIN, headerTopY + 18.2, {
     align: 'right'
   });
 
-  y = Math.max(y + 24.5, headerMetaY + 3.5);
+  const dividerY = Math.max(headerTopY + 22.0, headerMetaY + 2.8);
 
   // Dual institutional header divider
   doc.setDrawColor(...NAVY);
-  doc.setLineWidth(0.75);
-  doc.line(MARGIN, y, PAGE_W - MARGIN, y);
+  doc.setLineWidth(0.7);
+  doc.line(MARGIN, dividerY, PAGE_W - MARGIN, dividerY);
   doc.setDrawColor(...GOLD);
-  doc.setLineWidth(0.45);
-  doc.line(MARGIN, y + 1.2, PAGE_W - MARGIN, y + 1.2);
+  doc.setLineWidth(0.4);
+  doc.line(MARGIN, dividerY + 1.1, PAGE_W - MARGIN, dividerY + 1.1);
 
-  y += 7;
+  const afterDividerY = dividerY + 1.5;
 
-  // Title & Purpose Banner
-  doc.setFont('times', 'bold');
-  doc.setFontSize(16.2);
-  doc.setTextColor(...NAVY);
-  doc.text('OFFICIAL LETTER OF RECOMMENDATION', PAGE_W / 2, y, { align: 'center' });
-
-  y += 4.6;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.2);
-  doc.setTextColor(...ROYAL);
-  doc.text(`For ${sanitizePdfText(letter.programOrPurpose)}`, PAGE_W / 2, y, { align: 'center' });
-
-  y += 3.0;
-  doc.setDrawColor(...GOLD);
-  doc.setLineWidth(0.55);
-  doc.line(PAGE_W / 2 - 36, y, PAGE_W / 2 + 36, y);
-
-  y += 5.5;
-
-  // Applicant Information Structured Table
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
-  doc.setTextColor(...NAVY);
-  doc.text('APPLICANT INFORMATION', MARGIN, y);
-  y += 2.2;
-
+  // Prepare structured content strings once for accurate single-page auto-fit calculation
   const displayFullName = [letter.recipientTitle, letter.recipientName].map(sanitizePdfText).filter(Boolean).join(' ');
+  const purposeRowLabel = sanitizePdfText(letter.purposeLabel || 'Scholarship / Program:').trim();
+  const normalizedPurposeLabel = purposeRowLabel.endsWith(':') ? purposeRowLabel : `${purposeRowLabel}:`;
   const infoRows: Array<[string, string]> = [
-    ['Full Name:', sanitizePdfText(letter.recipientName)],
+    ['Full Name:', displayFullName],
+    ...(letter.referenceCode ? [['Council Ref Code:', sanitizePdfText(letter.referenceCode)] as [string, string]] : []),
     ...(letter.recipientEmail ? [['Email Address:', sanitizePdfText(letter.recipientEmail)] as [string, string]] : []),
     ...(letter.recipientPhone ? [['Phone Number:', sanitizePdfText(letter.recipientPhone)] as [string, string]] : []),
     ['Location:', sanitizePdfText(letter.location)],
     ['Nationality:', sanitizePdfText(letter.nationality)],
     ['Organizational Position:', sanitizePdfText(letter.organizationRole)],
-    ['Scholarship / Program:', sanitizePdfText(letter.scholarshipDetail || letter.programOrPurpose)]
+    [normalizedPurposeLabel, sanitizePdfText(letter.scholarshipDetail || letter.programOrPurpose)]
   ];
 
-  const rowH = 5.6;
-  const labelColW = 48;
+  const addresseeLines = sanitizePdfText(letter.addressee || 'To Whom It May Concern')
+    .split('\n')
+    .map(l => l.trim())
+    .filter(Boolean);
+  const subjectText = `Subject: ${sanitizePdfText(letter.subjectLine || `Official Document for ${displayFullName}`)}`;
+  const salutationText = sanitizePdfText(letter.salutation || 'Dear Members of the Selection Committee,');
+  const paragraphs = (letter.bodyParagraphs || []).map(p => sanitizePdfText(p)).filter(Boolean);
+
+  interface SinglePagePreset {
+    bannerTopGap: number;
+    bannerFontOffset: number;
+    bannerSubGap: number;
+    tableTopGap: number;
+    rowH: number;
+    tableAfterGap: number;
+    addresseeFont: number;
+    addresseeLineH: number;
+    subjectFont: number;
+    subjectLineH: number;
+    salutationFont: number;
+    salutationGap: number;
+    bodyFont: number;
+    bodyLineH: number;
+    paraGap: number;
+    sigCompact: 0 | 1 | 2;
+  }
+
+  const PRESETS: SinglePagePreset[] = [
+    {
+      bannerTopGap: 5.5,
+      bannerFontOffset: 0,
+      bannerSubGap: 4.5,
+      tableTopGap: 4.8,
+      rowH: 5.1,
+      tableAfterGap: 4.6,
+      addresseeFont: 8.8,
+      addresseeLineH: 3.8,
+      subjectFont: 9.2,
+      subjectLineH: 4.0,
+      salutationFont: 9.8,
+      salutationGap: 4.6,
+      bodyFont: 9.5,
+      bodyLineH: 4.05,
+      paraGap: 2.3,
+      sigCompact: 0
+    },
+    {
+      bannerTopGap: 4.8,
+      bannerFontOffset: -0.4,
+      bannerSubGap: 4.2,
+      tableTopGap: 4.2,
+      rowH: 4.7,
+      tableAfterGap: 4.0,
+      addresseeFont: 8.5,
+      addresseeLineH: 3.55,
+      subjectFont: 8.9,
+      subjectLineH: 3.75,
+      salutationFont: 9.4,
+      salutationGap: 4.1,
+      bodyFont: 9.0,
+      bodyLineH: 3.75,
+      paraGap: 1.9,
+      sigCompact: 0
+    },
+    {
+      bannerTopGap: 4.2,
+      bannerFontOffset: -0.8,
+      bannerSubGap: 3.9,
+      tableTopGap: 3.8,
+      rowH: 4.35,
+      tableAfterGap: 3.4,
+      addresseeFont: 8.2,
+      addresseeLineH: 3.35,
+      subjectFont: 8.6,
+      subjectLineH: 3.55,
+      salutationFont: 9.0,
+      salutationGap: 3.7,
+      bodyFont: 8.55,
+      bodyLineH: 3.45,
+      paraGap: 1.55,
+      sigCompact: 1
+    },
+    {
+      bannerTopGap: 3.8,
+      bannerFontOffset: -1.1,
+      bannerSubGap: 3.6,
+      tableTopGap: 3.4,
+      rowH: 4.0,
+      tableAfterGap: 3.0,
+      addresseeFont: 7.9,
+      addresseeLineH: 3.15,
+      subjectFont: 8.3,
+      subjectLineH: 3.35,
+      salutationFont: 8.6,
+      salutationGap: 3.3,
+      bodyFont: 8.1,
+      bodyLineH: 3.2,
+      paraGap: 1.25,
+      sigCompact: 1
+    },
+    {
+      bannerTopGap: 3.5,
+      bannerFontOffset: -1.4,
+      bannerSubGap: 3.4,
+      tableTopGap: 3.0,
+      rowH: 3.75,
+      tableAfterGap: 2.6,
+      addresseeFont: 7.6,
+      addresseeLineH: 3.0,
+      subjectFont: 8.0,
+      subjectLineH: 3.15,
+      salutationFont: 8.2,
+      salutationGap: 3.0,
+      bodyFont: 7.65,
+      bodyLineH: 2.95,
+      paraGap: 1.0,
+      sigCompact: 2
+    },
+    {
+      bannerTopGap: 3.2,
+      bannerFontOffset: -1.6,
+      bannerSubGap: 3.2,
+      tableTopGap: 2.8,
+      rowH: 3.55,
+      tableAfterGap: 2.4,
+      addresseeFont: 7.3,
+      addresseeLineH: 2.85,
+      subjectFont: 7.7,
+      subjectLineH: 3.0,
+      salutationFont: 7.8,
+      salutationGap: 2.8,
+      bodyFont: 7.15,
+      bodyLineH: 2.75,
+      paraGap: 0.85,
+      sigCompact: 2
+    },
+    {
+      bannerTopGap: 3.0,
+      bannerFontOffset: -1.8,
+      bannerSubGap: 3.0,
+      tableTopGap: 2.5,
+      rowH: 3.4,
+      tableAfterGap: 2.2,
+      addresseeFont: 7.0,
+      addresseeLineH: 2.75,
+      subjectFont: 7.4,
+      subjectLineH: 2.85,
+      salutationFont: 7.5,
+      salutationGap: 2.6,
+      bodyFont: 6.7,
+      bodyLineH: 2.58,
+      paraGap: 0.7,
+      sigCompact: 2
+    }
+  ];
+
+  const baseTitleFont = docTitleText.length > 36 ? 13.4 : docTitleText.length > 28 ? 14.5 : 15.6;
+  const sigTitleLines = doc.splitTextToSize(sanitizePdfText(letter.signatoryTitle), 74) as string[];
+  const sigOrgSmallLines = doc.splitTextToSize(sanitizePdfText(letter.organizationName), 76) as string[];
+  const sigOfficeLines = doc.splitTextToSize(
+    `Office Address: ${sanitizePdfText(letter.organizationAddress)}`,
+    76
+  ) as string[];
+
+  const measureLayout = (cfg: SinglePagePreset) => {
+    let cursorY = afterDividerY + cfg.bannerTopGap;
+
+    const titleFontSize = Math.max(10.5, baseTitleFont + cfg.bannerFontOffset);
+    doc.setFont('times', 'bold');
+    doc.setFontSize(titleFontSize);
+    const bannerLines = (doc.splitTextToSize(docTitleText, CONTENT_W) as string[]).slice(0, 2);
+    cursorY += (bannerLines.length - 1) * 4.8 + cfg.bannerSubGap;
+    cursorY += 2.6 + cfg.tableTopGap;
+
+    // Table heading + rows
+    cursorY += 2.0 + infoRows.length * cfg.rowH + cfg.tableAfterGap;
+
+    // Addressee
+    cursorY += 3.8 + addresseeLines.length * cfg.addresseeLineH + 1.8;
+
+    // Subject
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(cfg.subjectFont);
+    const subjectWrapped = doc.splitTextToSize(subjectText, CONTENT_W) as string[];
+    cursorY += subjectWrapped.length * cfg.subjectLineH + 2.4;
+
+    // Salutation
+    cursorY += cfg.salutationGap;
+
+    // Body paragraphs
+    doc.setFont('times', 'normal');
+    doc.setFontSize(cfg.bodyFont);
+    const wrappedParagraphs = paragraphs.map(p => doc.splitTextToSize(p, CONTENT_W) as string[]);
+    for (const wrapped of wrappedParagraphs) {
+      cursorY += wrapped.length * cfg.bodyLineH + cfg.paraGap;
+    }
+
+    // Bottom Signature + Stamp + QR Block exact height
+    const sigTopLead = cfg.sigCompact === 2 ? 6.2 : cfg.sigCompact === 1 ? 7.0 : 8.0; // "Sincerely," + rule
+    const sigImgDrop = cfg.sigCompact === 2 ? 12.8 : cfg.sigCompact === 1 ? 14.5 : 16.0;
+    const sigLineGap = cfg.sigCompact === 2 ? 2.75 : cfg.sigCompact === 1 ? 2.95 : 3.2;
+    const leftTextH =
+      sigImgDrop +
+      3.8 + // name
+      Math.min(2, sigTitleLines.length) * sigLineGap +
+      Math.min(2, sigOrgSmallLines.length) * sigLineGap +
+      sigLineGap * 2 + // email & phone
+      Math.min(2, sigOfficeLines.length) * sigLineGap;
+    const qrBoxH = cfg.sigCompact === 2 ? 32.5 : cfg.sigCompact === 1 ? 35.0 : 37.0;
+    const stampH = letter.includeOfficialSeal !== false ? (cfg.sigCompact === 2 ? 31.0 : 34.5) : 0;
+    const sigColumnsH = Math.max(leftTextH, qrDataUrl ? qrBoxH : 0, stampH);
+    const totalSigH = sigTopLead + sigColumnsH;
+
+    return {
+      titleFontSize,
+      bannerLines,
+      subjectWrapped,
+      wrappedParagraphs,
+      sigTopLead,
+      sigImgDrop,
+      sigLineGap,
+      qrBoxH,
+      totalSigH,
+      totalEndY: cursorY + totalSigH
+    };
+  };
+
+  let chosenCfg = PRESETS[PRESETS.length - 1];
+  let chosenMetrics = measureLayout(chosenCfg);
+
+  for (const preset of PRESETS) {
+    const m = measureLayout(preset);
+    if (m.totalEndY <= CONTENT_BOTTOM_MAX) {
+      chosenCfg = preset;
+      chosenMetrics = m;
+      break;
+    }
+  }
+
+  // Final safety net: if an extraordinarily long custom body still slightly exceeds CONTENT_BOTTOM_MAX,
+  // tighten bodyLineH slightly so signature/stamp/QR stay pinned cleanly on Page 1.
+  if (chosenMetrics.totalEndY > CONTENT_BOTTOM_MAX) {
+    const excess = chosenMetrics.totalEndY - CONTENT_BOTTOM_MAX;
+    const totalBodyLines = Math.max(1, chosenMetrics.wrappedParagraphs.reduce((s, l) => s + l.length, 0));
+    const adjustedLineH = Math.max(2.1, chosenCfg.bodyLineH - (excess + 1.5) / totalBodyLines);
+    chosenCfg = {
+      ...chosenCfg,
+      bodyLineH: adjustedLineH,
+      paraGap: Math.max(0.4, chosenCfg.paraGap - 0.3)
+    };
+    chosenMetrics = measureLayout(chosenCfg);
+  }
+
+  // Render Title & Purpose Banner
+  let y = afterDividerY + chosenCfg.bannerTopGap;
+  doc.setFont('times', 'bold');
+  doc.setFontSize(chosenMetrics.titleFontSize);
+  doc.setTextColor(...NAVY);
+  chosenMetrics.bannerLines.forEach((ln, idx) => {
+    doc.text(ln, PAGE_W / 2, y + idx * 4.8, { align: 'center' });
+  });
+
+  y += (chosenMetrics.bannerLines.length - 1) * 4.8 + chosenCfg.bannerSubGap;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.8);
+  doc.setTextColor(...ROYAL);
+  doc.text(`For ${sanitizePdfText(letter.programOrPurpose)}`, PAGE_W / 2, y, { align: 'center' });
+
+  y += 2.6;
+  doc.setDrawColor(...GOLD);
+  doc.setLineWidth(0.5);
+  doc.line(PAGE_W / 2 - 34, y, PAGE_W / 2 + 34, y);
+
+  y += chosenCfg.tableTopGap;
+
+  // Structured Holder / Applicant Information Table
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.8);
+  doc.setTextColor(...NAVY);
+  doc.text(sanitizePdfText(letter.tableHeading || 'APPLICANT INFORMATION').toUpperCase(), MARGIN, y);
+  y += 2.0;
+
+  const rowH = chosenCfg.rowH;
+  const labelColW = 46;
   const tableH = infoRows.length * rowH;
 
   doc.setFillColor(...LIGHT_BG);
@@ -429,230 +708,210 @@ export async function generateRecommendationLetterPdfBuffer(params: {
     doc.setDrawColor(...BORDER_SOFT);
     doc.line(MARGIN + labelColW, ry, MARGIN + labelColW, ry + rowH);
 
+    const textOffsetY = rowH * 0.68;
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.6);
+    doc.setFontSize(rowH <= 3.9 ? 7.0 : 7.4);
     doc.setTextColor(...NAVY);
-    doc.text(label, MARGIN + 2.8, ry + 3.9);
+    doc.text(label, MARGIN + 2.6, ry + textOffsetY);
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
+    doc.setFontSize(rowH <= 3.9 ? 7.2 : 7.6);
     doc.setTextColor(...SLATE_DARK);
-    const valText = doc.splitTextToSize(value || '—', CONTENT_W - labelColW - 5) as string[];
-    doc.text(valText[0] || '—', MARGIN + labelColW + 3, ry + 3.9);
+    const valText = doc.splitTextToSize(value || '-', CONTENT_W - labelColW - 5) as string[];
+    doc.text(valText[0] || '-', MARGIN + labelColW + 2.8, ry + textOffsetY);
   });
 
-  y += tableH + 5.5;
-
-  // Pagination Helper
-  const ensureSpace = (neededMm: number) => {
-    if (y + neededMm > FOOTER_Y - 5) {
-      doc.addPage();
-      pageNumber += 1;
-      drawPageChrome(doc, logoDataUrl, letter, effectiveStatus, pageNumber);
-      y = 20;
-      doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.0);
-      doc.setTextColor(...NAVY);
-      doc.text(
-        `OFFICIAL LETTER OF RECOMMENDATION — ${sanitizePdfText(letter.recipientName).toUpperCase()} (${sanitizePdfText(letter.letterNumber)})`,
-        MARGIN,
-        y
-      );
-      doc.setDrawColor(...GOLD);
-      doc.setLineWidth(0.35);
-      doc.line(MARGIN, y + 2, PAGE_W - MARGIN, y + 2);
-      y += 8;
-    }
-  };
+  y += tableH + chosenCfg.tableAfterGap;
 
   // Addressee Block ("To:")
-  const addresseeLines = sanitizePdfText(letter.addressee || 'To Whom It May Concern')
-    .split('\n')
-    .map(l => l.trim())
-    .filter(Boolean);
-  ensureSpace(6 + addresseeLines.length * 4.1 + 12);
-
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.4);
+  doc.setFontSize(chosenCfg.addresseeFont - 0.3);
   doc.setTextColor(...NAVY);
   doc.text('To:', MARGIN, y);
-  y += 4.2;
+  y += 3.8;
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.0);
+  doc.setFontSize(chosenCfg.addresseeFont);
   doc.setTextColor(...SLATE_DARK);
   addresseeLines.forEach(line => {
     doc.text(line, MARGIN, y);
-    y += 4.1;
+    y += chosenCfg.addresseeLineH;
   });
 
-  y += 2.2;
+  y += 1.8;
 
   // Subject Line
-  const subjectText = `Subject: ${sanitizePdfText(letter.subjectLine || `Official Recommendation for ${displayFullName}`)}`;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.4);
-  const subjectWrapped = doc.splitTextToSize(subjectText, CONTENT_W) as string[];
-  ensureSpace(subjectWrapped.length * 4.2 + 8);
+  doc.setFontSize(chosenCfg.subjectFont);
   doc.setTextColor(...NAVY);
-  doc.text(subjectWrapped, MARGIN, y);
-  y += subjectWrapped.length * 4.2 + 3.2;
+  chosenMetrics.subjectWrapped.forEach((ln, idx) => {
+    doc.text(ln, MARGIN, y + idx * chosenCfg.subjectLineH);
+  });
+  y += chosenMetrics.subjectWrapped.length * chosenCfg.subjectLineH + 2.4;
 
   // Salutation
   doc.setFont('times', 'bold');
-  doc.setFontSize(10.0);
+  doc.setFontSize(chosenCfg.salutationFont);
   doc.setTextColor(...SLATE_DARK);
-  doc.text(sanitizePdfText(letter.salutation || 'Dear Members of the Selection Committee,'), MARGIN, y);
-  y += 5.2;
+  doc.text(salutationText, MARGIN, y);
+  y += chosenCfg.salutationGap;
 
-  // Recommendation Body Paragraphs
-  const paragraphs = (letter.bodyParagraphs || []).map(p => sanitizePdfText(p)).filter(Boolean);
-  for (const para of paragraphs) {
+  // Body Paragraphs (strictly single-page)
+  const bodyLineFactor = chosenMetrics.wrappedParagraphs.length > 0
+    ? chosenCfg.bodyLineH / (chosenCfg.bodyFont * 0.352778)
+    : 1.2;
+  for (const wrapped of chosenMetrics.wrappedParagraphs) {
     doc.setFont('times', 'normal');
-    doc.setFontSize(9.8);
-    const wrapped = doc.splitTextToSize(para, CONTENT_W) as string[];
-    const blockH = wrapped.length * 4.35 + 2.6;
-    ensureSpace(blockH);
+    doc.setFontSize(chosenCfg.bodyFont);
     doc.setTextColor(...SLATE_DARK);
-    doc.text(wrapped, MARGIN, y, { lineHeightFactor: 1.24 });
-    y += blockH;
+    doc.text(wrapped, MARGIN, y, { lineHeightFactor: Math.max(1.02, bodyLineFactor) });
+    y += wrapped.length * chosenCfg.bodyLineH + chosenCfg.paraGap;
   }
 
-  // Atomic Executive Signatory, Official Stamp & QR Authentication Block
-  ensureSpace(58);
-  y += 2;
+  // Anchor bottom Executive Signatory, Official Stamp & QR Verification Block gracefully on Page 1
+  const remainingGap = CONTENT_BOTTOM_MAX - (y + chosenMetrics.totalSigH);
+  if (remainingGap > 4) {
+    y += Math.min(12, remainingGap * 0.45);
+  }
 
   doc.setFont('times', 'bold');
-  doc.setFontSize(10.0);
+  doc.setFontSize(chosenCfg.salutationFont);
   doc.setTextColor(...SLATE_DARK);
   doc.text('Sincerely,', MARGIN, y);
-  y += 4.5;
+  y += chosenCfg.sigCompact === 2 ? 3.2 : 3.8;
 
   doc.setDrawColor(...NAVY);
   doc.setLineWidth(0.4);
   doc.line(MARGIN, y, PAGE_W - MARGIN, y);
-  y += 4.5;
+  y += chosenCfg.sigCompact === 2 ? 3.0 : 4.2;
 
   const sigBlockTopY = y;
+  const sigImgH = chosenCfg.sigCompact === 2 ? 11.5 : chosenCfg.sigCompact === 1 ? 13.0 : 14.5;
 
   // LEFT COLUMN: Authorized Digital Signature + Signatory & Organization Contact Details
   const leftSigX = MARGIN;
   if (signaturePngDataUrl) {
-    drawContainImage(doc, signaturePngDataUrl, leftSigX + 1, sigBlockTopY, 44, 15);
+    drawContainImage(doc, signaturePngDataUrl, leftSigX + 1, sigBlockTopY, 42, sigImgH);
   } else {
     doc.setDrawColor(...BORDER_SOFT);
     doc.setLineWidth(0.25);
-    doc.roundedRect(leftSigX, sigBlockTopY + 1, 48, 13, 1, 1);
+    doc.roundedRect(leftSigX, sigBlockTopY + 0.5, 46, sigImgH - 1.5, 1, 1);
     doc.setFont('helvetica', 'italic');
-    doc.setFontSize(6.5);
+    doc.setFontSize(6.2);
     doc.setTextColor(...SLATE_MUTED);
-    doc.text('Authorized Representative Signature', leftSigX + 24, sigBlockTopY + 8.5, { align: 'center' });
+    doc.text('Authorized Representative Signature', leftSigX + 23, sigBlockTopY + sigImgH / 2 + 1, {
+      align: 'center'
+    });
   }
 
   doc.setDrawColor(...NAVY);
-  doc.setLineWidth(0.4);
-  doc.line(leftSigX, sigBlockTopY + 17.5, leftSigX + 64, sigBlockTopY + 17.5);
+  doc.setLineWidth(0.38);
+  doc.line(leftSigX, sigBlockTopY + chosenMetrics.sigImgDrop, leftSigX + 62, sigBlockTopY + chosenMetrics.sigImgDrop);
 
-  let sigTextY = sigBlockTopY + 21.8;
+  let sigTextY = sigBlockTopY + chosenMetrics.sigImgDrop + 3.6;
   doc.setFont('times', 'bold');
-  doc.setFontSize(9.8);
+  doc.setFontSize(chosenCfg.sigCompact === 2 ? 9.0 : 9.6);
   doc.setTextColor(...NAVY);
   doc.text(sanitizePdfText(letter.signatoryName), leftSigX, sigTextY);
-  sigTextY += 3.8;
+  sigTextY += chosenMetrics.sigLineGap + 0.4;
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.6);
+  doc.setFontSize(chosenCfg.sigCompact === 2 ? 7.0 : 7.4);
   doc.setTextColor(...ROYAL);
-  const titleLines = doc.splitTextToSize(sanitizePdfText(letter.signatoryTitle), 74) as string[];
-  titleLines.slice(0, 2).forEach(ln => {
+  sigTitleLines.slice(0, 2).forEach(ln => {
     doc.text(ln, leftSigX, sigTextY);
-    sigTextY += 3.4;
+    sigTextY += chosenMetrics.sigLineGap;
   });
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
+  doc.setFontSize(chosenCfg.sigCompact === 2 ? 6.6 : 7.0);
   doc.setTextColor(...SLATE_DARK);
-  const orgSmallLines = doc.splitTextToSize(sanitizePdfText(letter.organizationName), 76) as string[];
-  orgSmallLines.slice(0, 2).forEach(ln => {
+  sigOrgSmallLines.slice(0, 2).forEach(ln => {
     doc.text(ln, leftSigX, sigTextY);
-    sigTextY += 3.2;
+    sigTextY += chosenMetrics.sigLineGap;
   });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.9);
+  doc.setFontSize(chosenCfg.sigCompact === 2 ? 6.3 : 6.7);
   doc.setTextColor(...SLATE_MUTED);
   doc.text(`Official Email: ${sanitizePdfText(letter.organizationEmail)}`, leftSigX, sigTextY);
-  sigTextY += 3.2;
+  sigTextY += chosenMetrics.sigLineGap;
   doc.text(`Contact Number: ${sanitizePdfText(letter.organizationPhone)}`, leftSigX, sigTextY);
-  sigTextY += 3.2;
-  const officeLines = doc.splitTextToSize(`Office Address: ${sanitizePdfText(letter.organizationAddress)}`, 76) as string[];
-  officeLines.slice(0, 2).forEach(ln => {
+  sigTextY += chosenMetrics.sigLineGap;
+  sigOfficeLines.slice(0, 2).forEach(ln => {
     doc.text(ln, leftSigX, sigTextY);
-    sigTextY += 3.2;
+    sigTextY += chosenMetrics.sigLineGap;
   });
 
   // CENTER COLUMN: Official Organization Stamp
+  const stampSize = chosenCfg.sigCompact === 2 ? 27 : chosenCfg.sigCompact === 1 ? 29 : 31;
   const stampCenterX = letter.includeQrVerification !== false ? PAGE_W / 2 + 2 : PAGE_W - MARGIN - 28;
-  const stampCenterY = sigBlockTopY + 18;
+  const stampCenterY = sigBlockTopY + stampSize / 2 + 1.5;
   if (letter.includeOfficialSeal !== false) {
     if (stampPngDataUrl) {
-      drawContainImage(doc, stampPngDataUrl, stampCenterX - 16, sigBlockTopY + 2, 32, 32);
+      drawContainImage(doc, stampPngDataUrl, stampCenterX - stampSize / 2, sigBlockTopY + 1, stampSize, stampSize);
     } else {
+      const rOuter = stampSize / 2 - 1.5;
+      const rInner = rOuter - 2.2;
       doc.setDrawColor(...NAVY);
       doc.setLineWidth(0.55);
-      doc.circle(stampCenterX, stampCenterY, 14.5);
+      doc.circle(stampCenterX, stampCenterY, rOuter);
       doc.setDrawColor(...GOLD);
       doc.setLineWidth(0.3);
-      doc.circle(stampCenterX, stampCenterY, 12.2);
+      doc.circle(stampCenterX, stampCenterY, rInner);
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(5.5);
+      doc.setFontSize(5.3);
       doc.setTextColor(...NAVY);
-      doc.text('NEXGEN COUNCIL', stampCenterX, stampCenterY - 4.2, { align: 'center' });
-      doc.setFontSize(5);
+      doc.text('NEXGEN COUNCIL', stampCenterX, stampCenterY - 4.0, { align: 'center' });
+      doc.setFontSize(4.8);
       doc.setTextColor(...ROYAL);
       doc.text('OFFICIAL SEAL', stampCenterX, stampCenterY + 0.5, { align: 'center' });
       doc.setTextColor(...GOLD);
-      doc.text('VERIFIED DOCUMENT', stampCenterX, stampCenterY + 5, { align: 'center' });
+      doc.text('VERIFIED DOCUMENT', stampCenterX, stampCenterY + 4.8, { align: 'center' });
     }
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.5);
+    doc.setFontSize(6.2);
     doc.setTextColor(...SLATE_MUTED);
-    doc.text('OFFICIAL ORGANIZATION STAMP', stampCenterX, sigBlockTopY + 37.5, { align: 'center' });
+    doc.text('OFFICIAL ORGANIZATION STAMP', stampCenterX, sigBlockTopY + stampSize + 3.2, { align: 'center' });
   }
 
   // RIGHT COLUMN: QR Verification Block
   if (qrDataUrl) {
-    const qrBoxX = PAGE_W - MARGIN - 54;
+    const qrBoxW = 54;
+    const qrBoxH = chosenMetrics.qrBoxH;
+    const qrBoxX = PAGE_W - MARGIN - qrBoxW;
+    const qrImgSize = chosenCfg.sigCompact === 2 ? 20.5 : 23.0;
     doc.setFillColor(...LIGHT_BG);
     doc.setDrawColor(...BORDER_SOFT);
     doc.setLineWidth(0.3);
-    doc.roundedRect(qrBoxX, sigBlockTopY, 54, 38.5, 1.5, 1.5, 'FD');
+    doc.roundedRect(qrBoxX, sigBlockTopY, qrBoxW, qrBoxH, 1.5, 1.5, 'FD');
 
-    doc.addImage(qrDataUrl, 'PNG', qrBoxX + 3, sigBlockTopY + 3, 24, 24, undefined, 'FAST');
+    doc.addImage(qrDataUrl, 'PNG', qrBoxX + 2.8, sigBlockTopY + 2.5, qrImgSize, qrImgSize, undefined, 'FAST');
 
+    const qrTextX = qrBoxX + qrImgSize + 5.2;
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.5);
+    doc.setFontSize(6.2);
     doc.setTextColor(...NAVY);
-    doc.text('SCAN TO VERIFY', qrBoxX + 29, sigBlockTopY + 7.2);
+    doc.text('SCAN TO VERIFY', qrTextX, sigBlockTopY + 6.5);
 
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(5.7);
-    doc.setTextColor(...SLATE_MUTED);
-    const qrNote = doc.splitTextToSize(
-      `Online verification at ${websiteClean}/track`,
-      22.5
-    ) as string[];
-    doc.text(qrNote, qrBoxX + 29, sigBlockTopY + 11.2, { lineHeightFactor: 1.25 });
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6.0);
-    doc.setTextColor(...ROYAL);
-    doc.text(sanitizePdfText(letter.letterNumber), qrBoxX + 3, sigBlockTopY + 32.5);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(5.5);
     doc.setTextColor(...SLATE_MUTED);
-    doc.text(`Issued: ${formatDateReadable(letter.issueDate || letter.issuedAt)}`, qrBoxX + 3, sigBlockTopY + 36);
+    const qrNote = doc.splitTextToSize(
+      `Online verification at ${websiteClean}/track`,
+      qrBoxW - qrImgSize - 7.5
+    ) as string[];
+    doc.text(qrNote, qrTextX, sigBlockTopY + 10.3, { lineHeightFactor: 1.22 });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.8);
+    doc.setTextColor(...ROYAL);
+    doc.text(sanitizePdfText(letter.letterNumber), qrBoxX + 2.8, sigBlockTopY + qrBoxH - 5.8);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(5.3);
+    doc.setTextColor(...SLATE_MUTED);
+    doc.text(`Issued: ${formatDateReadable(letter.issueDate || letter.issuedAt)}`, qrBoxX + 2.8, sigBlockTopY + qrBoxH - 2.4);
   }
 
   return Buffer.from(doc.output('arraybuffer'));

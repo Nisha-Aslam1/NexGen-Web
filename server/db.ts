@@ -3631,6 +3631,8 @@ class Database {
           l.letterNumber.toLowerCase().includes(q) ||
           l.recipientName.toLowerCase().includes(q) ||
           (l.recipientEmail || '').toLowerCase().includes(q) ||
+          (l.letterCategory || '').toLowerCase().includes(q) ||
+          (l.documentTitle || '').toLowerCase().includes(q) ||
           l.organizationRole.toLowerCase().includes(q) ||
           l.programOrPurpose.toLowerCase().includes(q) ||
           l.signatoryName.toLowerCase().includes(q)
@@ -3665,6 +3667,10 @@ class Database {
 
   createRecommendationLetter(params: {
     referenceCode?: string;
+    letterCategory?: string;
+    documentTitle?: string;
+    tableHeading?: string;
+    purposeLabel?: string;
     recipientTitle?: string;
     recipientName: string;
     recipientEmail?: string;
@@ -3737,6 +3743,10 @@ class Database {
       letterNumber: this.generateUniqueRecommendationNumber(),
       verificationToken: crypto.randomBytes(24).toString('hex'),
       referenceCode: params.referenceCode?.trim() || undefined,
+      letterCategory: String(params.letterCategory || 'Recommendation Letter').trim(),
+      documentTitle: String(params.documentTitle || 'OFFICIAL LETTER OF RECOMMENDATION').trim(),
+      tableHeading: String(params.tableHeading || 'APPLICANT INFORMATION').trim(),
+      purposeLabel: String(params.purposeLabel || 'Scholarship / Program:').trim(),
       recipientTitle,
       recipientName,
       recipientEmail: params.recipientEmail?.trim() || undefined,
@@ -3798,6 +3808,10 @@ class Database {
     const updated: RecommendationLetter = {
       ...current,
       ...(updates.referenceCode !== undefined ? { referenceCode: updates.referenceCode?.trim() || undefined } : {}),
+      ...(updates.letterCategory !== undefined ? { letterCategory: updates.letterCategory.trim() || 'Recommendation Letter' } : {}),
+      ...(updates.documentTitle !== undefined ? { documentTitle: updates.documentTitle.trim() || 'OFFICIAL LETTER OF RECOMMENDATION' } : {}),
+      ...(updates.tableHeading !== undefined ? { tableHeading: updates.tableHeading.trim() || 'APPLICANT INFORMATION' } : {}),
+      ...(updates.purposeLabel !== undefined ? { purposeLabel: updates.purposeLabel.trim() || 'Scholarship / Program:' } : {}),
       ...(updates.recipientTitle !== undefined ? { recipientTitle: updates.recipientTitle?.trim() || '' } : {}),
       ...(updates.recipientName !== undefined && updates.recipientName.trim()
         ? { recipientName: updates.recipientName.trim() }

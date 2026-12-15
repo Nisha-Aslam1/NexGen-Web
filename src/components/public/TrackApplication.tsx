@@ -512,13 +512,13 @@ export const TrackApplication: React.FC = () => {
                   }`}
                 >
                   {recTokenVerification.effectiveStatus === 'ACTIVE' &&
-                    'ACTIVE — Official Letter of Recommendation is authentic, active, and verified by the Council Secretariat.'}
+                    `ACTIVE — ${recTokenVerification.documentType || 'Official Council Document'} is authentic, active, and verified by the Council Secretariat.`}
                   {recTokenVerification.effectiveStatus === 'REVOKED' &&
-                    `REVOKED — This recommendation letter has been revoked by an authorized administrator.${
+                    `REVOKED — This official letter has been revoked by an authorized administrator.${
                       recTokenVerification.revocationReason ? ` Reason: ${recTokenVerification.revocationReason}` : ''
                     }`}
                   {recTokenVerification.effectiveStatus === 'EXPIRED' &&
-                    'EXPIRED — Recommendation letter validity period has ended.'}
+                    'EXPIRED — Document validity period has ended.'}
                   {recTokenVerification.effectiveStatus === 'NOT FOUND' &&
                     'NOT FOUND — Reference number or verification token is invalid or does not exist.'}
                 </div>
@@ -530,15 +530,15 @@ export const TrackApplication: React.FC = () => {
                       <strong className="font-mono text-indigo-950">{recTokenVerification.letterNumber}</strong>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Recommended Candidate</span>
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Official Holder / Recipient</span>
                       <strong className="text-slate-900">{recTokenVerification.recipientName}</strong>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Organizational Role</span>
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Organizational Designation</span>
                       <strong className="text-slate-900">{recTokenVerification.organizationRole}</strong>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 sm:col-span-2">
-                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Scholarship / Program</span>
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Purpose / Endorsement</span>
                       <strong className="text-slate-900">{recTokenVerification.programOrPurpose}</strong>
                     </div>
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
@@ -1152,7 +1152,7 @@ export const TrackApplication: React.FC = () => {
                     </div>
                     <div>
                       <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 block">
-                        OFFICIAL LETTER OF RECOMMENDATION
+                        {applicationData.recommendationLetter.documentTitle || 'OFFICIAL LETTER OF RECOMMENDATION'}
                       </span>
                       <h4 className="font-serif font-bold text-base text-white mt-0.5">
                         {[applicationData.recommendationLetter.recipientTitle, applicationData.recommendationLetter.recipientName]

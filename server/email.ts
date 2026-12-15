@@ -1705,6 +1705,8 @@ export interface RecommendationLetterEmailOptions {
   letterId: string;
   letterNumber: string;
   verificationToken: string;
+  letterCategory?: string;
+  documentTitle?: string;
   organizationRole: string;
   programOrPurpose: string;
   issueDate: string;
@@ -1723,6 +1725,11 @@ export function buildRecommendationLetterEmail(opts: RecommendationLetterEmailOp
   buttons: EmailButton[];
 } {
   const fullName = [opts.recipientTitle, opts.recipientName].map(s => String(s || '').trim()).filter(Boolean).join(' ') || 'Candidate';
+  const rawDocTitle = String(opts.documentTitle || 'Official Letter of Recommendation').trim();
+  const displayDocTitle = rawDocTitle
+    .toLowerCase()
+    .replace(/\b\w/g, c => c.toUpperCase());
+  const safeDocTitle = escapeHtml(displayDocTitle);
   const safeFullName = escapeHtml(fullName);
   const safeLetterNumber = escapeHtml(String(opts.letterNumber || '').trim());
   const safeRole = escapeHtml(String(opts.organizationRole || '').trim());
@@ -1745,12 +1752,12 @@ export function buildRecommendationLetterEmail(opts: RecommendationLetterEmailOp
     opts.letterId
   )}/pdf?token=${encodeURIComponent(opts.verificationToken)}`;
 
-  const subject = `Official Letter of Recommendation (${opts.letterNumber}) — ${fullName}`;
+  const subject = `${displayDocTitle} (${opts.letterNumber}) — ${fullName}`;
 
   const buttons: EmailButton[] = [
     {
       id: 'download_recommendation_pdf',
-      label: 'Download Verified Recommendation PDF',
+      label: 'Download Verified Official PDF',
       url: pdfUrl,
       style: 'amber',
       align: 'center'
@@ -1769,7 +1776,7 @@ export function buildRecommendationLetterEmail(opts: RecommendationLetterEmailOp
       Greetings,
     </p>
     <p style="margin: 0 0 16px 0; color: #e2e8f0; font-size: 15px; line-height: 1.65;">
-      Please find issued by the Secretariat of <strong style="color: #fbbf24;">${safeOrg}</strong> an official, signed, and digitally verifiable <strong style="color: #34d399;">Letter of Recommendation</strong> for <strong>${safeFullName}</strong>.
+      Please find issued by the Secretariat of <strong style="color: #fbbf24;">${safeOrg}</strong> an official, signed, and digitally verifiable <strong style="color: #34d399;">${safeDocTitle}</strong> for <strong>${safeFullName}</strong>.
     </p>
 
     ${
@@ -1782,13 +1789,14 @@ export function buildRecommendationLetterEmail(opts: RecommendationLetterEmailOp
 
     <div style="margin: 18px 0; padding: 16px 18px; background-color: #020617; border: 1px solid #334155; border-left: 4px solid #f59e0b; border-radius: 10px;">
       <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #fbbf24; margin-bottom: 10px;">
-        Official Recommendation Record
+        Official Document Summary
       </div>
       <div style="font-size: 14px; color: #f8fafc; line-height: 1.75;">
+        <div><strong>Document Type:</strong> ${safeDocTitle}</div>
         <div><strong>Letter Number:</strong> ${safeLetterNumber}</div>
-        <div><strong>Candidate Name:</strong> ${safeFullName}</div>
+        <div><strong>Recipient / Holder:</strong> ${safeFullName}</div>
         <div><strong>Organizational Role:</strong> ${safeRole}</div>
-        <div><strong>Scholarship / Purpose:</strong> ${safeProgram}</div>
+        <div><strong>Purpose / Endorsement:</strong> ${safeProgram}</div>
         <div><strong>Issue Date:</strong> ${safeIssueDate}</div>
         <div><strong>Authorized Signatory:</strong> ${safeSignatory} (${safeSignatoryTitle})</div>
       </div>
@@ -1798,7 +1806,7 @@ export function buildRecommendationLetterEmail(opts: RecommendationLetterEmailOp
       ${
         opts.hasPdfAttachment
           ? 'The signed A4 PDF document is attached directly to this email. You may also use the secure buttons below to download an official copy or verify the credential directly on our Council Verification Portal.'
-          : 'Use the secure buttons below to download the signed A4 PDF copy or verify the authenticity of this recommendation letter directly on our Council Verification Portal.'
+          : 'Use the secure buttons below to download the signed A4 PDF copy or verify the authenticity of this official document directly on our Council Verification Portal.'
       }
     </p>
 
@@ -1811,15 +1819,16 @@ export function buildRecommendationLetterEmail(opts: RecommendationLetterEmailOp
   `.trim();
 
   const message = [
-    `Official Letter of Recommendation — ${fullName}`,
+    `${displayDocTitle} — ${fullName}`,
     '',
     opts.customNote?.trim() ? opts.customNote.trim() : '',
     opts.customNote?.trim() ? '' : '',
-    'Official Recommendation Summary:',
+    'Official Document Summary:',
+    `- Document Type: ${displayDocTitle}`,
     `- Letter Number: ${opts.letterNumber}`,
-    `- Candidate Name: ${fullName}`,
+    `- Recipient / Holder: ${fullName}`,
     `- Organizational Role: ${opts.organizationRole}`,
-    `- Scholarship / Purpose: ${opts.programOrPurpose}`,
+    `- Purpose / Endorsement: ${opts.programOrPurpose}`,
     `- Issue Date: ${opts.issueDate}`,
     `- Signatory: ${opts.signatoryName} (${opts.signatoryTitle})`,
     '',

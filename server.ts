@@ -3825,6 +3825,8 @@ app.post(
       letterId: letter.id,
       letterNumber: letter.letterNumber,
       verificationToken: letter.verificationToken,
+      letterCategory: letter.letterCategory,
+      documentTitle: letter.documentTitle,
       organizationRole: letter.organizationRole,
       programOrPurpose: letter.programOrPurpose,
       issueDate: letter.issueDate || letter.issuedAt,
@@ -3911,14 +3913,19 @@ app.get('/api/recommendation-letters/verify/:token', appointmentVerifyLimiter, (
   }
 
   const effectiveStatus = db.getEffectiveRecommendationStatus(letter);
+  const prettyDocType = String(letter.documentTitle || 'Official Letter of Recommendation')
+    .toLowerCase()
+    .replace(/\b\w/g, c => c.toUpperCase());
   return res.json({
     found: true,
     effectiveStatus,
     organizationName: letter.organizationName || 'NexGen Women Empowerment & Youth Leadership Council',
-    documentType: 'Official Letter of Recommendation',
+    documentType: prettyDocType,
+    letterCategory: letter.letterCategory || 'Recommendation Letter',
+    documentTitle: letter.documentTitle || 'OFFICIAL LETTER OF RECOMMENDATION',
     letterId: letter.id,
     letterNumber: letter.letterNumber,
-    referenceCode: letter.letterNumber,
+    referenceCode: letter.referenceCode || letter.letterNumber,
     recipientName: [letter.recipientTitle, letter.recipientName].filter(Boolean).join(' '),
     organizationRole: letter.organizationRole,
     programOrPurpose: letter.programOrPurpose,

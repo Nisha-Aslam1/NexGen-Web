@@ -11,7 +11,6 @@ import {
   Ban,
   RotateCcw,
   Trash2,
-  Sparkles,
   CheckCircle2,
   ShieldCheck,
   Send,
@@ -29,11 +28,11 @@ export const AdminRecommendationLetters: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'All' | 'ACTIVE' | 'REVOKED' | 'EXPIRED'>('All');
+  const [categoryFilter, setCategoryFilter] = useState<string>('All');
 
   // Studio Modal State
   const [modalOpen, setModalOpen] = useState(false);
   const [editingLetter, setEditingLetter] = useState<RecommendationLetter | null>(null);
-  const [presetMode, setPresetMode] = useState<'jalwa_sbw' | null>(null);
 
   // Send Email Modal State
   const [emailModalLetter, setEmailModalLetter] = useState<RecommendationLetter | null>(null);
@@ -60,11 +59,11 @@ export const AdminRecommendationLetters: React.FC = () => {
     setLoading(true);
     try {
       const res = await authFetch('/api/admin/recommendation-letters');
-      if (!res.ok) throw new Error('Failed to load recommendation letters');
+      if (!res.ok) throw new Error('Failed to load official letters');
       const data = await res.json();
       setLetters(Array.isArray(data) ? data : []);
     } catch (err: any) {
-      addToast(err.message || 'Could not load recommendation letters.', 'error');
+      addToast(err.message || 'Could not load official letters.', 'error');
     } finally {
       setLoading(false);
     }
@@ -83,50 +82,48 @@ export const AdminRecommendationLetters: React.FC = () => {
     return { total, active, revoked, emailed, downloads };
   }, [letters]);
 
+  const categoriesAvailable = useMemo(() => {
+    const set = new Set<string>([
+      'Designation Letter',
+      'Recommendation Letter',
+      'Experience & Service Letter',
+      'Appreciation & Commendation',
+      'Employment & Character Reference',
+      'Visa & Delegation Support'
+    ]);
+    letters.forEach(l => {
+      if (l.letterCategory?.trim()) set.add(l.letterCategory.trim());
+    });
+    return Array.from(set);
+  }, [letters]);
+
   const filteredLetters = useMemo(() => {
     const q = search.trim().toLowerCase();
     return letters.filter(letter => {
       const eff = letter.effectiveStatus || (letter.status === 'Revoked' ? 'REVOKED' : 'ACTIVE');
       if (statusFilter !== 'All' && eff !== statusFilter) return false;
+      const cat = (letter.letterCategory || 'Recommendation Letter').trim();
+      if (categoryFilter !== 'All' && cat !== categoryFilter) return false;
       if (!q) return true;
       return (
         letter.letterNumber.toLowerCase().includes(q) ||
         letter.recipientName.toLowerCase().includes(q) ||
         (letter.recipientEmail || '').toLowerCase().includes(q) ||
+        cat.toLowerCase().includes(q) ||
         letter.organizationRole.toLowerCase().includes(q) ||
         letter.programOrPurpose.toLowerCase().includes(q) ||
         letter.signatoryName.toLowerCase().includes(q)
       );
     });
-  }, [letters, search, statusFilter]);
+  }, [letters, search, statusFilter, categoryFilter]);
 
-  const openJalwaPresetModal = () => {
-    const existingJalwa = letters.find(
-      l =>
-        l.recipientName.toLowerCase().includes('jalwa nawab') &&
-        l.programOrPurpose.toLowerCase().includes('sbw')
-    );
-    if (existingJalwa) {
-      setEditingLetter(existingJalwa);
-      setPresetMode(null);
-      setModalOpen(true);
-      addToast(`Loaded existing issued letter ${existingJalwa.letterNumber} for Ms. Jalwa Nawab.`, 'info');
-      return;
-    }
+  const openNewModal = () => {
     setEditingLetter(null);
-    setPresetMode('jalwa_sbw');
-    setModalOpen(true);
-  };
-
-  const openBlankModal = () => {
-    setEditingLetter(null);
-    setPresetMode(null);
     setModalOpen(true);
   };
 
   const openEditModal = (letter: RecommendationLetter) => {
     setEditingLetter(letter);
-    setPresetMode(null);
     setModalOpen(true);
   };
 
@@ -140,7 +137,9 @@ export const AdminRecommendationLetters: React.FC = () => {
 
   const handleDownloadPdf = async (letter: RecommendationLetter) => {
     try {
-      const res = await authFetch(`/api/recommendation-letters/${encodeURIComponent(letter.id)}/pdf?disposition=attachment`);
+      const res = await authFetch(
+        `/api/recommendation-letters/${encodeURIComponent(letter.id)}/pdf?disposition=attachment`
+      );
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || 'Failed to download PDF');
@@ -149,7 +148,7 @@ export const AdminRecommendationLetters: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `NexGen-Recommendation-${letter.letterNumber}-${letter.recipientName.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+      a.download = `NexGen-Letter-${letter.letterNumber}-${letter.recipientName.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -157,12 +156,14 @@ export const AdminRecommendationLetters: React.FC = () => {
       addToast(`Downloaded ${letter.letterNumber}.pdf`, 'success');
       fetchLetters();
     } catch (err: any) {
-      addToast(err.message || 'Could not download recommendation PDF.', 'error');
+      addToast(err.message || 'Could not download official PDF.', 'error');
     }
   };
 
   const handleCopyVerifyLink = async (letter: RecommendationLetter) => {
-    const url = `${window.location.origin}/track?code=${encodeURIComponent(letter.letterNumber)}&token=${encodeURIComponent(letter.verificationToken)}`;
+    const url = `${window.location.origin}/track?code=${encodeURIComponent(letter.letterNumber)}&token=${encodeURIComponent(
+      letter.verificationToken
+    )}`;
     try {
       await navigator.clipboard.writeText(url);
       addToast(`Copied QR verification link for ${letter.letterNumber}.`, 'success');
@@ -196,11 +197,11 @@ export const AdminRecommendationLetters: React.FC = () => {
       );
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Failed to dispatch official recommendation email.');
+        throw new Error(data.error || 'Failed to dispatch official letter email.');
       }
 
       addToast(
-        `Official Recommendation PDF (${emailModalLetter.letterNumber}) emailed to ${emailTo.trim()}!`,
+        `Official PDF (${emailModalLetter.letterNumber}) emailed to ${emailTo.trim()}!`,
         'success'
       );
       setEmailModalLetter(null);
@@ -251,7 +252,7 @@ export const AdminRecommendationLetters: React.FC = () => {
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Failed to delete letter.');
-      addToast(`Deleted recommendation letter ${deleteTarget.letterNumber}.`, 'success');
+      addToast(`Deleted official letter ${deleteTarget.letterNumber}.`, 'success');
       setDeleteTarget(null);
       fetchLetters();
     } catch (err: any) {
@@ -267,10 +268,10 @@ export const AdminRecommendationLetters: React.FC = () => {
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-serif font-bold text-slate-900 tracking-tight">
-            Official Letters of Recommendation
+            Official Recommendation &amp; Designation Letters
           </h1>
           <p className="text-xs text-slate-600 mt-1">
-            Issue digitally signed, stamped, and QR-verified recommendation letters with direct official PDF email dispatch.
+            Issue Designation, Volunteer Service, Scholarship Recommendation, Appreciation, Reference &amp; Delegation letters with official seal, signature &amp; QR verification.
           </p>
         </div>
 
@@ -285,25 +286,14 @@ export const AdminRecommendationLetters: React.FC = () => {
           </button>
 
           {canEdit && (
-            <>
-              <button
-                type="button"
-                onClick={openJalwaPresetModal}
-                className="px-4 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs whitespace-nowrap shrink-0"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Issue Jalwa Nawab (SBW Berlin)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={openBlankModal}
-                className="px-4 py-2 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs whitespace-nowrap shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>New Recommendation Letter</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={openNewModal}
+              className="px-4 py-2 rounded-lg bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Issue Official Letter</span>
+            </button>
           )}
         </div>
       </div>
@@ -332,16 +322,31 @@ export const AdminRecommendationLetters: React.FC = () => {
       </div>
 
       {/* Filters & Search */}
-      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Search by letter #, name, email, role, or scholarship..."
-            className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-200"
-          />
+      <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Search by letter #, name, email, role, or category..."
+              className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-200"
+            />
+          </div>
+
+          <select
+            value={categoryFilter}
+            onChange={e => setCategoryFilter(e.target.value)}
+            className="px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white text-slate-700 font-medium focus:outline-none focus:ring-2 focus:ring-indigo-200"
+          >
+            <option value="All">All Letter Templates</option>
+            {categoriesAvailable.map(cat => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div className="flex items-center gap-1.5 flex-wrap">
@@ -350,13 +355,13 @@ export const AdminRecommendationLetters: React.FC = () => {
               key={st}
               type="button"
               onClick={() => setStatusFilter(st)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                 statusFilter === st
                   ? 'bg-slate-900 text-white'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
               }`}
             >
-              {st === 'All' ? 'All Letters' : st}
+              {st === 'All' ? 'All Statuses' : st}
             </button>
           ))}
         </div>
@@ -365,16 +370,16 @@ export const AdminRecommendationLetters: React.FC = () => {
       {/* Registry Table */}
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
         {loading ? (
-          <div className="p-10 text-center text-xs text-slate-500">Loading official recommendation registry...</div>
+          <div className="p-10 text-center text-xs text-slate-500">Loading official letters registry...</div>
         ) : filteredLetters.length === 0 ? (
           <div className="p-10 text-center space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
               <FileText className="w-6 h-6" />
             </div>
             <div>
-              <h3 className="text-sm font-serif font-bold text-slate-900">No Recommendation Letters Found</h3>
+              <h3 className="text-sm font-serif font-bold text-slate-900">No Official Letters Found</h3>
               <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                Click <strong>&ldquo;Issue Jalwa Nawab (SBW Berlin)&rdquo;</strong> above to review, issue, download, and email Ms. Jalwa Nawab&apos;s complete official PDF letter right away.
+                Click <strong>&ldquo;Issue Official Letter&rdquo;</strong> to select a verified Designation, Volunteer Experience, Scholarship Recommendation, Appreciation, or Reference template, auto-fill any volunteer or member, and dispatch by email.
               </p>
             </div>
           </div>
@@ -383,9 +388,9 @@ export const AdminRecommendationLetters: React.FC = () => {
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
-                  <th className="py-3 px-4 font-semibold">Letter # &amp; Date</th>
-                  <th className="py-3 px-4 font-semibold">Candidate &amp; Contact</th>
-                  <th className="py-3 px-4 font-semibold">Position &amp; Scholarship</th>
+                  <th className="py-3 px-4 font-semibold">Letter # &amp; Type</th>
+                  <th className="py-3 px-4 font-semibold">Holder &amp; Contact</th>
+                  <th className="py-3 px-4 font-semibold">Designation &amp; Purpose</th>
                   <th className="py-3 px-4 font-semibold">Signatory</th>
                   <th className="py-3 px-4 font-semibold">Status</th>
                   <th className="py-3 px-4 font-semibold">Activity</th>
@@ -395,11 +400,13 @@ export const AdminRecommendationLetters: React.FC = () => {
               <tbody className="divide-y divide-slate-100">
                 {filteredLetters.map(letter => {
                   const eff = letter.effectiveStatus || (letter.status === 'Revoked' ? 'REVOKED' : 'ACTIVE');
+                  const cat = letter.letterCategory || 'Recommendation Letter';
                   return (
                     <tr key={letter.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3.5 px-4 align-top whitespace-nowrap">
                         <span className="font-mono font-bold text-indigo-950 block">{letter.letterNumber}</span>
-                        <span className="text-[11px] text-slate-500">
+                        <span className="text-[11px] font-medium text-slate-700 block">{cat}</span>
+                        <span className="text-[10px] text-slate-500">
                           {new Date(letter.issueDate || letter.issuedAt).toLocaleDateString()}
                         </span>
                       </td>
@@ -411,8 +418,10 @@ export const AdminRecommendationLetters: React.FC = () => {
                         <span className="text-[11px] text-slate-600 block">
                           {letter.recipientEmail || 'No email on file'}
                         </span>
-                        {letter.location && (
-                          <span className="text-[10px] text-slate-500 block">{letter.location}</span>
+                        {letter.referenceCode && (
+                          <span className="text-[10px] font-mono text-indigo-700 block">
+                            Ref: {letter.referenceCode}
+                          </span>
                         )}
                       </td>
 
@@ -428,7 +437,7 @@ export const AdminRecommendationLetters: React.FC = () => {
 
                       <td className="py-3.5 px-4 align-top whitespace-nowrap">
                         <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                          className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
                             eff === 'ACTIVE'
                               ? 'bg-emerald-100 text-emerald-800'
                               : eff === 'REVOKED'
@@ -508,7 +517,7 @@ export const AdminRecommendationLetters: React.FC = () => {
                                   setRevokeTarget(letter);
                                   setRevokeReason('');
                                 }}
-                                title="Revoke Recommendation Letter"
+                                title="Revoke Official Letter"
                                 className="p-1.5 rounded-lg border border-amber-200 hover:bg-amber-50 text-amber-700 cursor-pointer"
                               >
                                 <Ban className="w-3.5 h-3.5" />
@@ -537,16 +546,14 @@ export const AdminRecommendationLetters: React.FC = () => {
         )}
       </div>
 
-      {/* Create / Edit Studio Modal */}
+      {/* Studio Modal */}
       <RecommendationLetterModal
         open={modalOpen}
         onClose={() => {
           setModalOpen(false);
           setEditingLetter(null);
-          setPresetMode(null);
         }}
         existingLetter={editingLetter}
-        presetMode={presetMode}
         onSaved={() => {
           fetchLetters();
         }}
@@ -556,7 +563,7 @@ export const AdminRecommendationLetters: React.FC = () => {
         }}
       />
 
-      {/* Send Email with Official PDF Attachment Modal */}
+      {/* Send Email Modal */}
       {emailModalLetter && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden">
@@ -564,7 +571,7 @@ export const AdminRecommendationLetters: React.FC = () => {
               <div className="flex items-center gap-2.5">
                 <Mail className="w-5 h-5 text-amber-300" />
                 <div>
-                  <h3 className="font-serif font-bold text-sm">Send Official Recommendation PDF by Email</h3>
+                  <h3 className="font-serif font-bold text-sm">Send Official Document by Email</h3>
                   <p className="text-[11px] text-slate-300 font-mono">
                     {emailModalLetter.letterNumber} · {[emailModalLetter.recipientTitle, emailModalLetter.recipientName].filter(Boolean).join(' ')}
                   </p>
@@ -589,7 +596,7 @@ export const AdminRecommendationLetters: React.FC = () => {
                   required
                   value={emailTo}
                   onChange={e => setEmailTo(e.target.value)}
-                  placeholder="e.g., g4264107@gmail.com or scholarship@sbw.berlin"
+                  placeholder="Enter recipient or organization email address"
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs focus:outline-none focus:ring-2 focus:ring-indigo-200"
                 />
               </div>
@@ -631,7 +638,7 @@ export const AdminRecommendationLetters: React.FC = () => {
                 <div>
                   <span className="font-bold text-indigo-950 block">Attach Signed &amp; Stamped Official PDF</span>
                   <span className="text-[11px] text-indigo-800">
-                    Sends the verified A4 PDF file directly inside the email along with online QR verification links.
+                    Attaches the verified A4 PDF document along with online QR verification links.
                   </span>
                 </div>
               </label>
@@ -669,7 +676,7 @@ export const AdminRecommendationLetters: React.FC = () => {
               </h3>
             </div>
             <p className="text-slate-600">
-              Revoking immediately marks this letter as <strong>REVOKED</strong> on the QR verification portal and disables public PDF downloads.
+              Revoking immediately marks this document as <strong>REVOKED</strong> on the QR verification portal and disables public PDF downloads.
             </p>
             <div>
               <label className="block text-[11px] font-semibold text-slate-700 mb-1">Revocation Reason</label>
@@ -707,7 +714,7 @@ export const AdminRecommendationLetters: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl max-w-md w-full p-5 space-y-4 border border-slate-200 shadow-xl text-xs">
             <h3 className="font-serif font-bold text-sm text-slate-900">
-              Delete Recommendation Letter {deleteTarget.letterNumber}?
+              Delete Official Letter {deleteTarget.letterNumber}?
             </h3>
             <p className="text-slate-600">
               This permanently removes the record for{' '}

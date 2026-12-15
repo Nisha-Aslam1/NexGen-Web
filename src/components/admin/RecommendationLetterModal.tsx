@@ -1,11 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
   FileText,
   Download,
-  Mail,
   Eye,
-  Sparkles,
   CheckCircle2,
   Building2,
   ShieldCheck,
@@ -13,38 +11,196 @@ import {
   QrCode,
   RefreshCw,
   Printer,
-  Send
+  Send,
+  Users,
+  Search
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { authFetch } from '../../lib/api.ts';
-import { RecommendationLetter, SignatoryProfile } from '../../types.ts';
+import { RecommendationLetter, RecommendationLetterCategory, SignatoryProfile } from '../../types.ts';
 
 export interface RecommendationLetterModalProps {
   open: boolean;
   onClose: () => void;
   existingLetter?: RecommendationLetter | null;
-  presetMode?: 'jalwa_sbw' | null;
   onSaved?: (letter: RecommendationLetter) => void;
   onOpenSendEmail?: (letter: RecommendationLetter) => void;
 }
 
-export const JALWA_SBW_BODY_PARAGRAPHS: string[] = [
-  'On behalf of NexGen Women Empowerment & Youth Leadership Council, we are pleased to recommend Ms. Jalwa Nawab for consideration for the SBW Berlin Scholarship to pursue her bachelor\'s degree in Germany.',
-  'Jalwa has been associated with our organization in the capacity of Manager – Swat, contributing to youth leadership, women\'s empowerment and community engagement activities. During her involvement, she has demonstrated enthusiasm for taking responsibility, engaging young people and contributing to initiatives aimed at creating positive social change.',
-  'In her managerial role, she has contributed to team-building and youth engagement, including supporting the recruitment and coordination of team members. Her initiative, leadership potential and willingness to take responsibility reflect her commitment to youth development and community empowerment.',
-  'Beyond her organizational involvement, Jalwa has demonstrated a strong interest in addressing social challenges affecting communities in Pakistan. She is currently developing a youth-led initiative called Humanity Forward Initiative (HFI), which aims to promote educational opportunities, youth empowerment, women\'s and girls\' empowerment, children\'s rights, environmental sustainability and community development.',
-  'Her vision reflects an understanding that meaningful social progress requires education, equal opportunities, responsible leadership and active community participation. She intends to strengthen her knowledge and leadership abilities through higher education and apply the experience gained to contribute to sustainable development in Pakistan.',
-  'We believe that the SBW Berlin Scholarship would provide Jalwa with a valuable opportunity to develop academically, broaden her understanding of social development and strengthen her capacity to contribute positively to her community.',
-  'Based on her involvement with our organization and her commitment to social development, we are pleased to recommend her for consideration for the SBW Berlin Scholarship. We believe she has the motivation and dedication to pursue her educational goals while remaining committed to creating meaningful social impact.',
-  'We wish her every success in her academic journey and future community development efforts.',
-  'Should you require any additional information or verification regarding her role and involvement with our organization, please feel free to contact us.'
-];
+interface DirectoryCandidate {
+  key: string;
+  sourceLabel: 'Active Volunteer' | 'Council Member' | 'Approved Applicant';
+  referenceCode?: string;
+  fullName: string;
+  email?: string;
+  phone?: string;
+  city?: string;
+  role?: string;
+  program?: string;
+  hoursContributed?: number;
+  joinedDate?: string;
+}
 
-const DEFAULT_BLANK_BODY = [
-  'On behalf of NexGen Women Empowerment & Youth Leadership Council, we are pleased to write this official letter of recommendation in support of the applicant\'s academic and leadership candidacy.',
-  'Throughout their service with our council, they have consistently demonstrated professionalism, community commitment, integrity, and strong leadership in youth and women\'s empowerment programs.',
-  'We recommend them without reservation and welcome any verification inquiries through our official council registry.'
-].join('\n\n');
+export interface LetterTemplateSpec {
+  id: string;
+  label: string;
+  shortDesc: string;
+  letterCategory: RecommendationLetterCategory;
+  documentTitle: string;
+  tableHeading: string;
+  purposeLabel: string;
+  defaultRole: string;
+  defaultProgram: string;
+  defaultDetail: string;
+  defaultAddressee: string;
+  defaultSalutation: string;
+  buildSubject: (displayName: string, role: string, program: string) => string;
+  buildParagraphs: (ctx: {
+    displayName: string;
+    firstName: string;
+    role: string;
+    program: string;
+    location: string;
+    hours?: number;
+    joinedDate?: string;
+    orgName: string;
+  }) => string[];
+}
+
+export const OFFICIAL_LETTER_TEMPLATES: LetterTemplateSpec[] = [
+  {
+    id: 'designation',
+    label: 'Designation Letter',
+    shortDesc: 'Official role assignment & mandate for volunteers, managers & coordinators',
+    letterCategory: 'Designation Letter',
+    documentTitle: 'OFFICIAL DESIGNATION & AUTHORITY LETTER',
+    tableHeading: 'OFFICIAL DESIGNATION HOLDER',
+    purposeLabel: 'Designation Scope:',
+    defaultRole: 'Regional Coordinator / Volunteer Lead',
+    defaultProgram: 'Council Chapter Leadership & Community Operations',
+    defaultDetail: 'Active Official Designation — Chapter & Outreach Mandate',
+    defaultAddressee: 'To Whom It May Concern\nAll Partner Institutions, Local Authorities & Academic Bodies',
+    defaultSalutation: 'To Whom It May Concern,',
+    buildSubject: (name, role) => `Official Designation Confirmation — ${name} (${role || 'Council Representative'})`,
+    buildParagraphs: ({ displayName, firstName, role, program, location, orgName }) => [
+      `This is to officially certify that ${displayName} holds the official designation of ${role} with ${orgName}, serving our operational chapter in ${location || 'Pakistan'}.`,
+      `In this designated capacity, ${firstName} is formally authorized to coordinate youth engagement, women empowerment initiatives, volunteer mobilization, community outreach partnerships, and institutional workshops under the supervision of the Council Secretariat (${program}).`,
+      `During tenure with the Council, ${firstName} has demonstrated strong organizational ethics, accountability, leadership discipline, and alignment with the Council's safeguarding and governance charter.`,
+      `This Official Designation & Authority Letter is issued in good standing for institutional coordination, partner verification, academic credit, or official representation. Any verification request regarding ${firstName}'s active designation may be confirmed online via the QR registry code or directly with the Council Secretariat.`
+    ]
+  },
+  {
+    id: 'scholarship_rec',
+    label: 'Recommendation Letter',
+    shortDesc: 'Scholarships, university fellowships, exchange & academic admissions',
+    letterCategory: 'Recommendation Letter',
+    documentTitle: 'OFFICIAL LETTER OF RECOMMENDATION',
+    tableHeading: 'APPLICANT INFORMATION',
+    purposeLabel: 'Scholarship / Program:',
+    defaultRole: 'Volunteer Scholar / Chapter Coordinator',
+    defaultProgram: 'International Merit Scholarship & Higher Education Candidacy',
+    defaultDetail: 'Undergraduate / Graduate Scholarship Application',
+    defaultAddressee: 'The Scholarship & Admissions Selection Committee',
+    defaultSalutation: 'Dear Members of the Selection Committee,',
+    buildSubject: name => `Official Letter of Recommendation for ${name}`,
+    buildParagraphs: ({ displayName, firstName, role, program, location, orgName }) => [
+      `On behalf of ${orgName}, it is our privilege to strongly recommend ${displayName} for selection into ${program}.`,
+      `${firstName} has been actively associated with our Council in ${location || 'Pakistan'} in the capacity of ${role}, consistently contributing to youth leadership, women's empowerment, civic education, and grassroots community engagement initiatives.`,
+      `Throughout this involvement, ${firstName} has shown remarkable initiative, collaborative leadership, and reliability—coordinating team members, mentoring peers, and delivering measurable community outcomes with integrity.`,
+      `We are confident that ${program} will provide ${firstName} with an exceptional platform to advance academically and professionally while amplifying social impact. We endorse ${firstName}'s application wholeheartedly and invite you to contact the Council Secretariat or verify this credential online for any further confirmation.`
+    ]
+  },
+  {
+    id: 'volunteer_experience',
+    label: 'Experience & Service Letter',
+    shortDesc: 'Verified volunteer service tenure, hours contributed & duties',
+    letterCategory: 'Experience & Service Letter',
+    documentTitle: 'OFFICIAL SERVICE & EXPERIENCE VERIFICATION LETTER',
+    tableHeading: 'VOLUNTEER SERVICE RECORD',
+    purposeLabel: 'Service Track & Tenure:',
+    defaultRole: 'Active Council Volunteer',
+    defaultProgram: 'Community Empowerment, Field Outreach & Leadership Service',
+    defaultDetail: 'Verified Council Volunteer Service & Impact Portfolio',
+    defaultAddressee: 'To Whom It May Concern\nAcademic Registrars, Employers & Fellowship Committees',
+    defaultSalutation: 'To Whom It May Concern,',
+    buildSubject: name => `Official Verification of Volunteer Service & Experience — ${name}`,
+    buildParagraphs: ({ displayName, firstName, role, program, location, hours, joinedDate, orgName }) => {
+      const tenureNote = joinedDate
+        ? `since ${new Date(joinedDate).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}`
+        : 'during active council programming';
+      const hoursNote =
+        typeof hours === 'number' && hours > 0
+          ? `, having completed ${hours} verified service hours across structured initiatives`
+          : '';
+      return [
+        `This letter serves as official institutional verification that ${displayName} served with ${orgName} as ${role} in ${location || 'Pakistan'} ${tenureNote}${hoursNote}.`,
+        `Under ${program}, ${firstName}'s key responsibilities included community program coordination, participant mobilization, peer mentorship, documentation support, and cross-functional teamwork across Council activities.`,
+        `Throughout the engagement, ${firstName} maintained exemplary conduct, punctuality, ethical responsibility, and dedication to inclusive youth and women's empowerment goals.`,
+        `We certify that ${displayName} leaves/remains in good standing with our organization and wish ${firstName} continued success in all academic, civic, and professional endeavors.`
+      ];
+    }
+  },
+  {
+    id: 'appreciation',
+    label: 'Appreciation & Commendation',
+    shortDesc: 'Formal commendation for exemplary leadership, event or field impact',
+    letterCategory: 'Appreciation & Commendation',
+    documentTitle: 'OFFICIAL LETTER OF APPRECIATION & COMMENDATION',
+    tableHeading: 'HONOREE INFORMATION',
+    purposeLabel: 'Citation / Initiative:',
+    defaultRole: 'Lead Volunteer / Initiative Organizer',
+    defaultProgram: 'Outstanding Community Impact & Civic Leadership Citation',
+    defaultDetail: 'Commendation for Distinguished Service to Council Mission',
+    defaultAddressee: 'Council Registry & Institutional Honors Archive',
+    defaultSalutation: 'Dear Honored Changemaker,',
+    buildSubject: name => `Official Letter of Appreciation & Commendation — ${name}`,
+    buildParagraphs: ({ displayName, firstName, role, program, location, orgName }) => [
+      `On behalf of the Executive Secretariat of ${orgName}, we extend our sincere appreciation and formal commendation to ${displayName} in recognition of distinguished contributions as ${role} in ${location || 'Pakistan'}.`,
+      `Through dedicated involvement in ${program}, ${firstName} demonstrated extraordinary commitment, empathy, teamwork, and practical execution that elevated our council's community reach and inspired fellow youth leaders.`,
+      `This Official Letter of Appreciation is entered into the verified Council Secretariat Registry as permanent recognition of ${firstName}'s exemplary public service and leadership excellence.`
+    ]
+  },
+  {
+    id: 'employment_ref',
+    label: 'Employment & Career Reference',
+    shortDesc: 'Professional & character reference for hiring managers or internships',
+    letterCategory: 'Employment & Character Reference',
+    documentTitle: 'OFFICIAL EMPLOYMENT & CHARACTER REFERENCE LETTER',
+    tableHeading: 'CANDIDATE PROFILE',
+    purposeLabel: 'Target Position / Inquiry:',
+    defaultRole: 'Program Associate / Volunteer Coordinator',
+    defaultProgram: 'Professional Employment & Internship Candidacy',
+    defaultDetail: 'Work Ethic, Integrity & Team Leadership Verification',
+    defaultAddressee: 'Human Resources & Hiring Committee',
+    defaultSalutation: 'Dear Hiring Manager,',
+    buildSubject: name => `Professional & Character Reference for ${name}`,
+    buildParagraphs: ({ displayName, firstName, role, program, location, orgName }) => [
+      `It is a pleasure to provide this professional reference on behalf of ${displayName}, who has worked closely with ${orgName} as ${role} in ${location || 'Pakistan'}.`,
+      `In support of ${program}, we can attest directly to ${firstName}'s strong work ethic, structured communication, stakeholder coordination, and ability to deliver tasks under deadlines with minimal supervision.`,
+      `${firstName} consistently upholds the highest standards of professional integrity, respect, and collaborative problem-solving. Any organization or team would benefit substantially from ${firstName}'s dedication and capability.`
+    ]
+  },
+  {
+    id: 'visa_delegation',
+    label: 'Visa & Delegation Support',
+    shortDesc: 'Embassy / summit / international travel institutional endorsement',
+    letterCategory: 'Visa & Delegation Support',
+    documentTitle: 'OFFICIAL DELEGATION & VISA SUPPORT LETTER',
+    tableHeading: 'DELEGATE INFORMATION',
+    purposeLabel: 'Delegation / Embassy Purpose:',
+    defaultRole: 'Official Council Delegate / Youth Representative',
+    defaultProgram: 'International Leadership Forum / Diplomatic Travel Endorsement',
+    defaultDetail: 'Verified Organizational Affiliation & Delegation Support',
+    defaultAddressee: 'Consular Section / Visa Officer\nEmbassy & International Summit Secretariat',
+    defaultSalutation: 'Dear Consular Officer / Delegation Committee,',
+    buildSubject: name => `Official Institutional Support & Affiliation Verification — ${name}`,
+    buildParagraphs: ({ displayName, firstName, role, program, location, orgName }) => [
+      `On behalf of ${orgName}, we write to confirm the official institutional affiliation and good standing of ${displayName}, who serves with our Council as ${role} based in ${location || 'Pakistan'}.`,
+      `This letter is issued in support of ${firstName}'s participation and travel application regarding ${program}. Throughout active service with our Council, ${firstName} has demonstrated exemplary character, civic responsibility, and commitment to constructive international dialogue.`,
+      `We respectfully request that every customary courtesy and consideration be extended to ${displayName}. Authenticity of this endorsement and active council standing may be verified instantaneously via the embedded QR code or by contacting our Secretariat.`
+    ]
+  }
+];
 
 const PDF_TIMEOUT_MS = 60000;
 
@@ -52,7 +208,6 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
   open,
   onClose,
   existingLetter,
-  presetMode,
   onSaved,
   onOpenSendEmail
 }) => {
@@ -60,12 +215,28 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
   const [signatories, setSignatories] = useState<SignatoryProfile[]>([]);
   const [loadingSignatories, setLoadingSignatories] = useState(false);
 
+  // Volunteer / Member Auto-Fill Directory
+  const [directoryList, setDirectoryList] = useState<DirectoryCandidate[]>([]);
+  const [loadingDirectory, setLoadingDirectory] = useState(false);
+  const [directorySearch, setDirectorySearch] = useState('');
+  const [selectedCandidateMeta, setSelectedCandidateMeta] = useState<{
+    hours?: number;
+    joinedDate?: string;
+  }>({});
+
+  // Document Template Classification
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('designation');
+  const [letterCategory, setLetterCategory] = useState<string>('Designation Letter');
+  const [documentTitle, setDocumentTitle] = useState<string>('OFFICIAL DESIGNATION & AUTHORITY LETTER');
+  const [tableHeading, setTableHeading] = useState<string>('OFFICIAL DESIGNATION HOLDER');
+  const [purposeLabel, setPurposeLabel] = useState<string>('Designation Scope:');
+
   // Applicant & Endorsement Fields
   const [recipientTitle, setRecipientTitle] = useState('Ms.');
   const [recipientName, setRecipientName] = useState('');
   const [recipientEmail, setRecipientEmail] = useState('');
   const [recipientPhone, setRecipientPhone] = useState('');
-  const [location, setLocation] = useState('');
+  const [location, setLocation] = useState('Pakistan');
   const [nationality, setNationality] = useState('Pakistani');
   const [organizationRole, setOrganizationRole] = useState('');
   const [programOrPurpose, setProgramOrPurpose] = useState('');
@@ -73,10 +244,10 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
   const [referenceCode, setReferenceCode] = useState('');
 
   // Correspondence & Letter Body
-  const [addressee, setAddressee] = useState('The Scholarship Selection Committee\nSBW Berlin\nGermany');
+  const [addressee, setAddressee] = useState('');
   const [subjectLine, setSubjectLine] = useState('');
-  const [salutation, setSalutation] = useState('Dear Members of the Scholarship Selection Committee,');
-  const [bodyText, setBodyText] = useState(DEFAULT_BLANK_BODY);
+  const [salutation, setSalutation] = useState('');
+  const [bodyText, setBodyText] = useState('');
   const [issueDate, setIssueDate] = useState(() => new Date().toISOString().split('T')[0]);
   const [validUntil, setValidUntil] = useState('');
 
@@ -143,30 +314,95 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
     );
   }, [settings]);
 
-  const applyJalwaSbwPreset = useCallback(() => {
-    setRecipientTitle('Ms.');
-    setRecipientName('Jalwa Nawab');
-    setRecipientEmail('g4264107@gmail.com');
-    setRecipientPhone('+92 311 9158862');
-    setLocation('Swat, Khyber Pakhtunkhwa, Pakistan');
-    setNationality('Pakistani');
-    setOrganizationRole('Manager – Swat');
-    setProgramOrPurpose('SBW Berlin Scholarship – Germany');
-    setScholarshipDetail('SBW Berlin Scholarship – Bachelor\'s Studies');
-    setAddressee('The Scholarship Selection Committee\nSBW Berlin\nGermany');
-    setSubjectLine('Official Recommendation for Ms. Jalwa Nawab');
-    setSalutation('Dear Members of the Scholarship Selection Committee,');
-    setBodyText(JALWA_SBW_BODY_PARAGRAPHS.join('\n\n'));
-    setIssueDate(new Date().toISOString().split('T')[0]);
-    setIncludeOfficialSeal(true);
-    setIncludeQrVerification(true);
-    syncOrgFieldsFromSettings();
-  }, [syncOrgFieldsFromSettings]);
+  const applyTemplate = useCallback(
+    (
+      templateId: string,
+      overrides?: {
+        title?: string;
+        name?: string;
+        role?: string;
+        program?: string;
+        location?: string;
+        hours?: number;
+        joinedDate?: string;
+        forceDefaultProgram?: boolean;
+      }
+    ) => {
+      const tpl =
+        OFFICIAL_LETTER_TEMPLATES.find(t => t.id === templateId) || OFFICIAL_LETTER_TEMPLATES[0];
+      setSelectedTemplateId(tpl.id);
+      setLetterCategory(tpl.letterCategory);
+      setDocumentTitle(tpl.documentTitle);
+      setTableHeading(tpl.tableHeading);
+      setPurposeLabel(tpl.purposeLabel);
+      setAddressee(tpl.defaultAddressee);
+      setSalutation(tpl.defaultSalutation);
 
-  // Fetch Signatories on open
+      const useTitle = overrides?.title !== undefined ? overrides.title : recipientTitle;
+      const useName = (overrides?.name !== undefined ? overrides.name : recipientName).trim();
+      const displayName =
+        [useTitle.trim(), useName].filter(Boolean).join(' ') || '[Recipient Full Name]';
+      const firstName = (useName.split(/\s+/)[0] || '[Recipient Name]').trim();
+
+      const useRole = (overrides?.role !== undefined ? overrides.role : organizationRole).trim() || tpl.defaultRole;
+      const shouldReplaceProgram =
+        overrides?.forceDefaultProgram ||
+        !programOrPurpose.trim() ||
+        OFFICIAL_LETTER_TEMPLATES.some(t => t.defaultProgram === programOrPurpose.trim());
+      const useProgram =
+        overrides?.program?.trim() ||
+        (shouldReplaceProgram ? tpl.defaultProgram : programOrPurpose.trim());
+
+      if (!organizationRole.trim() && !overrides?.role) {
+        setOrganizationRole(tpl.defaultRole);
+      }
+      if (shouldReplaceProgram && !overrides?.program) {
+        setProgramOrPurpose(tpl.defaultProgram);
+        setScholarshipDetail(tpl.defaultDetail);
+      } else if (!scholarshipDetail.trim()) {
+        setScholarshipDetail(tpl.defaultDetail);
+      }
+
+      const useLoc = (overrides?.location !== undefined ? overrides.location : location).trim() || 'Pakistan';
+      const orgDisplay =
+        organizationName.trim() ||
+        settings?.organizationName?.trim() ||
+        'NexGen Women Empowerment & Youth Leadership Council';
+
+      setSubjectLine(tpl.buildSubject(displayName, useRole, useProgram));
+      setBodyText(
+        tpl
+          .buildParagraphs({
+            displayName,
+            firstName,
+            role: useRole,
+            program: useProgram,
+            location: useLoc,
+            hours: overrides?.hours ?? selectedCandidateMeta.hours,
+            joinedDate: overrides?.joinedDate ?? selectedCandidateMeta.joinedDate,
+            orgName: orgDisplay
+          })
+          .join('\n\n')
+      );
+    },
+    [
+      recipientTitle,
+      recipientName,
+      organizationRole,
+      programOrPurpose,
+      scholarshipDetail,
+      location,
+      organizationName,
+      settings,
+      selectedCandidateMeta
+    ]
+  );
+
+  // Fetch Signatories + Volunteer/Member/Applicant Directory on open
   useEffect(() => {
     if (!open) return;
     let active = true;
+
     setLoadingSignatories(true);
     authFetch('/api/admin/signatories?activeOnly=true&forIssuance=true')
       .then(res => res.json())
@@ -187,12 +423,133 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
       .finally(() => {
         if (active) setLoadingSignatories(false);
       });
+
+    setLoadingDirectory(true);
+    Promise.all([
+      authFetch('/api/volunteers').then(r => (r.ok ? r.json() : [])).catch(() => []),
+      authFetch('/api/admin/membership-applications').then(r => (r.ok ? r.json() : [])).catch(() => []),
+      authFetch('/api/applications').then(r => (r.ok ? r.json() : [])).catch(() => [])
+    ])
+      .then(([vols, mems, apps]) => {
+        if (!active) return;
+        const merged: DirectoryCandidate[] = [];
+        const seen = new Set<string>();
+
+        if (Array.isArray(vols)) {
+          vols.forEach((v: any) => {
+            if (!v?.fullName) return;
+            const key = (v.referenceCode || v.email || v.id || v.fullName).toLowerCase();
+            if (seen.has(key)) return;
+            seen.add(key);
+            merged.push({
+              key: `vol_${v.id}`,
+              sourceLabel: 'Active Volunteer',
+              referenceCode: v.referenceCode,
+              fullName: v.fullName,
+              email: v.email,
+              phone: v.phone,
+              city: v.city,
+              role: v.assignedRole || v.membershipTier || 'Council Volunteer',
+              program: v.assignedProgram,
+              hoursContributed: typeof v.hoursContributed === 'number' ? v.hoursContributed : undefined,
+              joinedDate: v.joinedDate
+            });
+          });
+        }
+
+        if (Array.isArray(mems)) {
+          mems
+            .filter((m: any) => m?.status === 'Approved' || m?.status === 'Active')
+            .forEach((m: any) => {
+              if (!m?.fullName) return;
+              const key = (m.referenceCode || m.email || m.id || m.fullName).toLowerCase();
+              if (seen.has(key)) return;
+              seen.add(key);
+              merged.push({
+                key: `mem_${m.id}`,
+                sourceLabel: 'Council Member',
+                referenceCode: m.membershipNumber || m.referenceCode,
+                fullName: m.fullName,
+                email: m.email,
+                phone: m.phone,
+                city: m.city,
+                role: m.membershipTier || m.preferredRole || 'Council Member'
+              });
+            });
+        }
+
+        if (Array.isArray(apps)) {
+          apps
+            .filter((a: any) => a?.status === 'Approved')
+            .forEach((a: any) => {
+              if (!a?.fullName) return;
+              const key = (a.referenceCode || a.email || a.id || a.fullName).toLowerCase();
+              if (seen.has(key)) return;
+              seen.add(key);
+              merged.push({
+                key: `app_${a.id}`,
+                sourceLabel: 'Approved Applicant',
+                referenceCode: a.referenceCode,
+                fullName: a.fullName,
+                email: a.email,
+                phone: a.phone,
+                city: a.city,
+                role: a.assignedRole || a.preferredRole || 'Council Volunteer'
+              });
+            });
+        }
+
+        setDirectoryList(merged);
+      })
+      .finally(() => {
+        if (active) setLoadingDirectory(false);
+      });
+
     return () => {
       active = false;
     };
   }, [open, existingLetter?.signatoryId]);
 
-  // Load selected signatory preview assets (falls back to static logo/seal if default asset unavailable)
+  const filteredDirectory = useMemo(() => {
+    const q = directorySearch.trim().toLowerCase();
+    if (!q) return directoryList.slice(0, 40);
+    return directoryList
+      .filter(
+        c =>
+          c.fullName.toLowerCase().includes(q) ||
+          (c.referenceCode || '').toLowerCase().includes(q) ||
+          (c.email || '').toLowerCase().includes(q) ||
+          (c.role || '').toLowerCase().includes(q) ||
+          (c.city || '').toLowerCase().includes(q)
+      )
+      .slice(0, 40);
+  }, [directoryList, directorySearch]);
+
+  const handlePickCandidate = (candidate: DirectoryCandidate) => {
+    setRecipientName(candidate.fullName);
+    if (candidate.email) setRecipientEmail(candidate.email);
+    if (candidate.phone) setRecipientPhone(candidate.phone);
+    if (candidate.city) setLocation(candidate.city);
+    if (candidate.role) setOrganizationRole(candidate.role);
+    setReferenceCode(candidate.referenceCode || '');
+    setSelectedCandidateMeta({
+      hours: candidate.hoursContributed,
+      joinedDate: candidate.joinedDate
+    });
+
+    if (!currentLetter) {
+      applyTemplate(selectedTemplateId, {
+        name: candidate.fullName,
+        role: candidate.role || organizationRole,
+        location: candidate.city || location,
+        hours: candidate.hoursContributed,
+        joinedDate: candidate.joinedDate
+      });
+    }
+    addToast(`Auto-filled details for ${candidate.fullName} (${candidate.sourceLabel}).`, 'success');
+  };
+
+  // Load selected signatory preview assets
   useEffect(() => {
     if (!open || !signatoryId) {
       setSignaturePreviewUrl(null);
@@ -243,10 +600,11 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
     };
   }, [open, signatoryId, signatories]);
 
-  // Populate modal fields on open
+  // Initialize modal state on open
   useEffect(() => {
     if (!open) return;
     setPreviewMode('html');
+    setDirectorySearch('');
     setPdfBlobUrl(prev => {
       if (prev) URL.revokeObjectURL(prev);
       return null;
@@ -254,6 +612,15 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
 
     if (existingLetter) {
       setSavedLetter(existingLetter);
+      const matchedTpl =
+        OFFICIAL_LETTER_TEMPLATES.find(
+          t => t.letterCategory === existingLetter.letterCategory || t.documentTitle === existingLetter.documentTitle
+        ) || OFFICIAL_LETTER_TEMPLATES[1];
+      setSelectedTemplateId(matchedTpl.id);
+      setLetterCategory(existingLetter.letterCategory || 'Recommendation Letter');
+      setDocumentTitle(existingLetter.documentTitle || 'OFFICIAL LETTER OF RECOMMENDATION');
+      setTableHeading(existingLetter.tableHeading || 'APPLICANT INFORMATION');
+      setPurposeLabel(existingLetter.purposeLabel || 'Scholarship / Program:');
       setRecipientTitle(existingLetter.recipientTitle ?? 'Ms.');
       setRecipientName(existingLetter.recipientName || '');
       setRecipientEmail(existingLetter.recipientEmail || '');
@@ -270,7 +637,7 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
       setBodyText(
         Array.isArray(existingLetter.bodyParagraphs)
           ? existingLetter.bodyParagraphs.join('\n\n')
-          : DEFAULT_BLANK_BODY
+          : ''
       );
       setIssueDate(existingLetter.issueDate || new Date().toISOString().split('T')[0]);
       setValidUntil(existingLetter.validUntil || '');
@@ -286,35 +653,34 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
       setSignatoryTitle(existingLetter.signatoryTitle || '');
       setIncludeOfficialSeal(existingLetter.includeOfficialSeal !== false);
       setIncludeQrVerification(existingLetter.includeQrVerification !== false);
-    } else if (presetMode === 'jalwa_sbw') {
-      setSavedLetter(null);
-      setReferenceCode('');
-      setValidUntil('');
-      applyJalwaSbwPreset();
     } else {
       setSavedLetter(null);
+      setSelectedCandidateMeta({});
       setRecipientTitle('Ms.');
       setRecipientName('');
       setRecipientEmail('');
       setRecipientPhone('');
-      setLocation('');
+      setLocation('Pakistan');
       setNationality('Pakistani');
       setOrganizationRole('');
       setProgramOrPurpose('');
       setScholarshipDetail('');
       setReferenceCode('');
-      setAddressee('The Selection Committee');
-      setSubjectLine('');
-      setSalutation('Dear Members of the Selection Committee,');
-      setBodyText(DEFAULT_BLANK_BODY);
       setIssueDate(new Date().toISOString().split('T')[0]);
       setValidUntil('');
       setIncludeOfficialSeal(true);
       setIncludeQrVerification(true);
       syncOrgFieldsFromSettings();
+      applyTemplate('designation', {
+        title: 'Ms.',
+        name: '',
+        role: 'Regional Coordinator / Volunteer Lead',
+        location: 'Pakistan',
+        forceDefaultProgram: true
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, existingLetter, presetMode]);
+  }, [open, existingLetter]);
 
   const currentLetter = savedLetter || existingLetter || null;
 
@@ -362,7 +728,7 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
   const handleSaveOrIssue = async (): Promise<RecommendationLetter | null> => {
     const paragraphs = parseParagraphs(bodyText);
     if (!recipientName.trim() || !organizationRole.trim() || !programOrPurpose.trim()) {
-      addToast('Please fill Recipient Name, Organizational Position, and Program/Scholarship.', 'error');
+      addToast('Please fill Recipient Name, Organizational Position, and Purpose/Scope.', 'error');
       return null;
     }
     if (paragraphs.length === 0) {
@@ -377,15 +743,18 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
         ? `/api/admin/recommendation-letters/${encodeURIComponent(currentLetter!.id)}`
         : '/api/admin/recommendation-letters';
 
-      const computedSubject =
-        subjectLine.trim() ||
-        `Official Recommendation for ${[recipientTitle.trim(), recipientName.trim()].filter(Boolean).join(' ')}`;
+      const displayRecipient = [recipientTitle.trim(), recipientName.trim()].filter(Boolean).join(' ');
+      const computedSubject = subjectLine.trim() || `${documentTitle} — ${displayRecipient}`;
 
       const res = await authFetch(endpoint, {
         method: isEditing ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           referenceCode: referenceCode.trim() || undefined,
+          letterCategory: letterCategory.trim(),
+          documentTitle: documentTitle.trim(),
+          tableHeading: tableHeading.trim(),
+          purposeLabel: purposeLabel.trim(),
           recipientTitle: recipientTitle.trim(),
           recipientName: recipientName.trim(),
           recipientEmail: recipientEmail.trim() || undefined,
@@ -418,14 +787,14 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
 
       const data = await res.json();
       if (!res.ok) {
-        throw new Error(data.error || 'Could not save recommendation letter.');
+        throw new Error(data.error || 'Could not save official letter.');
       }
 
       setSavedLetter(data);
       addToast(
         isEditing
-          ? `Recommendation Letter ${data.letterNumber} updated.`
-          : `Official Recommendation Letter ${data.letterNumber} issued & verified!`,
+          ? `Official Letter ${data.letterNumber} updated.`
+          : `Official Letter ${data.letterNumber} issued & verified!`,
         'success'
       );
       if (onSaved) onSaved(data);
@@ -443,7 +812,7 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
       }
       return data;
     } catch (err: any) {
-      addToast(err.message || 'Failed to save recommendation letter', 'error');
+      addToast(err.message || 'Failed to save official letter', 'error');
       return null;
     } finally {
       setSaving(false);
@@ -452,15 +821,10 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
 
   const handleLoadPdfPreview = async () => {
     if (previewLoading) return;
-    let target = currentLetter;
-    if (!target) {
-      target = await handleSaveOrIssue();
-      if (!target) return;
-    } else {
-      // Save latest edits first so real PDF always matches editor
-      const updated = await handleSaveOrIssue();
-      if (updated) target = updated;
-    }
+    const saved = await handleSaveOrIssue();
+    const target = saved || currentLetter;
+    if (!target) return;
+
     setPreviewLoading(true);
     try {
       const blob = await fetchPdfBlob(target.id, 'inline');
@@ -488,7 +852,7 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `NexGen-Recommendation-${target.letterNumber}-${target.recipientName.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+      link.download = `NexGen-Letter-${target.letterNumber}-${target.recipientName.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -564,65 +928,179 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
   const previewParagraphs = parseParagraphs(bodyText);
   const displaySubject =
     subjectLine.trim() ||
-    `Official Recommendation for ${[recipientTitle.trim(), recipientName.trim()].filter(Boolean).join(' ') || 'Applicant'}`;
+    `${documentTitle || 'Official Letter'} — ${[recipientTitle.trim(), recipientName.trim()].filter(Boolean).join(' ') || 'Holder'}`;
+
+  const previewBadgeLabel = (() => {
+    const c = (letterCategory || '').toUpperCase();
+    if (c.includes('DESIGNATION')) return 'OFFICIAL DESIGNATION';
+    if (c.includes('EXPERIENCE') || c.includes('SERVICE')) return 'SERVICE VERIFICATION';
+    if (c.includes('APPRECIATION')) return 'OFFICIAL COMMENDATION';
+    if (c.includes('VISA') || c.includes('DELEGATION')) return 'DELEGATION SUPPORT';
+    if (c.includes('EMPLOYMENT')) return 'CAREER REFERENCE';
+    return 'OFFICIAL RECOMMENDATION';
+  })();
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white rounded-2xl w-full max-w-[1440px] h-[94vh] flex flex-col overflow-hidden border border-slate-200 shadow-2xl">
-        {/* Top Bar */}
-        <div className="px-5 py-3.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-3 shrink-0 border-b border-slate-800">
+      <div className="bg-white rounded-2xl w-full max-w-[1460px] h-[94vh] flex flex-col overflow-hidden border border-slate-200 shadow-2xl">
+        {/* Header */}
+        <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3 shrink-0 border-b border-slate-800">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0">
               <FileText className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-2.5 flex-wrap">
                 <h2 className="font-serif font-bold text-base text-white truncate">
-                  {currentLetter ? 'Edit & Verify Recommendation Letter' : 'Issue Official Letter of Recommendation'}
+                  {currentLetter ? 'Edit & Verify Official Letter' : 'Official Letter & Designation Studio'}
                 </h2>
                 {currentLetter?.letterNumber && (
-                  <span className="px-2 py-0.5 rounded bg-amber-400/20 border border-amber-400/40 text-amber-200 font-mono text-[11px] font-bold">
+                  <span className="font-mono text-xs text-amber-300 font-semibold">
                     {currentLetter.letterNumber}
                   </span>
                 )}
               </div>
               <p className="text-[11px] text-slate-300 truncate">
-                Full Council letterhead, verified signatory signature, official stamp seal, QR authenticity &amp; email PDF dispatch
+                Issue official Designation, Service Experience, Recommendation, Appreciation, Reference &amp; Delegation letters with seal &amp; QR verification
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {!currentLetter && (
-              <button
-                type="button"
-                onClick={applyJalwaSbwPreset}
-                className="px-3 py-1.5 rounded-lg bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/40 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>Load Jalwa Nawab (SBW Berlin)</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-              aria-label="Close studio"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
+            aria-label="Close studio"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
-        {/* Split-Pane Studio Body */}
+        {/* Split-Pane Studio */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-          {/* LEFT PANE: Structured Form */}
-          <div className="lg:col-span-5 xl:col-span-5 h-full overflow-y-auto border-r border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-5">
-            {/* Section 1: Candidate Details */}
+          {/* LEFT PANE */}
+          <div className="lg:col-span-5 xl:col-span-5 h-full overflow-y-auto border-r border-slate-200 bg-slate-50 p-4 sm:p-5 space-y-4">
+            {/* Template Selector */}
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
-                  1. Applicant Information
+                  Official Letter Template
+                </h3>
+                <span className="text-[11px] text-slate-500">Click to apply verified format</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {OFFICIAL_LETTER_TEMPLATES.map(tpl => {
+                  const active = selectedTemplateId === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => applyTemplate(tpl.id, { forceDefaultProgram: !currentLetter })}
+                      className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-indigo-950 border-indigo-950 text-white'
+                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
+                      }`}
+                    >
+                      <div className="text-xs font-bold leading-snug">{tpl.label}</div>
+                      <div
+                        className={`text-[10px] mt-0.5 leading-snug ${
+                          active ? 'text-slate-300' : 'text-slate-500'
+                        }`}
+                      >
+                        {tpl.shortDesc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    PDF Banner Heading
+                  </label>
+                  <input
+                    type="text"
+                    value={documentTitle}
+                    onChange={e => setDocumentTitle(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Category Label
+                  </label>
+                  <input
+                    type="text"
+                    value={letterCategory}
+                    onChange={e => setLetterCategory(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Volunteer / Member Auto-Fill Directory */}
+            <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-indigo-700" />
+                  <span>Auto-Fill Volunteer / Member</span>
+                </h3>
+                <span className="text-[11px] text-slate-500 tabular-nums">
+                  {loadingDirectory ? 'Loading...' : `${directoryList.length} records`}
+                </span>
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={directorySearch}
+                  onChange={e => setDirectorySearch(e.target.value)}
+                  placeholder="Search volunteer/member by name, email, role, or NXG code..."
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                />
+              </div>
+
+              {directoryList.length > 0 && (
+                <div className="max-h-32 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100 bg-slate-50/50">
+                  {filteredDirectory.length === 0 ? (
+                    <div className="p-2.5 text-[11px] text-slate-500 text-center">No matching volunteer or member found.</div>
+                  ) : (
+                    filteredDirectory.map(item => (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => handlePickCandidate(item)}
+                        className="w-full px-3 py-2 text-left hover:bg-indigo-50/70 transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-900 text-xs block truncate">
+                            {item.fullName}
+                          </span>
+                          <span className="text-[10px] text-slate-500 block truncate">
+                            {item.sourceLabel} · {item.role || 'Volunteer'}
+                            {item.city ? ` · ${item.city}` : ''}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[10px] text-indigo-700 shrink-0">
+                          {item.referenceCode || 'Select'}
+                        </span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Section 1: Holder / Recipient Info */}
+            <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                  1. Recipient / Holder Information
                 </h3>
                 <span className="text-[11px] text-slate-500">Printed in Official Table</span>
               </div>
@@ -644,20 +1122,30 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                     type="text"
                     value={recipientName}
                     onChange={e => setRecipientName(e.target.value)}
-                    placeholder="e.g., Jalwa Nawab"
+                    placeholder="Volunteer, Coordinator, or Candidate Full Name"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Council Ref Code</label>
+                  <input
+                    type="text"
+                    value={referenceCode}
+                    onChange={e => setReferenceCode(e.target.value.toUpperCase())}
+                    placeholder="NXG-2026-XXXX"
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
+                  />
+                </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">Email Address</label>
                   <input
                     type="email"
                     value={recipientEmail}
                     onChange={e => setRecipientEmail(e.target.value)}
-                    placeholder="g4264107@gmail.com"
+                    placeholder="recipient@email.com"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
@@ -667,7 +1155,7 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                     type="text"
                     value={recipientPhone}
                     onChange={e => setRecipientPhone(e.target.value)}
-                    placeholder="+92 311 9158862"
+                    placeholder="+92 3XX XXXXXXX"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
@@ -675,12 +1163,12 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Location</label>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">City / Location</label>
                   <input
                     type="text"
                     value={location}
                     onChange={e => setLocation(e.target.value)}
-                    placeholder="Swat, Khyber Pakhtunkhwa, Pakistan"
+                    placeholder="Sialkot / Swat / Islamabad, Pakistan"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
@@ -698,22 +1186,22 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Organizational Position *</label>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Organizational Designation / Role *</label>
                   <input
                     type="text"
                     value={organizationRole}
                     onChange={e => setOrganizationRole(e.target.value)}
-                    placeholder="Manager – Swat"
+                    placeholder="e.g., Volunteer Coordinator / Manager"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Scholarship / Purpose Heading *</label>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Purpose / Endorsement Subtitle *</label>
                   <input
                     type="text"
                     value={programOrPurpose}
                     onChange={e => setProgramOrPurpose(e.target.value)}
-                    placeholder="SBW Berlin Scholarship – Germany"
+                    placeholder="e.g., Council Leadership & Outreach"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
@@ -721,12 +1209,12 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Scholarship Table Detail</label>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">{purposeLabel}</label>
                   <input
                     type="text"
                     value={scholarshipDetail}
                     onChange={e => setScholarshipDetail(e.target.value)}
-                    placeholder="SBW Berlin Scholarship – Bachelor's Studies"
+                    placeholder="Scope, scholarship, or service summary"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
@@ -742,16 +1230,25 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
               </div>
             </div>
 
-            {/* Section 2: Addressee & Letter Content */}
+            {/* Section 2: Correspondence & Letter Content */}
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2">
-                2. Correspondence &amp; Official Content
-              </h3>
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                  2. Correspondence &amp; Letter Text
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => applyTemplate(selectedTemplateId)}
+                  className="text-[11px] font-semibold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                >
+                  Refresh Text from Name &amp; Role
+                </button>
+              </div>
 
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">To / Selection Committee Address</label>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Addressee / To</label>
                 <textarea
-                  rows={3}
+                  rows={2}
                   value={addressee}
                   onChange={e => setAddressee(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
@@ -765,7 +1262,6 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                     type="text"
                     value={subjectLine}
                     onChange={e => setSubjectLine(e.target.value)}
-                    placeholder="Official Recommendation for Ms. Jalwa Nawab"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
@@ -775,7 +1271,6 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                     type="text"
                     value={salutation}
                     onChange={e => setSalutation(e.target.value)}
-                    placeholder="Dear Members of the Scholarship Selection Committee,"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
@@ -784,14 +1279,14 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-[11px] font-semibold text-slate-600">
-                    Letter Body Paragraphs * (Separate paragraphs with a blank line)
+                    Body Paragraphs * (Separate paragraphs with a blank line)
                   </label>
                   <span className="text-[11px] text-slate-500 tabular-nums">
                     {previewParagraphs.length} paragraph{previewParagraphs.length === 1 ? '' : 's'}
                   </span>
                 </div>
                 <textarea
-                  rows={10}
+                  rows={9}
                   value={bodyText}
                   onChange={e => setBodyText(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs leading-relaxed bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
@@ -799,7 +1294,7 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
               </div>
             </div>
 
-            {/* Section 3: Official Organization Header & Verification Info */}
+            {/* Section 3: Organization Letterhead */}
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
               <div className="flex items-center justify-between border-b border-slate-100 pb-2 gap-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
@@ -882,16 +1377,16 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
               </div>
             </div>
 
-            {/* Section 4: Authorized Signatory, Seal & QR Verification */}
+            {/* Section 4: Authorized Signatory, Seal & QR */}
             <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 border-b border-slate-100 pb-2 flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
-                <span>4. Authorized Representative &amp; Verification</span>
+                <span>4. Authorized Signatory &amp; Security Features</span>
               </h3>
 
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Authorized Signatory Profile {loadingSignatories ? '(Loading...)' : ''}
+                  Authorized Signatory {loadingSignatories ? '(Loading...)' : ''}
                 </label>
                 <select
                   value={signatoryId}
@@ -912,12 +1407,11 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Representative Name</label>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Signatory Name</label>
                   <input
                     type="text"
                     value={signatoryName}
                     onChange={e => setSignatoryName(e.target.value)}
-                    placeholder="Minahil Imran Awan"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
@@ -927,7 +1421,6 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                     type="text"
                     value={signatoryTitle}
                     onChange={e => setSignatoryTitle(e.target.value)}
-                    placeholder="Founder & Executive Director"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-indigo-200"
                   />
                 </div>
@@ -959,9 +1452,8 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
             </div>
           </div>
 
-          {/* RIGHT PANE: Live Official Letterhead Preview & Real PDF Viewer */}
+          {/* RIGHT PANE: Live Letterhead Preview & Real PDF Viewer */}
           <div className="lg:col-span-7 xl:col-span-7 h-full flex flex-col bg-slate-200/75 overflow-hidden">
-            {/* Preview Toolbar */}
             <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-100">
                 <button
@@ -990,33 +1482,33 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 text-xs text-slate-500">
+              <div className="text-xs text-slate-500 flex items-center gap-2">
+                <span className="text-[11px] font-medium text-slate-500">Single-Page A4 Layout</span>
+                <span className="text-slate-300">·</span>
                 {currentLetter ? (
                   <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>Saved · {currentLetter.letterNumber}</span>
                   </span>
                 ) : (
-                  <span>Preview updates live as you edit</span>
+                  <span>Preview updates live as you type</span>
                 )}
               </div>
             </div>
 
-            {/* Preview Canvas */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 flex justify-center">
               {previewMode === 'pdf' && pdfBlobUrl ? (
                 <div className="w-full h-full min-h-[540px] bg-white rounded-xl border border-slate-300 overflow-hidden shadow-md">
                   <iframe
                     src={pdfBlobUrl}
-                    title="Official Recommendation Letter PDF"
+                    title="Official Council Document PDF"
                     className="w-full h-full border-0"
                   />
                 </div>
               ) : (
-                <div className="w-full max-w-[760px] bg-white rounded-sm shadow-lg border border-slate-300 p-6 sm:p-9 relative text-slate-800 h-fit">
-                  {/* Double Official Border */}
+                <div className="w-full max-w-[760px] bg-white rounded-sm shadow-lg border border-slate-300 p-5 sm:p-7 relative text-slate-800 h-fit">
                   <div className="border-2 border-[#162A4D] p-1">
-                    <div className="border border-[#B88A28] p-5 sm:p-7 space-y-5">
+                    <div className="border border-[#B88A28] p-4 sm:p-6 space-y-4">
                       {/* Header Row */}
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-[#162A4D] pb-4">
                         <div className="flex items-start gap-3.5">
@@ -1039,9 +1531,9 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                           </div>
                         </div>
 
-                        <div className="bg-slate-50 border border-slate-300 rounded-md px-3 py-2 text-right shrink-0 min-w-[165px]">
+                        <div className="bg-slate-50 border border-slate-300 rounded-md px-3 py-2 text-right shrink-0 min-w-[168px]">
                           <span className="text-[9px] font-bold uppercase tracking-widest text-[#B88A28] block">
-                            Official Recommendation
+                            {previewBadgeLabel}
                           </span>
                           <span className="font-mono font-bold text-xs text-[#162A4D] block mt-0.5">
                             {currentLetter?.letterNumber || 'NXG-REC-2026-DRAFT'}
@@ -1058,7 +1550,7 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                       {/* Title Banner */}
                       <div className="bg-[#162A4D] text-white text-center py-2.5 px-4 rounded-xs">
                         <h5 className="font-serif font-bold text-sm sm:text-base tracking-wide uppercase">
-                          Official Letter of Recommendation
+                          {documentTitle || 'OFFICIAL LETTER OF RECOMMENDATION'}
                         </h5>
                         {programOrPurpose && (
                           <p className="text-[11px] text-[#F1D583] mt-0.5">For {programOrPurpose}</p>
@@ -1069,20 +1561,24 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                         Date: <strong className="text-slate-900">{formattedIssueDate}</strong>
                       </div>
 
-                      {/* Applicant Table */}
+                      {/* Structured Info Table */}
                       <div>
                         <p className="text-[11px] font-bold uppercase tracking-wider text-[#162A4D] mb-1.5">
-                          Applicant Information
+                          {tableHeading || 'APPLICANT INFORMATION'}
                         </p>
                         <div className="border border-slate-300 divide-y divide-slate-200 text-xs">
                           {[
                             ['Full Name:', [recipientTitle, recipientName].filter(Boolean).join(' ') || '—'],
-                            ['Email Address:', recipientEmail || '—'],
-                            ['Phone Number:', recipientPhone || '—'],
+                            ...(referenceCode ? [['Council Ref Code:', referenceCode]] : []),
+                            ...(recipientEmail ? [['Email Address:', recipientEmail]] : []),
+                            ...(recipientPhone ? [['Phone Number:', recipientPhone]] : []),
                             ['Location:', location || '—'],
                             ['Nationality:', nationality || '—'],
                             ['Organizational Position:', organizationRole || '—'],
-                            ['Scholarship:', scholarshipDetail || programOrPurpose || '—']
+                            [
+                              purposeLabel.trim().endsWith(':') ? purposeLabel.trim() : `${purposeLabel.trim()}:`,
+                              scholarshipDetail || programOrPurpose || '—'
+                            ]
                           ].map(([k, v]) => (
                             <div key={k} className="grid grid-cols-12">
                               <div className="col-span-4 bg-slate-50 px-3 py-1.5 font-semibold text-slate-700 border-r border-slate-200">
@@ -1111,7 +1607,7 @@ export const RecommendationLetterModal: React.FC<RecommendationLetterModalProps>
                         ))}
                       </div>
 
-                      {/* Atomic Signature, Stamp & QR Footer */}
+                      {/* Signature, Stamp & QR Footer */}
                       <div className="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-4 items-end">
                         <div className="sm:col-span-6 space-y-1 text-xs">
                           <p className="font-medium text-slate-700">Sincerely,</p>
