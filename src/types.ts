@@ -1118,6 +1118,82 @@ export interface PublicAppointmentVerification {
   verificationToken?: string;
 }
 
+export type RecommendationLetterStatus = 'Active' | 'Revoked';
+export type EffectiveRecommendationStatus = 'ACTIVE' | 'REVOKED' | 'EXPIRED' | 'NOT FOUND';
+
+export interface RecommendationLetter {
+  id: string;
+  letterNumber: string;
+  verificationToken: string;
+  referenceCode?: string;
+  recipientTitle?: string;
+  recipientName: string;
+  recipientEmail?: string;
+  recipientPhone?: string;
+  location: string;
+  nationality: string;
+  organizationRole: string;
+  programOrPurpose: string;
+  scholarshipDetail: string;
+  addressee: string;
+  subjectLine: string;
+  salutation: string;
+  bodyParagraphs: string[];
+  organizationName: string;
+  organizationSubtitle?: string;
+  organizationAddress: string;
+  organizationEmail: string;
+  organizationPhone: string;
+  organizationWebsite?: string;
+  registrationNumber?: string;
+  issueDate: string;
+  validUntil?: string;
+  signatoryId?: string;
+  signatoryName: string;
+  signatoryTitle: string;
+  signatoryRoleType?: string;
+  includeOfficialSeal: boolean;
+  includeQrVerification: boolean;
+  issuedBy: string;
+  issuedByName: string;
+  issuedByRole: string;
+  issuedAt: string;
+  updatedAt: string;
+  downloadCount: number;
+  status: RecommendationLetterStatus;
+  effectiveStatus?: EffectiveRecommendationStatus;
+  revokedBy?: string;
+  revokedByName?: string;
+  revokedAt?: string;
+  revocationReason?: string;
+  lastEmailSentAt?: string;
+  lastEmailRecipient?: string;
+  emailNotificationCount?: number;
+}
+
+export interface PublicRecommendationVerification {
+  found: boolean;
+  effectiveStatus: EffectiveRecommendationStatus;
+  organizationName: string;
+  documentType: string;
+  letterId?: string;
+  letterNumber?: string;
+  referenceCode?: string;
+  recipientName?: string;
+  organizationRole?: string;
+  programOrPurpose?: string;
+  scholarshipDetail?: string;
+  location?: string;
+  nationality?: string;
+  issueDate?: string;
+  validUntil?: string;
+  issuingAuthority?: string;
+  issuingAuthorityTitle?: string;
+  revokedAt?: string;
+  revocationReason?: string;
+  verificationToken?: string;
+}
+
 export type AdminChatRoomType = 'public' | 'private' | 'dm';
 
 export interface AdminChatAttachment {

@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { VolunteerIdCardModal, IssueOfficialCardPayload, IssueOfficialCardResult } from '../admin/VolunteerIdCardModal.tsx';
 import { CardScannerModal } from './CardScannerModal.tsx';
-import { PublicAppointmentVerification } from '../../types.ts';
+import { PublicAppointmentVerification, PublicRecommendationVerification } from '../../types.ts';
 import { PaymentReceiptModal, PrintablePaymentReceiptData } from '../shared/PaymentReceiptModal.tsx';
 import { EventCertificateModal } from '../shared/EventCertificateModal.tsx';
 
@@ -38,10 +38,18 @@ export const TrackApplication: React.FC = () => {
   const [showIdCard, setShowIdCard] = useState<boolean>(false);
   const [showScanner, setShowScanner] = useState<boolean>(false);
 
-  // Official Appointment Letter Verification & PDF Viewing State
+  // Official Appointment & Recommendation Letter Verification & PDF Viewing State
   const [tokenVerification, setTokenVerification] = useState<PublicAppointmentVerification | null>(null);
+  const [recTokenVerification, setRecTokenVerification] = useState<PublicRecommendationVerification | null>(null);
   const [verifyingToken, setVerifyingToken] = useState<boolean>(false);
   const [viewingLetterModal, setViewingLetterModal] = useState<boolean>(false);
+  const [viewingLetterKind, setViewingLetterKind] = useState<'appointment' | 'recommendation'>('appointment');
+  const [viewingLetterMeta, setViewingLetterMeta] = useState<{
+    id: string;
+    letterNumber?: string;
+    verificationToken?: string;
+    effectiveStatus?: string;
+  } | null>(null);
   const [letterPdfUrl, setLetterPdfUrl] = useState<string | null>(null);
   const [loadingLetterPdf, setLoadingLetterPdf] = useState<boolean>(false);
   const [letterPdfError, setLetterPdfError] = useState<string | null>(null);
@@ -82,20 +90,48 @@ export const TrackApplication: React.FC = () => {
     }
   }, []);
 
-  const verifyAppointmentToken = useCallback(async (tokenToVerify: string) => {
+  const verifyAppointmentToken = useCallback(async (tokenToVerify: string, codeHint?: string) => {
     const cleanToken = tokenToVerify.trim();
     if (!cleanToken) return;
     setVerifyingToken(true);
     try {
+      const preferRec = Boolean(codeHint && codeHint.toUpperCase().startsWith('NXG-REC-'));
+      if (preferRec) {
+        const recRes = await fetch(`/api/recommendation-letters/verify/${encodeURIComponent(cleanToken)}`);
+        const recData = await recRes.json();
+        if (recRes.ok && recData?.found) {
+          setRecTokenVerification(recData);
+          setTokenVerification(null);
+          return;
+        }
+      }
+
       const res = await fetch(`/api/appointment-letters/verify/${encodeURIComponent(cleanToken)}`);
       const data = await res.json();
+      if (res.ok && data?.found) {
+        setTokenVerification(data);
+        setRecTokenVerification(null);
+        return;
+      }
+
+      // Fallback check against Official Recommendation Letters
+      const recRes = await fetch(`/api/recommendation-letters/verify/${encodeURIComponent(cleanToken)}`);
+      const recData = await recRes.json();
+      if (recRes.ok && recData?.found) {
+        setRecTokenVerification(recData);
+        setTokenVerification(null);
+        return;
+      }
+
+      setRecTokenVerification(null);
       setTokenVerification(data);
     } catch {
+      setRecTokenVerification(null);
       setTokenVerification({
         found: false,
         effectiveStatus: 'NOT FOUND',
         organizationName: 'NexGen Women Empowerment & Youth Leadership Council',
-        documentType: 'Official Letter of Appointment'
+        documentType: 'Official Council Document Verification'
       });
     } finally {
       setVerifyingToken(false);
@@ -115,7 +151,7 @@ export const TrackApplication: React.FC = () => {
     }
 
     if (tokenParam && tokenParam.trim()) {
-      verifyAppointmentToken(tokenParam.trim());
+      verifyAppointmentToken(tokenParam.trim(), codeParam || prefill);
     }
 
     const initialCode = (codeParam || prefill).trim();
@@ -149,6 +185,7 @@ export const TrackApplication: React.FC = () => {
 
   const closeLetterViewer = () => {
     setViewingLetterModal(false);
+    setViewingLetterMeta(null);
     setLetterPdfError(null);
     if (letterPdfUrl) {
       URL.revokeObjectURL(letterPdfUrl);
@@ -156,7 +193,15 @@ export const TrackApplication: React.FC = () => {
     }
   };
 
-  const handleOpenOfficialLetter = async (letterId: string, verificationToken: string) => {
+  const handleOpenOfficialLetter = async (
+    letterId: string,
+    verificationToken: string,
+    kind: 'appointment' | 'recommendation' = 'appointment',
+    letterNumber?: string,
+    effectiveStatus?: string
+  ) => {
+    setViewingLetterKind(kind);
+    setViewingLetterMeta({ id: letterId, verificationToken, letterNumber, effectiveStatus });
     setViewingLetterModal(true);
     setLoadingLetterPdf(true);
     setLetterPdfError(null);
@@ -165,18 +210,20 @@ export const TrackApplication: React.FC = () => {
       setLetterPdfUrl(null);
     }
     try {
-      const res = await fetch(
-        `/api/appointment-letters/${encodeURIComponent(letterId)}/pdf?token=${encodeURIComponent(verificationToken)}&disposition=inline`
-      );
+      const endpoint =
+        kind === 'recommendation'
+          ? `/api/recommendation-letters/${encodeURIComponent(letterId)}/pdf?token=${encodeURIComponent(verificationToken)}&disposition=inline`
+          : `/api/appointment-letters/${encodeURIComponent(letterId)}/pdf?token=${encodeURIComponent(verificationToken)}&disposition=inline`;
+      const res = await fetch(endpoint);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Official appointment letter could not be loaded.');
+        throw new Error(err.error || 'Official council letter could not be loaded.');
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       setLetterPdfUrl(url);
     } catch (err: any) {
-      setLetterPdfError(err.message || 'Unable to load official appointment letter PDF.');
+      setLetterPdfError(err.message || 'Unable to load official letter PDF.');
     } finally {
       setLoadingLetterPdf(false);
     }
@@ -185,23 +232,26 @@ export const TrackApplication: React.FC = () => {
   const handleDownloadVerifiedPdf = async (
     letterId: string,
     verificationToken: string,
-    letterNumber?: string
+    letterNumber?: string,
+    kind: 'appointment' | 'recommendation' = 'appointment'
   ) => {
     setDownloadingLetterPdf(true);
     setLetterPdfError(null);
     try {
-      const res = await fetch(
-        `/api/appointment-letters/${encodeURIComponent(letterId)}/pdf?token=${encodeURIComponent(verificationToken)}`
-      );
+      const endpoint =
+        kind === 'recommendation'
+          ? `/api/recommendation-letters/${encodeURIComponent(letterId)}/pdf?token=${encodeURIComponent(verificationToken)}`
+          : `/api/appointment-letters/${encodeURIComponent(letterId)}/pdf?token=${encodeURIComponent(verificationToken)}`;
+      const res = await fetch(endpoint);
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || 'Download is restricted for this appointment letter.');
+        throw new Error(err.error || 'Download is restricted for this official letter.');
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `${letterNumber || 'NexGen-Appointment-Letter'}.pdf`;
+      link.download = `${letterNumber || (kind === 'recommendation' ? 'NexGen-Recommendation-Letter' : 'NexGen-Appointment-Letter')}.pdf`;
       document.body.appendChild(link);
       link.click();
       link.remove();
@@ -397,14 +447,180 @@ export const TrackApplication: React.FC = () => {
       </div>
 
       {/* QR Verification Portal Result (if ?token= present or Verify Authenticity clicked) */}
-      {(verifyingToken || tokenVerification) && (
+      {(verifyingToken || tokenVerification || recTokenVerification) && (
         <div
           id="appointment-verification-result"
           className="mb-8 rounded-3xl border shadow-xl overflow-hidden bg-white animate-in fade-in"
         >
           {verifyingToken ? (
             <div className="p-8 text-center text-xs text-slate-500">
-              Verifying Official NexGen Council Appointment Authenticity...
+              Verifying Official NexGen Council Document Authenticity...
+            </div>
+          ) : recTokenVerification ? (
+            <div>
+              <div
+                className={`px-6 py-4 flex flex-wrap items-center justify-between gap-3 ${
+                  recTokenVerification.effectiveStatus === 'ACTIVE'
+                    ? 'bg-emerald-950 text-white'
+                    : recTokenVerification.effectiveStatus === 'REVOKED'
+                    ? 'bg-rose-950 text-white'
+                    : recTokenVerification.effectiveStatus === 'EXPIRED'
+                    ? 'bg-amber-900 text-white'
+                    : 'bg-slate-900 text-white'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  {recTokenVerification.effectiveStatus === 'ACTIVE' ? (
+                    <ShieldCheck className="w-6 h-6 text-emerald-300 shrink-0" />
+                  ) : (
+                    <ShieldAlert className="w-6 h-6 text-amber-300 shrink-0" />
+                  )}
+                  <div>
+                    <span className="text-[10px] uppercase tracking-widest text-amber-300 font-bold block">
+                      {recTokenVerification.organizationName || 'NEXGEN WOMEN EMPOWERMENT & YOUTH LEADERSHIP COUNCIL'}
+                    </span>
+                    <h3 className="font-serif font-bold text-base">
+                      {recTokenVerification.documentType || 'Official Letter of Recommendation Verification'}
+                    </h3>
+                  </div>
+                </div>
+                <span
+                  className={`px-3 py-1 rounded-full text-[11px] font-bold tracking-wider uppercase ${
+                    recTokenVerification.effectiveStatus === 'ACTIVE'
+                      ? 'bg-emerald-400 text-slate-950'
+                      : recTokenVerification.effectiveStatus === 'REVOKED'
+                      ? 'bg-rose-400 text-slate-950'
+                      : recTokenVerification.effectiveStatus === 'EXPIRED'
+                      ? 'bg-amber-300 text-slate-950'
+                      : 'bg-slate-300 text-slate-950'
+                  }`}
+                >
+                  {recTokenVerification.effectiveStatus}
+                </span>
+              </div>
+
+              <div className="p-6 space-y-5 text-xs">
+                <div
+                  className={`p-3.5 rounded-xl border font-medium ${
+                    recTokenVerification.effectiveStatus === 'ACTIVE'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : recTokenVerification.effectiveStatus === 'REVOKED'
+                      ? 'bg-rose-50 border-rose-200 text-rose-900'
+                      : recTokenVerification.effectiveStatus === 'EXPIRED'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-700'
+                  }`}
+                >
+                  {recTokenVerification.effectiveStatus === 'ACTIVE' &&
+                    'ACTIVE — Official Letter of Recommendation is authentic, active, and verified by the Council Secretariat.'}
+                  {recTokenVerification.effectiveStatus === 'REVOKED' &&
+                    `REVOKED — This recommendation letter has been revoked by an authorized administrator.${
+                      recTokenVerification.revocationReason ? ` Reason: ${recTokenVerification.revocationReason}` : ''
+                    }`}
+                  {recTokenVerification.effectiveStatus === 'EXPIRED' &&
+                    'EXPIRED — Recommendation letter validity period has ended.'}
+                  {recTokenVerification.effectiveStatus === 'NOT FOUND' &&
+                    'NOT FOUND — Reference number or verification token is invalid or does not exist.'}
+                </div>
+
+                {recTokenVerification.effectiveStatus !== 'NOT FOUND' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Letter Number</span>
+                      <strong className="font-mono text-indigo-950">{recTokenVerification.letterNumber}</strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Recommended Candidate</span>
+                      <strong className="text-slate-900">{recTokenVerification.recipientName}</strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Organizational Role</span>
+                      <strong className="text-slate-900">{recTokenVerification.organizationRole}</strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 sm:col-span-2">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Scholarship / Program</span>
+                      <strong className="text-slate-900">{recTokenVerification.programOrPurpose}</strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Issue Date</span>
+                      <strong className="text-slate-900">
+                        {recTokenVerification.issueDate
+                          ? new Date(recTokenVerification.issueDate).toLocaleDateString(undefined, {
+                              year: 'numeric',
+                              month: 'short',
+                              day: 'numeric'
+                            })
+                          : '—'}
+                      </strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Location &amp; Nationality</span>
+                      <strong className="text-slate-900">
+                        {[recTokenVerification.location, recTokenVerification.nationality].filter(Boolean).join(' · ') || '—'}
+                      </strong>
+                    </div>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 sm:col-span-2">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">Authorized Signatory</span>
+                      <strong className="text-slate-900">
+                        {recTokenVerification.issuingAuthority
+                          ? `${recTokenVerification.issuingAuthority}${
+                              recTokenVerification.issuingAuthorityTitle ? ` — ${recTokenVerification.issuingAuthorityTitle}` : ''
+                            }`
+                          : 'Council Secretariat'}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {recTokenVerification.letterId &&
+                  recTokenVerification.verificationToken &&
+                  recTokenVerification.effectiveStatus !== 'REVOKED' ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenOfficialLetter(
+                            recTokenVerification.letterId!,
+                            recTokenVerification.verificationToken!,
+                            'recommendation',
+                            recTokenVerification.letterNumber,
+                            recTokenVerification.effectiveStatus
+                          )
+                        }
+                        className="px-4 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-amber-300" />
+                        <span>View Official PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={downloadingLetterPdf}
+                        onClick={() =>
+                          handleDownloadVerifiedPdf(
+                            recTokenVerification.letterId!,
+                            recTokenVerification.verificationToken!,
+                            recTokenVerification.letterNumber,
+                            'recommendation'
+                          )
+                        }
+                        className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{downloadingLetterPdf ? 'Preparing PDF...' : 'Download Verified PDF'}</span>
+                      </button>
+                    </div>
+                  ) : <div />}
+
+                  <button
+                    type="button"
+                    onClick={() => setRecTokenVerification(null)}
+                    className="px-3.5 py-1.5 rounded-lg border border-slate-300 text-slate-600 hover:bg-slate-50 font-semibold cursor-pointer"
+                  >
+                    Dismiss Verification Notice
+                  </button>
+                </div>
+              </div>
             </div>
           ) : tokenVerification ? (
             <div>
@@ -626,16 +842,20 @@ export const TrackApplication: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
               <div className="bg-white p-3.5 rounded-xl border border-slate-200">
                 <span className="text-slate-600 block mb-1">
-                  {applicationData.applicationType === 'event_certificate' ||
-                  applicationData.applicationType === 'event_registration'
+                  {applicationData.applicationType === 'recommendation_letter'
+                    ? 'Organizational Position & Endorsed Program'
+                    : applicationData.applicationType === 'event_certificate' ||
+                      applicationData.applicationType === 'event_registration'
                     ? 'Event / Program & Role'
                     : applicationData.applicationType === 'membership'
                     ? 'Membership Tier & Wing'
                     : 'Target Volunteer Track'}
                 </span>
                 <span className="font-semibold text-slate-800 text-sm block">
-                  {applicationData.applicationType === 'event_certificate' ||
-                  applicationData.applicationType === 'event_registration'
+                  {applicationData.applicationType === 'recommendation_letter'
+                    ? `${applicationData.assignedRole || 'Council Official'} · ${applicationData.assignedProgram || 'Official Endorsement'}`
+                    : applicationData.applicationType === 'event_certificate' ||
+                      applicationData.applicationType === 'event_registration'
                     ? `${applicationData.assignedProgram || 'Council Event'} · ${applicationData.assignedRole || 'Delegate'}`
                     : applicationData.applicationType === 'membership'
                     ? `${applicationData.membershipTier || 'General Member'} · ${applicationData.preferredRole || 'Council Wing'}`
@@ -649,7 +869,9 @@ export const TrackApplication: React.FC = () => {
               </div>
               <div className="bg-white p-3.5 rounded-xl border border-slate-200">
                 <span className="text-slate-600 block mb-1">
-                  {applicationData.applicationType === 'event_certificate'
+                  {applicationData.applicationType === 'recommendation_letter'
+                    ? 'Letter Issued On'
+                    : applicationData.applicationType === 'event_certificate'
                     ? 'Certificate Issued On'
                     : applicationData.applicationType === 'event_registration'
                     ? 'Registered On'
@@ -920,10 +1142,153 @@ export const TrackApplication: React.FC = () => {
               );
             })()}
 
+            {/* Official Letter of Recommendation Card */}
+            {applicationData.recommendationLetter && (
+              <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-slate-950 via-indigo-950 to-slate-900 text-white border border-amber-400/40 shadow-lg space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-11 h-11 rounded-xl bg-amber-400 text-slate-950 flex items-center justify-center shrink-0 shadow-sm">
+                      <FileText className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 block">
+                        OFFICIAL LETTER OF RECOMMENDATION
+                      </span>
+                      <h4 className="font-serif font-bold text-base text-white mt-0.5">
+                        {[applicationData.recommendationLetter.recipientTitle, applicationData.recommendationLetter.recipientName]
+                          .filter(Boolean)
+                          .join(' ')}
+                      </h4>
+                      <p className="text-[11px] text-slate-300">
+                        {applicationData.recommendationLetter.organizationRole} · {applicationData.recommendationLetter.programOrPurpose}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                      applicationData.recommendationLetter.effectiveStatus === 'ACTIVE'
+                        ? 'bg-emerald-400 text-slate-950'
+                        : applicationData.recommendationLetter.effectiveStatus === 'REVOKED'
+                        ? 'bg-rose-400 text-slate-950'
+                        : 'bg-amber-300 text-slate-950'
+                    }`}
+                  >
+                    {applicationData.recommendationLetter.effectiveStatus}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-[11px] bg-white/5 border border-white/10 rounded-xl p-3">
+                  <div>
+                    <span className="text-slate-400 block">Letter Number</span>
+                    <strong className="font-mono text-amber-200">
+                      {applicationData.recommendationLetter.letterNumber}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Issue Date</span>
+                    <strong className="text-white">
+                      {new Date(applicationData.recommendationLetter.issueDate || applicationData.recommendationLetter.issuedAt).toLocaleDateString(undefined, {
+                        year: 'numeric',
+                        month: 'short',
+                        day: 'numeric'
+                      })}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Authorized Signatory</span>
+                    <strong className="text-white">
+                      {applicationData.recommendationLetter.signatoryName}
+                    </strong>
+                  </div>
+                </div>
+
+                {applicationData.recommendationLetter.effectiveStatus === 'REVOKED' ? (
+                  <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-400/40 text-rose-100 text-[11px] space-y-1">
+                    <p className="font-bold">
+                      REVOKED — This official recommendation letter has been revoked by an authorized administrator.
+                    </p>
+                    {applicationData.recommendationLetter.revocationReason && (
+                      <p className="text-rose-200">
+                        Reason: {applicationData.recommendationLetter.revocationReason}
+                      </p>
+                    )}
+                    <p className="text-rose-200/90">
+                      Downloading the verified recommendation PDF is disabled while revoked.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenOfficialLetter(
+                          applicationData.recommendationLetter.id,
+                          applicationData.recommendationLetter.verificationToken,
+                          'recommendation',
+                          applicationData.recommendationLetter.letterNumber,
+                          applicationData.recommendationLetter.effectiveStatus
+                        )
+                      }
+                      className="px-3.5 py-2 rounded-xl bg-white text-slate-950 hover:bg-slate-100 font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Eye className="w-3.5 h-3.5 text-indigo-900" />
+                      <span>VIEW OFFICIAL LETTER</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={downloadingLetterPdf}
+                      onClick={() =>
+                        handleDownloadVerifiedPdf(
+                          applicationData.recommendationLetter.id,
+                          applicationData.recommendationLetter.verificationToken,
+                          applicationData.recommendationLetter.letterNumber,
+                          'recommendation'
+                        )
+                      }
+                      className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{downloadingLetterPdf ? 'PREPARING PDF...' : 'DOWNLOAD VERIFIED PDF'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        verifyAppointmentToken(
+                          applicationData.recommendationLetter.verificationToken,
+                          applicationData.recommendationLetter.letterNumber
+                        );
+                        setTimeout(() => {
+                          document
+                            .getElementById('appointment-verification-result')
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }, 100);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 font-semibold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
+                      <span>VERIFY AUTHENTICITY</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Status Information Box */}
             <div className="p-4 rounded-xl bg-indigo-900/5 border border-indigo-900/10 text-xs text-slate-700 space-y-1.5">
               <p className="font-semibold text-indigo-950">Status Clarification</p>
-              {applicationData.applicationType === 'payment_receipt' ? (
+              {applicationData.applicationType === 'recommendation_letter' ? (
+                <p
+                  className={
+                    applicationData.recommendationLetter?.effectiveStatus === 'ACTIVE'
+                      ? 'text-emerald-800 font-medium'
+                      : 'text-rose-800 font-medium'
+                  }
+                >
+                  {applicationData.recommendationLetter?.effectiveStatus === 'ACTIVE'
+                    ? 'This Official Letter of Recommendation is authentic, active, and verified in the NexGen Council Secretariat Registry.'
+                    : 'This Official Letter of Recommendation is revoked or expired and is no longer valid.'}
+                </p>
+              ) : applicationData.applicationType === 'payment_receipt' ? (
                 <p className={applicationData.status === 'Approved' ? 'text-emerald-800 font-medium' : 'text-amber-900 font-medium'}>
                   {applicationData.status === 'Approved'
                     ? 'This NexGen Council Official Payment Receipt is authentic, verified in our ledger, and fully settled.'
@@ -1211,7 +1576,7 @@ export const TrackApplication: React.FC = () => {
         />
       )}
 
-      {/* Official Appointment Letter PDF Viewer Modal */}
+      {/* Official Appointment / Recommendation Letter PDF Viewer Modal */}
       {viewingLetterModal && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
           <div className="bg-white rounded-3xl max-w-5xl w-full h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
@@ -1220,36 +1585,57 @@ export const TrackApplication: React.FC = () => {
                 <FileText className="w-5 h-5 text-amber-300" />
                 <div>
                   <h3 className="font-serif font-bold text-sm leading-tight">
-                    Official NexGen Council Appointment Letter
+                    {viewingLetterKind === 'recommendation'
+                      ? 'Official NexGen Council Letter of Recommendation'
+                      : 'Official NexGen Council Appointment Letter'}
                   </h3>
                   <p className="text-[11px] text-slate-300 font-mono">
-                    {applicationData?.appointmentLetter?.letterNumber || 'Verified Document'}
+                    {viewingLetterMeta?.letterNumber ||
+                      applicationData?.recommendationLetter?.letterNumber ||
+                      applicationData?.appointmentLetter?.letterNumber ||
+                      'Verified Document'}
                   </p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                {applicationData?.appointmentLetter?.verificationToken &&
-                  applicationData?.appointmentLetter?.effectiveStatus !== 'REVOKED' && (
+                {(() => {
+                  const dlId =
+                    viewingLetterMeta?.id ||
+                    (viewingLetterKind === 'recommendation'
+                      ? applicationData?.recommendationLetter?.id
+                      : applicationData?.appointmentLetter?.id);
+                  const dlToken =
+                    viewingLetterMeta?.verificationToken ||
+                    (viewingLetterKind === 'recommendation'
+                      ? applicationData?.recommendationLetter?.verificationToken
+                      : applicationData?.appointmentLetter?.verificationToken);
+                  const dlNumber =
+                    viewingLetterMeta?.letterNumber ||
+                    (viewingLetterKind === 'recommendation'
+                      ? applicationData?.recommendationLetter?.letterNumber
+                      : applicationData?.appointmentLetter?.letterNumber);
+                  const dlStatus =
+                    viewingLetterMeta?.effectiveStatus ||
+                    (viewingLetterKind === 'recommendation'
+                      ? applicationData?.recommendationLetter?.effectiveStatus
+                      : applicationData?.appointmentLetter?.effectiveStatus);
+                  if (!dlId || !dlToken || dlStatus === 'REVOKED') return null;
+                  return (
                     <button
                       type="button"
-                      onClick={() =>
-                        handleDownloadVerifiedPdf(
-                          applicationData.appointmentLetter.id,
-                          applicationData.appointmentLetter.verificationToken,
-                          applicationData.appointmentLetter.letterNumber
-                        )
-                      }
+                      onClick={() => handleDownloadVerifiedPdf(dlId, dlToken, dlNumber, viewingLetterKind)}
                       className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>Download PDF</span>
                     </button>
-                  )}
+                  );
+                })()}
                 <button
                   type="button"
                   onClick={closeLetterViewer}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-                  aria-label="Close appointment letter viewer"
+                  aria-label="Close official letter viewer"
                 >
                   <X className="w-4 h-4" />
                 </button>

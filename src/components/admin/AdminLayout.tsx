@@ -47,7 +47,8 @@ import {
   Layers,
   Volume2,
   VolumeX,
-  Inbox
+  Inbox,
+  FileText
 } from 'lucide-react';
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -192,6 +193,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { tab: 'donations', label: 'Donations', icon: HeartHandshake, badge: pendingDonationsCount },
     { tab: 'id-cards', label: 'ID Card Records', icon: CreditCard },
     { tab: 'appointment-letters', label: 'Appointment Letters', icon: ScrollText },
+    { tab: 'recommendation-letters', label: 'Recommendation Letters', icon: FileText },
     { tab: 'programs', label: 'Programs', icon: Award },
     { tab: 'events', label: 'Events', icon: Calendar },
     { tab: 'news', label: 'News & CMS', icon: Newspaper }

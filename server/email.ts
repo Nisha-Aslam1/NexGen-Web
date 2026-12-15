@@ -17,6 +17,11 @@ export interface SendEmailInput {
   images?: EmailImage[];
   buttons?: EmailButton[];
   siteUrl?: string;
+  attachments?: Array<{
+    filename: string;
+    content: Buffer | string;
+    contentType?: string;
+  }>;
 }
 
 export interface SendEmailResult {
@@ -915,6 +920,9 @@ export async function sendCouncilEmail(input: SendEmailInput): Promise<SendEmail
 
   try {
     const resend = new Resend(apiKey);
+    const validAttachments = Array.isArray(input.attachments)
+      ? input.attachments.filter(a => a && a.filename && a.content)
+      : [];
     const { data, error } = await resend.emails.send({
       from: `${fromName} <${fromEmail}>`,
       to: effectiveTo,
@@ -923,7 +931,16 @@ export async function sendCouncilEmail(input: SendEmailInput): Promise<SendEmail
       subject,
       html: fullHtml,
       ...(fullPlainText ? { text: fullPlainText } : {}),
-      ...(replyTo ? { replyTo } : {})
+      ...(replyTo ? { replyTo } : {}),
+      ...(validAttachments.length > 0
+        ? {
+            attachments: validAttachments.map(a => ({
+              filename: a.filename,
+              content: a.content,
+              ...(a.contentType ? { contentType: a.contentType } : {})
+            }))
+          }
+        : {})
     });
 
     if (error) {
@@ -1678,6 +1695,141 @@ export function buildEventCertificateEmail(opts: EventCertificateEmailOptions): 
     '',
     'NexGen Women Empowerment & Youth Leadership Council'
   ].join('\n');
+
+  return { subject, html, message, buttons };
+}
+
+export interface RecommendationLetterEmailOptions {
+  recipientName: string;
+  recipientTitle?: string;
+  letterId: string;
+  letterNumber: string;
+  verificationToken: string;
+  organizationRole: string;
+  programOrPurpose: string;
+  issueDate: string;
+  signatoryName: string;
+  signatoryTitle: string;
+  organizationName: string;
+  customNote?: string;
+  hasPdfAttachment?: boolean;
+  siteUrl?: string;
+}
+
+export function buildRecommendationLetterEmail(opts: RecommendationLetterEmailOptions): {
+  subject: string;
+  html: string;
+  message: string;
+  buttons: EmailButton[];
+} {
+  const fullName = [opts.recipientTitle, opts.recipientName].map(s => String(s || '').trim()).filter(Boolean).join(' ') || 'Candidate';
+  const safeFullName = escapeHtml(fullName);
+  const safeLetterNumber = escapeHtml(String(opts.letterNumber || '').trim());
+  const safeRole = escapeHtml(String(opts.organizationRole || '').trim());
+  const safeProgram = escapeHtml(String(opts.programOrPurpose || '').trim());
+  const safeIssueDate = escapeHtml(String(opts.issueDate || '').trim());
+  const safeSignatory = escapeHtml(String(opts.signatoryName || '').trim());
+  const safeSignatoryTitle = escapeHtml(String(opts.signatoryTitle || '').trim());
+  const safeOrg = escapeHtml(String(opts.organizationName || 'NexGen Women Empowerment & Youth Leadership Council').trim());
+  const safeCustomNote = opts.customNote && opts.customNote.trim() ? escapeHtml(opts.customNote.trim()) : '';
+
+  let base = String(opts.siteUrl || 'https://nexgencouncil.bond').trim().replace(/\/+$/, '');
+  if (!base || /localhost|127\.0\.0\.1/i.test(base)) {
+    base = 'https://nexgencouncil.bond';
+  }
+
+  const verifyUrl = `${base}/track?code=${encodeURIComponent(opts.letterNumber)}&token=${encodeURIComponent(
+    opts.verificationToken
+  )}`;
+  const pdfUrl = `${base}/api/recommendation-letters/${encodeURIComponent(
+    opts.letterId
+  )}/pdf?token=${encodeURIComponent(opts.verificationToken)}`;
+
+  const subject = `Official Letter of Recommendation (${opts.letterNumber}) — ${fullName}`;
+
+  const buttons: EmailButton[] = [
+    {
+      id: 'download_recommendation_pdf',
+      label: 'Download Verified Recommendation PDF',
+      url: pdfUrl,
+      style: 'amber',
+      align: 'center'
+    },
+    {
+      id: 'verify_recommendation_portal',
+      label: 'Verify Authenticity Online',
+      url: verifyUrl,
+      style: 'primary',
+      align: 'center'
+    }
+  ];
+
+  const html = `
+    <p style="margin: 0 0 16px 0; font-size: 16px; color: #ffffff; font-weight: 700;">
+      Greetings,
+    </p>
+    <p style="margin: 0 0 16px 0; color: #e2e8f0; font-size: 15px; line-height: 1.65;">
+      Please find issued by the Secretariat of <strong style="color: #fbbf24;">${safeOrg}</strong> an official, signed, and digitally verifiable <strong style="color: #34d399;">Letter of Recommendation</strong> for <strong>${safeFullName}</strong>.
+    </p>
+
+    ${
+      safeCustomNote
+        ? `<div style="margin: 16px 0; padding: 14px 16px; background-color: #0f172a; border: 1px solid #334155; border-radius: 10px; font-size: 14px; color: #f8fafc; line-height: 1.6;">
+            ${safeCustomNote.replace(/\n/g, '<br />')}
+          </div>`
+        : ''
+    }
+
+    <div style="margin: 18px 0; padding: 16px 18px; background-color: #020617; border: 1px solid #334155; border-left: 4px solid #f59e0b; border-radius: 10px;">
+      <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #fbbf24; margin-bottom: 10px;">
+        Official Recommendation Record
+      </div>
+      <div style="font-size: 14px; color: #f8fafc; line-height: 1.75;">
+        <div><strong>Letter Number:</strong> ${safeLetterNumber}</div>
+        <div><strong>Candidate Name:</strong> ${safeFullName}</div>
+        <div><strong>Organizational Role:</strong> ${safeRole}</div>
+        <div><strong>Scholarship / Purpose:</strong> ${safeProgram}</div>
+        <div><strong>Issue Date:</strong> ${safeIssueDate}</div>
+        <div><strong>Authorized Signatory:</strong> ${safeSignatory} (${safeSignatoryTitle})</div>
+      </div>
+    </div>
+
+    <p style="margin: 16px 0 12px 0; color: #e2e8f0; font-size: 14px; line-height: 1.65;">
+      ${
+        opts.hasPdfAttachment
+          ? 'The signed A4 PDF document is attached directly to this email. You may also use the secure buttons below to download an official copy or verify the credential directly on our Council Verification Portal.'
+          : 'Use the secure buttons below to download the signed A4 PDF copy or verify the authenticity of this recommendation letter directly on our Council Verification Portal.'
+      }
+    </p>
+
+    <p style="margin: 18px 0 0 0; color: #cbd5e1; font-size: 14px; line-height: 1.6;">
+      Sincerely,<br />
+      <strong style="color: #ffffff;">${safeSignatory}</strong><br />
+      <span style="color: #fbbf24;">${safeSignatoryTitle}</span><br />
+      <span style="color: #94a3b8;">${safeOrg}</span>
+    </p>
+  `.trim();
+
+  const message = [
+    `Official Letter of Recommendation — ${fullName}`,
+    '',
+    opts.customNote?.trim() ? opts.customNote.trim() : '',
+    opts.customNote?.trim() ? '' : '',
+    'Official Recommendation Summary:',
+    `- Letter Number: ${opts.letterNumber}`,
+    `- Candidate Name: ${fullName}`,
+    `- Organizational Role: ${opts.organizationRole}`,
+    `- Scholarship / Purpose: ${opts.programOrPurpose}`,
+    `- Issue Date: ${opts.issueDate}`,
+    `- Signatory: ${opts.signatoryName} (${opts.signatoryTitle})`,
+    '',
+    `Download PDF: ${pdfUrl}`,
+    `Verify Online: ${verifyUrl}`,
+    '',
+    opts.organizationName || 'NexGen Women Empowerment & Youth Leadership Council'
+  ]
+    .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
+    .join('\n');
 
   return { subject, html, message, buttons };
 }

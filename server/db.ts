@@ -34,6 +34,9 @@ import type {
   AppointmentLetterStatus,
   EffectiveAppointmentStatus,
   AppointmentType,
+  RecommendationLetter,
+  RecommendationLetterStatus,
+  EffectiveRecommendationStatus,
   EventFormField,
   EventFormFieldType,
   EventRegistrationFormConfig,
@@ -204,6 +207,7 @@ export interface DatabaseSchema {
   meetingCaptures?: MeetingCapture[];
   signatories?: SignatoryProfile[];
   appointmentLetters?: AppointmentLetter[];
+  recommendationLetters?: RecommendationLetter[];
   eventRegistrations?: EventRegistration[];
   programRegistrations?: ProgramRegistration[];
   shortLinks?: ShortLink[];
@@ -828,6 +832,7 @@ function getSeedData(): DatabaseSchema {
     supportConversations: [],
     signatories: [],
     appointmentLetters: [],
+    recommendationLetters: [],
     eventRegistrations: [],
     programRegistrations: [],
     shortLinks: [],
@@ -894,6 +899,9 @@ class Database {
     }
     if (!Array.isArray(this.data.appointmentLetters)) {
       this.data.appointmentLetters = [];
+    }
+    if (!Array.isArray(this.data.recommendationLetters)) {
+      this.data.recommendationLetters = [];
     }
     if (!Array.isArray(this.data.faqs)) {
       this.data.faqs = getDefaultSeedFaqs();
@@ -3566,6 +3574,361 @@ class Database {
     this.data.appointmentLetters = list.filter(l => l.id !== target.id);
     this.save();
     mongoDelete('appointmentLetters', target.id).catch(() => {});
+    return true;
+  }
+
+  // --- Official Recommendation Letters & QR Verification ---
+  getEffectiveRecommendationStatus(letter: RecommendationLetter): EffectiveRecommendationStatus {
+    if (letter.status === 'Revoked') return 'REVOKED';
+    if (letter.validUntil && letter.validUntil.trim()) {
+      const expTime = new Date(`${letter.validUntil.trim()}T23:59:59Z`).getTime();
+      if (!Number.isNaN(expTime) && Date.now() > expTime) {
+        return 'EXPIRED';
+      }
+    }
+    return 'ACTIVE';
+  }
+
+  private hydrateRecommendationLetter(letter: RecommendationLetter): RecommendationLetter {
+    return {
+      ...letter,
+      effectiveStatus: this.getEffectiveRecommendationStatus(letter)
+    };
+  }
+
+  private generateUniqueRecommendationNumber(): string {
+    const year = new Date().getFullYear();
+    const chars = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    for (let attempt = 0; attempt < 25; attempt++) {
+      let suffix = '';
+      for (let i = 0; i < 4; i++) {
+        suffix += chars[crypto.randomInt(0, chars.length)];
+      }
+      const candidate = `NXG-REC-${year}-${suffix}`;
+      if (!(this.data.recommendationLetters || []).some(l => l.letterNumber.toUpperCase() === candidate)) {
+        return candidate;
+      }
+    }
+    return `NXG-REC-${year}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
+  }
+
+  getRecommendationLetters(filters?: {
+    search?: string;
+    status?: string;
+  }): RecommendationLetter[] {
+    this.ensureMeetingArrays();
+    let list = (this.data.recommendationLetters || []).map(l => this.hydrateRecommendationLetter(l));
+
+    if (filters?.status && filters.status !== 'All') {
+      const st = filters.status.toUpperCase();
+      list = list.filter(l => l.effectiveStatus === st);
+    }
+
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter(
+        l =>
+          l.letterNumber.toLowerCase().includes(q) ||
+          l.recipientName.toLowerCase().includes(q) ||
+          (l.recipientEmail || '').toLowerCase().includes(q) ||
+          l.organizationRole.toLowerCase().includes(q) ||
+          l.programOrPurpose.toLowerCase().includes(q) ||
+          l.signatoryName.toLowerCase().includes(q)
+      );
+    }
+
+    return list.sort((a, b) => new Date(b.issuedAt).getTime() - new Date(a.issuedAt).getTime());
+  }
+
+  getRecommendationLetterById(id: string): RecommendationLetter | null {
+    this.ensureMeetingArrays();
+    const clean = (id || '').trim();
+    if (!clean) return null;
+    const found = (this.data.recommendationLetters || []).find(
+      l => l.id === clean || l.letterNumber.toUpperCase() === clean.toUpperCase()
+    );
+    return found ? this.hydrateRecommendationLetter(found) : null;
+  }
+
+  getRecommendationLetterByToken(token: string): RecommendationLetter | null {
+    this.ensureMeetingArrays();
+    const clean = (token || '').trim();
+    if (!clean || clean.length < 16) return null;
+    const tokenBuf = Buffer.from(clean, 'utf8');
+    const found = (this.data.recommendationLetters || []).find(l => {
+      if (!l.verificationToken) return false;
+      const storedBuf = Buffer.from(l.verificationToken, 'utf8');
+      return storedBuf.length === tokenBuf.length && crypto.timingSafeEqual(storedBuf, tokenBuf);
+    });
+    return found ? this.hydrateRecommendationLetter(found) : null;
+  }
+
+  createRecommendationLetter(params: {
+    referenceCode?: string;
+    recipientTitle?: string;
+    recipientName: string;
+    recipientEmail?: string;
+    recipientPhone?: string;
+    location?: string;
+    nationality?: string;
+    organizationRole: string;
+    programOrPurpose: string;
+    scholarshipDetail?: string;
+    addressee?: string;
+    subjectLine?: string;
+    salutation?: string;
+    bodyParagraphs?: string[];
+    organizationName?: string;
+    organizationSubtitle?: string;
+    organizationAddress?: string;
+    organizationEmail?: string;
+    organizationPhone?: string;
+    organizationWebsite?: string;
+    registrationNumber?: string;
+    issueDate?: string;
+    validUntil?: string;
+    signatoryId?: string;
+    signatoryName?: string;
+    signatoryTitle?: string;
+    includeOfficialSeal?: boolean;
+    includeQrVerification?: boolean;
+    issuer: { userId: string; name: string; role: string };
+  }): { ok: true; letter: RecommendationLetter } | { ok: false; error: string; status: number } {
+    this.ensureMeetingArrays();
+
+    const recipientName = String(params.recipientName || '').trim();
+    if (!recipientName) {
+      return { ok: false, error: 'Recipient / applicant full name is required.', status: 400 };
+    }
+
+    const organizationRole = String(params.organizationRole || '').trim();
+    if (!organizationRole) {
+      return { ok: false, error: 'Organizational position / role is required.', status: 400 };
+    }
+
+    const programOrPurpose = String(params.programOrPurpose || '').trim();
+    if (!programOrPurpose) {
+      return { ok: false, error: 'Scholarship / program purpose is required.', status: 400 };
+    }
+
+    const rawParagraphs = Array.isArray(params.bodyParagraphs)
+      ? params.bodyParagraphs.map(p => String(p || '').trim()).filter(Boolean)
+      : [];
+    if (rawParagraphs.length === 0) {
+      return { ok: false, error: 'At least one recommendation letter body paragraph is required.', status: 400 };
+    }
+
+    const allSignatories = this.getSignatories({ activeOnly: false });
+    let signatory: SignatoryProfile | undefined;
+    if (params.signatoryId) {
+      signatory = allSignatories.find(s => s.id === params.signatoryId && s.active) || allSignatories.find(s => s.id === params.signatoryId);
+    }
+    if (!signatory) {
+      signatory = allSignatories.find(s => s.isDefault && s.active) || allSignatories.find(s => s.active) || allSignatories[0];
+    }
+
+    const settings = this.getSettings();
+    const nowIso = new Date().toISOString();
+    const recipientTitle = params.recipientTitle !== undefined ? String(params.recipientTitle).trim() : 'Ms.';
+    const displayRecipient = recipientTitle ? `${recipientTitle} ${recipientName}` : recipientName;
+
+    const letter: RecommendationLetter = {
+      id: `rec_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      letterNumber: this.generateUniqueRecommendationNumber(),
+      verificationToken: crypto.randomBytes(24).toString('hex'),
+      referenceCode: params.referenceCode?.trim() || undefined,
+      recipientTitle,
+      recipientName,
+      recipientEmail: params.recipientEmail?.trim() || undefined,
+      recipientPhone: params.recipientPhone?.trim() || undefined,
+      location: String(params.location || 'Pakistan').trim(),
+      nationality: String(params.nationality || 'Pakistani').trim(),
+      organizationRole,
+      programOrPurpose,
+      scholarshipDetail: String(params.scholarshipDetail || programOrPurpose).trim(),
+      addressee: String(params.addressee || 'To Whom It May Concern').trim(),
+      subjectLine: String(params.subjectLine || `Official Recommendation for ${displayRecipient}`).trim(),
+      salutation: String(params.salutation || 'Dear Members of the Selection Committee,').trim(),
+      bodyParagraphs: rawParagraphs,
+      organizationName: String(params.organizationName || settings.organizationName || 'NexGen Women Empowerment & Youth Leadership Council').trim(),
+      organizationSubtitle: String(params.organizationSubtitle || settings.tagline || 'Council Secretariat · Women Empowerment & Youth Leadership').trim(),
+      organizationAddress: String(params.organizationAddress || settings.officeAddress || 'Executive Secretariat, Sialkot, Pakistan').trim(),
+      organizationEmail: String(params.organizationEmail || settings.contactEmail || settings.emailSenderEmail || 'admin@nexgencouncil.bond').trim(),
+      organizationPhone: String(params.organizationPhone || settings.contactPhone || '+1 (800) 482-9380').trim(),
+      organizationWebsite: String(params.organizationWebsite || settings.siteUrl || 'https://nexgencouncil.bond').trim(),
+      registrationNumber: String(params.registrationNumber || settings.registrationNumber || 'Registered Civil Society & Non-Profit Initiative #092-2024').trim(),
+      issueDate: params.issueDate?.trim() || nowIso.split('T')[0],
+      validUntil: params.validUntil?.trim() || undefined,
+      signatoryId: signatory?.id,
+      signatoryName: String(params.signatoryName || signatory?.name || 'Minahil Imran Awan').trim(),
+      signatoryTitle: String(params.signatoryTitle || signatory?.title || 'Founder & Executive Director').trim(),
+      signatoryRoleType: signatory?.roleType || 'Authorized Signatory',
+      includeOfficialSeal: params.includeOfficialSeal !== false,
+      includeQrVerification: params.includeQrVerification !== false,
+      issuedBy: params.issuer.userId,
+      issuedByName: params.issuer.name,
+      issuedByRole: params.issuer.role,
+      issuedAt: nowIso,
+      updatedAt: nowIso,
+      downloadCount: 0,
+      status: 'Active',
+      emailNotificationCount: 0
+    };
+
+    this.data.recommendationLetters!.unshift(letter);
+    this.save();
+    mongoUpsert('recommendationLetters', letter.id, letter).catch(() => {});
+    return { ok: true, letter: this.hydrateRecommendationLetter(letter) };
+  }
+
+  updateRecommendationLetter(
+    id: string,
+    updates: Partial<RecommendationLetter>
+  ): { ok: true; letter: RecommendationLetter } | { ok: false; status: number; error: string } {
+    this.ensureMeetingArrays();
+    const idx = (this.data.recommendationLetters || []).findIndex(l => l.id === id);
+    if (idx === -1) return { ok: false, status: 404, error: 'Recommendation letter not found.' };
+    const current = this.data.recommendationLetters![idx];
+
+    let resolvedSignatory: SignatoryProfile | undefined;
+    if (updates.signatoryId && updates.signatoryId !== current.signatoryId) {
+      resolvedSignatory = this.getSignatoryById(updates.signatoryId) || undefined;
+    }
+
+    const updated: RecommendationLetter = {
+      ...current,
+      ...(updates.referenceCode !== undefined ? { referenceCode: updates.referenceCode?.trim() || undefined } : {}),
+      ...(updates.recipientTitle !== undefined ? { recipientTitle: updates.recipientTitle?.trim() || '' } : {}),
+      ...(updates.recipientName !== undefined && updates.recipientName.trim()
+        ? { recipientName: updates.recipientName.trim() }
+        : {}),
+      ...(updates.recipientEmail !== undefined ? { recipientEmail: updates.recipientEmail?.trim() || undefined } : {}),
+      ...(updates.recipientPhone !== undefined ? { recipientPhone: updates.recipientPhone?.trim() || undefined } : {}),
+      ...(updates.location !== undefined ? { location: updates.location.trim() } : {}),
+      ...(updates.nationality !== undefined ? { nationality: updates.nationality.trim() } : {}),
+      ...(updates.organizationRole !== undefined && updates.organizationRole.trim()
+        ? { organizationRole: updates.organizationRole.trim() }
+        : {}),
+      ...(updates.programOrPurpose !== undefined && updates.programOrPurpose.trim()
+        ? { programOrPurpose: updates.programOrPurpose.trim() }
+        : {}),
+      ...(updates.scholarshipDetail !== undefined ? { scholarshipDetail: updates.scholarshipDetail.trim() } : {}),
+      ...(updates.addressee !== undefined ? { addressee: updates.addressee.trim() } : {}),
+      ...(updates.subjectLine !== undefined ? { subjectLine: updates.subjectLine.trim() } : {}),
+      ...(updates.salutation !== undefined ? { salutation: updates.salutation.trim() } : {}),
+      ...(Array.isArray(updates.bodyParagraphs) && updates.bodyParagraphs.length > 0
+        ? { bodyParagraphs: updates.bodyParagraphs.map(p => String(p || '').trim()).filter(Boolean) }
+        : {}),
+      ...(updates.organizationName !== undefined ? { organizationName: updates.organizationName.trim() } : {}),
+      ...(updates.organizationSubtitle !== undefined ? { organizationSubtitle: updates.organizationSubtitle.trim() } : {}),
+      ...(updates.organizationAddress !== undefined ? { organizationAddress: updates.organizationAddress.trim() } : {}),
+      ...(updates.organizationEmail !== undefined ? { organizationEmail: updates.organizationEmail.trim() } : {}),
+      ...(updates.organizationPhone !== undefined ? { organizationPhone: updates.organizationPhone.trim() } : {}),
+      ...(updates.organizationWebsite !== undefined ? { organizationWebsite: updates.organizationWebsite.trim() } : {}),
+      ...(updates.registrationNumber !== undefined ? { registrationNumber: updates.registrationNumber.trim() } : {}),
+      ...(updates.issueDate !== undefined ? { issueDate: updates.issueDate.trim() } : {}),
+      ...(updates.validUntil !== undefined ? { validUntil: updates.validUntil?.trim() || undefined } : {}),
+      ...(updates.includeOfficialSeal !== undefined ? { includeOfficialSeal: Boolean(updates.includeOfficialSeal) } : {}),
+      ...(updates.includeQrVerification !== undefined ? { includeQrVerification: Boolean(updates.includeQrVerification) } : {}),
+      ...(resolvedSignatory
+        ? {
+            signatoryId: resolvedSignatory.id,
+            signatoryName: updates.signatoryName?.trim() || resolvedSignatory.name,
+            signatoryTitle: updates.signatoryTitle?.trim() || resolvedSignatory.title,
+            signatoryRoleType: resolvedSignatory.roleType
+          }
+        : {
+            ...(updates.signatoryId !== undefined ? { signatoryId: updates.signatoryId || undefined } : {}),
+            ...(updates.signatoryName !== undefined && updates.signatoryName.trim()
+              ? { signatoryName: updates.signatoryName.trim() }
+              : {}),
+            ...(updates.signatoryTitle !== undefined && updates.signatoryTitle.trim()
+              ? { signatoryTitle: updates.signatoryTitle.trim() }
+              : {})
+          }),
+      updatedAt: new Date().toISOString()
+    };
+
+    this.data.recommendationLetters![idx] = updated;
+    this.save();
+    mongoUpsert('recommendationLetters', updated.id, updated).catch(() => {});
+    return { ok: true, letter: this.hydrateRecommendationLetter(updated) };
+  }
+
+  updateRecommendationLetterStatus(
+    id: string,
+    status: RecommendationLetterStatus,
+    actor: { userId: string; name: string },
+    reason?: string
+  ): RecommendationLetter | null {
+    this.ensureMeetingArrays();
+    const idx = (this.data.recommendationLetters || []).findIndex(l => l.id === id);
+    if (idx === -1) return null;
+    const current = this.data.recommendationLetters![idx];
+    const nowIso = new Date().toISOString();
+
+    const updated: RecommendationLetter = {
+      ...current,
+      status,
+      updatedAt: nowIso,
+      ...(status === 'Revoked'
+        ? {
+            revokedBy: actor.userId,
+            revokedByName: actor.name,
+            revokedAt: nowIso,
+            revocationReason: (reason || 'Revoked by authorized Secretariat administrator.').trim()
+          }
+        : {
+            revokedBy: undefined,
+            revokedByName: undefined,
+            revokedAt: undefined,
+            revocationReason: undefined
+          })
+    };
+
+    this.data.recommendationLetters![idx] = updated;
+    this.save();
+    mongoUpsert('recommendationLetters', updated.id, updated).catch(() => {});
+    return this.hydrateRecommendationLetter(updated);
+  }
+
+  incrementRecommendationLetterDownload(id: string): RecommendationLetter | null {
+    this.ensureMeetingArrays();
+    const idx = (this.data.recommendationLetters || []).findIndex(l => l.id === id);
+    if (idx === -1) return null;
+    const current = this.data.recommendationLetters![idx];
+    current.downloadCount = (current.downloadCount || 0) + 1;
+    this.save();
+    mongoUpsert('recommendationLetters', current.id, current).catch(() => {});
+    return this.hydrateRecommendationLetter(current);
+  }
+
+  markRecommendationEmailSent(id: string, recipientEmail?: string): RecommendationLetter | null {
+    this.ensureMeetingArrays();
+    const idx = (this.data.recommendationLetters || []).findIndex(l => l.id === id);
+    if (idx === -1) return null;
+    const current = this.data.recommendationLetters![idx];
+    current.lastEmailSentAt = new Date().toISOString();
+    if (recipientEmail) {
+      current.lastEmailRecipient = recipientEmail;
+    }
+    current.emailNotificationCount = (current.emailNotificationCount || 0) + 1;
+    this.save();
+    mongoUpsert('recommendationLetters', current.id, current).catch(() => {});
+    return this.hydrateRecommendationLetter(current);
+  }
+
+  deleteRecommendationLetter(id: string): boolean {
+    this.ensureMeetingArrays();
+    const list = this.data.recommendationLetters || [];
+    const target = list.find(
+      l => l.id === id || l.letterNumber.toUpperCase() === id.trim().toUpperCase()
+    );
+    if (!target) return false;
+
+    this.data.recommendationLetters = list.filter(l => l.id !== target.id);
+    this.save();
+    mongoDelete('recommendationLetters', target.id).catch(() => {});
     return true;
   }
 
@@ -8266,6 +8629,7 @@ class Database {
     { key: 'volunteers', mongoName: 'volunteers', label: 'Active Volunteers', category: 'Core Operations', kind: 'array', idPrefix: 'vol' },
     { key: 'idCardRecords', mongoName: 'idCardRecords', label: 'ID Card Records', category: 'Core Operations', kind: 'array', idPrefix: 'idc' },
     { key: 'appointmentLetters', mongoName: 'appointmentLetters', label: 'Appointment Letters', category: 'Core Operations', kind: 'array', idPrefix: 'apl' },
+    { key: 'recommendationLetters', mongoName: 'recommendationLetters', label: 'Recommendation Letters', category: 'Core Operations', kind: 'array', idPrefix: 'rec' },
     { key: 'signatories', mongoName: 'signatories', label: 'Authorized Signatories', category: 'Core Operations', kind: 'array', idPrefix: 'sig' },
     { key: 'payments', mongoName: 'payments', label: 'Payment Transactions', category: 'Finance & Payments', kind: 'array', idPrefix: 'pay' },
     { key: 'paymentAlerts', mongoName: 'paymentAlerts', label: 'Payment Notifications & Alerts', category: 'Finance & Payments', kind: 'array', idPrefix: 'palert' },

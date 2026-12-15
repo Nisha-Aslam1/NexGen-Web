@@ -75,12 +75,14 @@ import {
   buildMembershipApplicationReceivedEmail,
   buildMembershipApprovalEmail,
   buildAppointmentLetterEmail,
+  buildRecommendationLetterEmail,
   buildEventCertificateEmail,
   sanitizeSenderName,
   isValidEmailAddress,
   isValidImageUrl
 } from './server/email.ts';
 import { generateAppointmentLetterPdfBuffer } from './server/appointmentPdf.ts';
+import { generateRecommendationLetterPdfBuffer } from './server/recommendationPdf.ts';
 import { generateEventCertificatePdfBuffer } from './server/certificatePdf.ts';
 import { handleSupportAiChat, SUPPORT_AI_MODEL } from './server/supportAi.ts';
 import { handleAdminAiChat, consumePendingAdminAiAction, executeAdminAiAction } from './server/adminAi.ts';
@@ -480,6 +482,7 @@ const PRIVILEGED_CSRF_PREFIXES = [
   '/program-registrations',
   '/signatories',
   '/appointment-letters',
+  '/recommendation-letters',
   '/payments',
   '/contacts',
   '/support-live/conversations',
@@ -2531,6 +2534,29 @@ app.get('/api/applications/verify/:refCode', verifyLookupLimiter, (req, res) => 
     });
   }
 
+  // Fallback: Verify Official Letter of Recommendation (NXG-REC-...)
+  const recLetter = db.getRecommendationLetterById(refCode);
+  if (recLetter) {
+    const effStatus = db.getEffectiveRecommendationStatus(recLetter);
+    return res.json({
+      id: recLetter.id,
+      applicationType: 'recommendation_letter',
+      referenceCode: recLetter.letterNumber,
+      fullName: [recLetter.recipientTitle, recLetter.recipientName].filter(Boolean).join(' '),
+      city: recLetter.location,
+      status: effStatus === 'ACTIVE' ? 'Approved' : effStatus === 'EXPIRED' ? 'Under Review' : 'Rejected',
+      submittedAt: recLetter.issuedAt,
+      preferredRole: recLetter.organizationRole,
+      assignedRole: recLetter.organizationRole,
+      assignedProgram: recLetter.programOrPurpose,
+      recommendationLetter: {
+        ...recLetter,
+        effectiveStatus: effStatus,
+        verificationToken: effStatus !== 'REVOKED' ? recLetter.verificationToken : undefined
+      }
+    });
+  }
+
   return res.status(404).json({ error: 'Application or credential reference code not found.' });
 });
 
@@ -3592,6 +3618,372 @@ app.get('/api/appointment-letters/:id/pdf', async (req, res) => {
     return res.send(pdfBuffer);
   } catch (err: any) {
     console.error('[AppointmentPDF] Generation failed:', err);
+    return res.status(500).json({ error: 'Failed to generate official PDF document.' });
+  }
+});
+
+// ====================================================
+// OFFICIAL RECOMMENDATION LETTERS & VERIFICATION ROUTES
+// ====================================================
+
+app.get(
+  '/api/admin/recommendation-letters',
+  requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER']),
+  (req, res) => {
+    const { search, status } = req.query as Record<string, string>;
+    res.json(db.getRecommendationLetters({ search, status }));
+  }
+);
+
+app.get(
+  '/api/admin/recommendation-letters/:id',
+  requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER']),
+  (req, res) => {
+    const letter = db.getRecommendationLetterById(req.params.id);
+    if (!letter) return res.status(404).json({ error: 'Recommendation letter not found.' });
+    res.json(letter);
+  }
+);
+
+app.post(
+  '/api/admin/recommendation-letters',
+  requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const body = req.body || {};
+
+    const result = db.createRecommendationLetter({
+      ...body,
+      issuer: {
+        userId: user.userId,
+        name: user.name,
+        role: user.role
+      }
+    });
+
+    if (!('letter' in result)) {
+      return res.status(result.status).json({ error: result.error });
+    }
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'RECOMMENDATION_LETTER_ISSUED',
+      entityType: 'RecommendationLetter',
+      entityId: result.letter.id,
+      details: `Issued official recommendation letter ${result.letter.letterNumber} for ${result.letter.recipientName} (${result.letter.programOrPurpose}) signed by ${result.letter.signatoryName}.`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.status(201).json(result.letter);
+  }
+);
+
+app.patch(
+  '/api/admin/recommendation-letters/:id',
+  requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const result = db.updateRecommendationLetter(req.params.id, req.body || {});
+    if (!('letter' in result)) {
+      return res.status(result.status).json({ error: result.error });
+    }
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'RECOMMENDATION_LETTER_UPDATED',
+      entityType: 'RecommendationLetter',
+      entityId: result.letter.id,
+      details: `Updated official recommendation letter ${result.letter.letterNumber} (${result.letter.recipientName}).`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json(result.letter);
+  }
+);
+
+app.patch(
+  '/api/admin/recommendation-letters/:id/status',
+  requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const { status, reason } = req.body || {};
+    if (status !== 'Active' && status !== 'Revoked') {
+      return res.status(400).json({ error: 'Status must be "Active" or "Revoked".' });
+    }
+
+    const updated = db.updateRecommendationLetterStatus(
+      req.params.id,
+      status,
+      { userId: user.userId, name: user.name },
+      typeof reason === 'string' ? reason : undefined
+    );
+    if (!updated) {
+      return res.status(404).json({ error: 'Recommendation letter not found.' });
+    }
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: status === 'Revoked' ? 'RECOMMENDATION_LETTER_REVOKED' : 'RECOMMENDATION_LETTER_REISSUED',
+      entityType: 'RecommendationLetter',
+      entityId: updated.id,
+      details:
+        status === 'Revoked'
+          ? `Revoked recommendation letter ${updated.letterNumber} (${updated.recipientName}). Reason: ${updated.revocationReason}`
+          : `Reissued / reactivated recommendation letter ${updated.letterNumber} (${updated.recipientName}).`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json(updated);
+  }
+);
+
+app.delete(
+  '/api/admin/recommendation-letters/:id',
+  requireAuth(['ADMIN']),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const letter = db.getRecommendationLetterById(req.params.id);
+    if (!letter) {
+      return res.status(404).json({ error: 'Recommendation letter not found.' });
+    }
+
+    const ok = db.deleteRecommendationLetter(req.params.id);
+    if (!ok) {
+      return res.status(500).json({ error: 'Could not delete recommendation letter.' });
+    }
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'RECOMMENDATION_LETTER_DELETED',
+      entityType: 'RecommendationLetter',
+      entityId: req.params.id,
+      details: `Permanently deleted recommendation letter ${letter.letterNumber} (${letter.recipientName}).`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ ok: true });
+  }
+);
+
+app.post(
+  '/api/admin/recommendation-letters/:id/notify',
+  requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']),
+  async (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const letter = db.getRecommendationLetterById(req.params.id);
+    if (!letter) {
+      return res.status(404).json({ error: 'Recommendation letter not found.' });
+    }
+    if (db.getEffectiveRecommendationStatus(letter) === 'REVOKED') {
+      return res.status(403).json({ error: 'Cannot email notification for a revoked recommendation letter.' });
+    }
+
+    const targetEmail = String(req.body?.email || letter.recipientEmail || '').trim().toLowerCase();
+    if (!targetEmail || !isValidEmailAddress(targetEmail)) {
+      return res.status(400).json({ error: 'Please provide a valid recipient email address.' });
+    }
+
+    const ccRaw = String(req.body?.cc || '').trim();
+    const customNote = typeof req.body?.customNote === 'string' ? req.body.customNote.trim() : '';
+    const attachPdf = req.body?.attachPdf !== false;
+
+    const settings = db.getSettings();
+    const emailConfig = db.getEmailSenderConfig();
+    const siteUrl = settings.siteUrl || getSiteBaseUrl(req) || 'https://nexgencouncil.bond';
+
+    let pdfAttachment: { filename: string; content: Buffer; contentType: string } | undefined;
+    if (attachPdf) {
+      try {
+        const signatory = db.getSignatoryById(letter.signatoryId);
+        const pdfBuffer = await generateRecommendationLetterPdfBuffer({
+          letter: { ...letter, effectiveStatus: db.getEffectiveRecommendationStatus(letter) },
+          signatory,
+          siteUrl
+        });
+        const cleanRecipient = letter.recipientName.replace(/[^a-zA-Z0-9_-]/g, '_');
+        pdfAttachment = {
+          filename: `NexGen-Recommendation-${letter.letterNumber}-${cleanRecipient}.pdf`,
+          content: pdfBuffer,
+          contentType: 'application/pdf'
+        };
+      } catch (pdfErr) {
+        console.warn('[RecommendationEmail] Failed to build PDF attachment, sending link fallback:', pdfErr);
+      }
+    }
+
+    const template = buildRecommendationLetterEmail({
+      recipientName: letter.recipientName,
+      recipientTitle: letter.recipientTitle,
+      letterId: letter.id,
+      letterNumber: letter.letterNumber,
+      verificationToken: letter.verificationToken,
+      organizationRole: letter.organizationRole,
+      programOrPurpose: letter.programOrPurpose,
+      issueDate: letter.issueDate || letter.issuedAt,
+      signatoryName: letter.signatoryName,
+      signatoryTitle: letter.signatoryTitle,
+      organizationName: letter.organizationName,
+      customNote,
+      hasPdfAttachment: Boolean(pdfAttachment),
+      siteUrl
+    });
+
+    const senderEmail = 'admin@nexgencouncil.bond';
+    const senderName = emailConfig.senderName || 'NexGen Council';
+
+    const result = await sendCouncilEmail({
+      to: targetEmail,
+      ...(ccRaw ? { cc: ccRaw } : {}),
+      subject: template.subject,
+      html: template.html,
+      message: template.message,
+      buttons: template.buttons,
+      fromName: senderName,
+      fromEmail: senderEmail,
+      replyTo: emailConfig.replyTo,
+      logoUrl: emailConfig.logoUrl,
+      siteUrl,
+      ...(pdfAttachment ? { attachments: [pdfAttachment] } : {})
+    });
+
+    db.addEmailLog({
+      resendId: result.data?.id,
+      fromName: senderName,
+      fromEmail: senderEmail,
+      to: [targetEmail],
+      cc: ccRaw ? parseRecipientList(ccRaw).valid : [],
+      bcc: [],
+      subject: template.subject,
+      message: template.message,
+      html: template.html,
+      buttons: template.buttons,
+      replyTo: emailConfig.replyTo,
+      logoUrl: emailConfig.logoUrl,
+      status: result.success ? 'Sent' : 'Failed',
+      error: result.error,
+      sentByUserId: user.userId,
+      sentByName: user.name
+    });
+
+    if (!result.success) {
+      return res.status(result.statusCode || 500).json({
+        error: result.error || 'Failed to dispatch recommendation letter email.'
+      });
+    }
+
+    const updated = db.markRecommendationEmailSent(letter.id, targetEmail) || letter;
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'RECOMMENDATION_LETTER_EMAILED',
+      entityType: 'RecommendationLetter',
+      entityId: letter.id,
+      details: `Dispatched official recommendation letter (${letter.letterNumber}) to ${targetEmail}${pdfAttachment ? ' with attached PDF' : ''}.`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({ ok: true, letter: updated, emailId: result.data?.id, attachedPdf: Boolean(pdfAttachment) });
+  }
+);
+
+app.get('/api/recommendation-letters/verify/:token', appointmentVerifyLimiter, (req, res) => {
+  const tokenOrCode = (req.params.token || '').trim();
+  const letter =
+    db.getRecommendationLetterByToken(tokenOrCode) ||
+    db.getRecommendationLetterById(tokenOrCode);
+
+  if (!letter) {
+    return res.status(404).json({
+      found: false,
+      effectiveStatus: 'NOT FOUND',
+      organizationName: 'NexGen Women Empowerment & Youth Leadership Council',
+      documentType: 'Official Letter of Recommendation'
+    });
+  }
+
+  const effectiveStatus = db.getEffectiveRecommendationStatus(letter);
+  return res.json({
+    found: true,
+    effectiveStatus,
+    organizationName: letter.organizationName || 'NexGen Women Empowerment & Youth Leadership Council',
+    documentType: 'Official Letter of Recommendation',
+    letterId: letter.id,
+    letterNumber: letter.letterNumber,
+    referenceCode: letter.letterNumber,
+    recipientName: [letter.recipientTitle, letter.recipientName].filter(Boolean).join(' '),
+    organizationRole: letter.organizationRole,
+    programOrPurpose: letter.programOrPurpose,
+    scholarshipDetail: letter.scholarshipDetail,
+    location: letter.location,
+    nationality: letter.nationality,
+    issueDate: letter.issueDate || letter.issuedAt,
+    validUntil: letter.validUntil,
+    issuingAuthority: letter.signatoryName,
+    issuingAuthorityTitle: letter.signatoryTitle,
+    revokedAt: effectiveStatus === 'REVOKED' ? letter.revokedAt : undefined,
+    revocationReason: effectiveStatus === 'REVOKED' ? letter.revocationReason : undefined,
+    verificationToken: effectiveStatus !== 'REVOKED' ? letter.verificationToken : undefined
+  });
+});
+
+app.get('/api/recommendation-letters/:id/pdf', async (req, res) => {
+  const letter = db.getRecommendationLetterById(req.params.id);
+  if (!letter) {
+    return res.status(404).json({ error: 'Recommendation letter not found.' });
+  }
+
+  const session = getSession(req);
+  const roleNorm = normalizeRole(session?.role);
+  const isAdminViewer = Boolean(
+    session && ['SUPER_ADMIN', 'ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER'].includes(roleNorm)
+  );
+
+  const providedToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+  let tokenMatches = false;
+  if (providedToken && letter.verificationToken) {
+    const a = Buffer.from(providedToken, 'utf8');
+    const b = Buffer.from(letter.verificationToken, 'utf8');
+    tokenMatches = a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  if (!isAdminViewer && !tokenMatches) {
+    return res.status(401).json({ error: 'Verification token or administrative session required to download PDF.' });
+  }
+
+  const effectiveStatus = db.getEffectiveRecommendationStatus(letter);
+  if (!isAdminViewer && effectiveStatus === 'REVOKED') {
+    return res.status(403).json({ error: 'This recommendation letter has been revoked and PDF download is disabled.' });
+  }
+
+  try {
+    const signatory = db.getSignatoryById(letter.signatoryId);
+    const settings = db.getSettings();
+    const pdfBuffer = await generateRecommendationLetterPdfBuffer({
+      letter: { ...letter, effectiveStatus },
+      signatory,
+      siteUrl: settings.siteUrl || getSiteBaseUrl(req)
+    });
+
+    db.incrementRecommendationLetterDownload(letter.id);
+
+    const dispositionType = req.query.disposition === 'inline' ? 'inline' : 'attachment';
+    const safeFileName = `NexGen-Recommendation-${letter.letterNumber.replace(/[^a-zA-Z0-9_-]/g, '-')}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `${dispositionType}; filename="${safeFileName}"`);
+    res.setHeader('Content-Length', String(pdfBuffer.length));
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    return res.send(pdfBuffer);
+  } catch (err: any) {
+    console.error('[RecommendationPDF] Generation failed:', err);
     return res.status(500).json({ error: 'Failed to generate official PDF document.' });
   }
 });

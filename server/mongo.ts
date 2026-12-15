@@ -314,6 +314,7 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const meetingCaptures = await dbInstance.collection('meetingCaptures').find({}).sort({ createdAt: -1 }).toArray();
     const signatories = await dbInstance.collection('signatories').find({}).toArray();
     const appointmentLetters = await dbInstance.collection('appointmentLetters').find({}).sort({ issuedAt: -1 }).toArray();
+    const recommendationLetters = await dbInstance.collection('recommendationLetters').find({}).sort({ issuedAt: -1 }).toArray();
     const eventRegistrations = await dbInstance.collection('eventRegistrations').find({}).sort({ createdAt: -1 }).toArray();
     const programRegistrations = await dbInstance.collection('programRegistrations').find({}).sort({ createdAt: -1 }).toArray();
     const shortLinks = await dbInstance.collection('shortLinks').find({}).sort({ createdAt: -1 }).toArray();
@@ -391,6 +392,7 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
       supportConversations: stripMongoId(supportConversations) as any,
       signatories: signatories.length > 0 ? (stripMongoId(signatories) as any) : (fallbackData.signatories || []),
       appointmentLetters: stripMongoId(appointmentLetters) as any,
+      recommendationLetters: stripMongoId(recommendationLetters) as any,
       eventRegistrations: stripMongoId(eventRegistrations) as any,
       programRegistrations: stripMongoId(programRegistrations) as any,
       shortLinks: stripMongoId(shortLinks) as any,
@@ -630,6 +632,7 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       supportConversations: schema.supportConversations || [],
       signatories: schema.signatories || [],
       appointmentLetters: schema.appointmentLetters || [],
+      recommendationLetters: schema.recommendationLetters || [],
       eventRegistrations: schema.eventRegistrations || [],
       programRegistrations: schema.programRegistrations || [],
       shortLinks: schema.shortLinks || [],
@@ -1812,6 +1815,10 @@ export async function ensureMongoIndexes(): Promise<{
   await ensure('appointmentLetters', { verificationToken: 1 }, { unique: true });
   await ensure('appointmentLetters', { referenceCode: 1 });
   await ensure('appointmentLetters', { issuedAt: -1 });
+  await ensure('recommendationLetters', { id: 1 }, { unique: true });
+  await ensure('recommendationLetters', { letterNumber: 1 }, { unique: true });
+  await ensure('recommendationLetters', { verificationToken: 1 }, { unique: true });
+  await ensure('recommendationLetters', { issuedAt: -1 });
   await ensure('eventRegistrations', { id: 1 }, { unique: true });
   await ensure('eventRegistrations', { eventId: 1 });
   await ensure('eventRegistrations', { registrationCode: 1 });
