@@ -55,8 +55,7 @@ const AdminAnalytics = lazy(() => import('./components/admin/AdminAnalytics.tsx'
 const AdminMeetings = lazy(() => import('./components/admin/AdminMeetings.tsx').then(m => ({ default: m.AdminMeetings })));
 const AdminEmailComposer = lazy(() => import('./components/admin/AdminEmailComposer.tsx').then(m => ({ default: m.AdminEmailComposer })));
 const AdminIdCards = lazy(() => import('./components/admin/AdminIdCards.tsx').then(m => ({ default: m.AdminIdCards })));
-const AdminAppointmentLetters = lazy(() => import('./components/admin/AdminAppointmentLetters.tsx').then(m => ({ default: m.AdminAppointmentLetters })));
-const AdminRecommendationLetters = lazy(() => import('./components/admin/AdminRecommendationLetters.tsx').then(m => ({ default: m.AdminRecommendationLetters })));
+const AdminOfficialLetters = lazy(() => import('./components/admin/AdminOfficialLetters.tsx').then(m => ({ default: m.AdminOfficialLetters })));
 const AdminChat = lazy(() => import('./components/admin/AdminChat.tsx').then(m => ({ default: m.AdminChat })));
 const AdminShortLinks = lazy(() => import('./components/admin/AdminShortLinks.tsx').then(m => ({ default: m.AdminShortLinks })));
 const AdminAiAssistant = lazy(() => import('./components/admin/AdminAiAssistant.tsx').then(m => ({ default: m.AdminAiAssistant })));
@@ -159,8 +158,7 @@ const AppContent: React.FC = () => {
               {adminTab === 'payments' && <AdminPayments />}
               {adminTab === 'donations' && <AdminDonations />}
               {adminTab === 'id-cards' && <AdminIdCards />}
-              {adminTab === 'appointment-letters' && <AdminAppointmentLetters />}
-              {adminTab === 'recommendation-letters' && <AdminRecommendationLetters />}
+              {(adminTab === 'official-letters' || adminTab === 'appointment-letters' || adminTab === 'recommendation-letters') && <AdminOfficialLetters />}
               {adminTab === 'programs' && <AdminPrograms />}
               {adminTab === 'events' && <AdminEvents />}
               {adminTab === 'news' && <AdminNews />}

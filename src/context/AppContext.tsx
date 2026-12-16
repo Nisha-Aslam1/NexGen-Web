@@ -55,6 +55,7 @@ export type AdminTab =
   | 'payments'
   | 'donations'
   | 'id-cards'
+  | 'official-letters'
   | 'appointment-letters'
   | 'recommendation-letters'
   | 'programs'
@@ -110,7 +111,7 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return tab !== 'users' && tab !== 'database';
   }
   if (norm === 'VOLUNTEER_MANAGER') {
-    return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'payments', 'donations', 'id-cards', 'appointment-letters', 'recommendation-letters', 'contacts', 'email', 'activity', 'short-links'].includes(tab);
+    return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'payments', 'donations', 'id-cards', 'official-letters', 'appointment-letters', 'recommendation-letters', 'contacts', 'email', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'CONTENT_MANAGER') {
     return ['dashboard', 'drafts', 'meetings', 'analytics', 'programs', 'events', 'news', 'team', 'gallery', 'faqs', 'donations', 'contacts', 'email', 'settings', 'activity', 'short-links'].includes(tab);
@@ -125,7 +126,7 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return ['dashboard', 'meetings', 'analytics', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'VIEWER') {
-    return ['dashboard', 'analytics', 'memberships', 'payments', 'donations', 'id-cards', 'appointment-letters', 'recommendation-letters', 'activity'].includes(tab);
+    return ['dashboard', 'analytics', 'memberships', 'payments', 'donations', 'id-cards', 'official-letters', 'appointment-letters', 'recommendation-letters', 'activity'].includes(tab);
   }
   return false;
 }
@@ -206,8 +207,9 @@ export function parsePathname(pathname: string, hash?: string): {
   if (clean === '/admin/payments') return { page: 'admin', adminTab: 'payments' };
   if (clean === '/admin/donations') return { page: 'admin', adminTab: 'donations' };
   if (clean === '/admin/id-cards') return { page: 'admin', adminTab: 'id-cards' };
-  if (clean === '/admin/appointment-letters') return { page: 'admin', adminTab: 'appointment-letters' };
-  if (clean === '/admin/recommendation-letters') return { page: 'admin', adminTab: 'recommendation-letters' };
+  if (clean === '/admin/official-letters' || clean === '/admin/appointment-letters' || clean === '/admin/recommendation-letters') {
+    return { page: 'admin', adminTab: 'official-letters' };
+  }
   if (clean === '/admin/team-chat' || clean === '/admin/chat') return { page: 'admin', adminTab: 'team-chat' };
   if (clean === '/admin' || clean.startsWith('/admin/')) return { page: 'admin' };
   if (clean === '/meetings' || clean === '/meeting' || clean === '/meet') return { page: 'meetings' };
@@ -327,8 +329,9 @@ const DEDICATED_ADMIN_TAB_PATHS: Partial<Record<AdminTab, string>> = {
   payments: '/admin/payments',
   donations: '/admin/donations',
   'id-cards': '/admin/id-cards',
-  'appointment-letters': '/admin/appointment-letters',
-  'recommendation-letters': '/admin/recommendation-letters',
+  'official-letters': '/admin/official-letters',
+  'appointment-letters': '/admin/official-letters',
+  'recommendation-letters': '/admin/official-letters',
   'team-chat': '/admin/team-chat'
 };
 

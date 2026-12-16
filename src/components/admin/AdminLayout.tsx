@@ -47,8 +47,7 @@ import {
   Layers,
   Volume2,
   VolumeX,
-  Inbox,
-  FileText
+  Inbox
 } from 'lucide-react';
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -192,8 +191,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { tab: 'payments', label: 'Payments & QR', icon: Wallet, badge: pendingPaymentsCount },
     { tab: 'donations', label: 'Donations', icon: HeartHandshake, badge: pendingDonationsCount },
     { tab: 'id-cards', label: 'ID Card Records', icon: CreditCard },
-    { tab: 'appointment-letters', label: 'Appointment Letters', icon: ScrollText },
-    { tab: 'recommendation-letters', label: 'Recommendation Letters', icon: FileText },
+    { tab: 'official-letters', label: 'Official Letters', icon: ScrollText },
     { tab: 'programs', label: 'Programs', icon: Award },
     { tab: 'events', label: 'Events', icon: Calendar },
     { tab: 'news', label: 'News & CMS', icon: Newspaper }
@@ -256,7 +254,10 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
             <div className="space-y-1">
               {navManagement.map(item => {
                 const Icon = item.icon;
-                const isActive = adminTab === item.tab;
+                const isActive =
+                  adminTab === item.tab ||
+                  (item.tab === 'official-letters' &&
+                    (adminTab === 'appointment-letters' || adminTab === 'recommendation-letters'));
                 return (
                   <button
                     key={item.tab}
