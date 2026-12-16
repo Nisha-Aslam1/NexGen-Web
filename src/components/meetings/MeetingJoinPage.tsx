@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useApp } from '../../context/AppContext.tsx';
 import { getInMemoryAuthToken } from '../../lib/api.ts';
 import {
@@ -18,8 +18,28 @@ import {
   Award,
   Ticket,
   Clock,
-  Play
+  Play,
+  ShieldCheck,
+  Volume2,
+  CheckCircle2,
+  AlertTriangle,
+  X
 } from 'lucide-react';
+import {
+  PreJoinPermissionsPanel,
+  DevicePermissionState,
+  SpeakerCheckState,
+  playUnlockAudioChime
+} from './PreJoinPermissionsPanel.tsx';
+
+export interface SelectedAvDevices {
+  audioInputId?: string;
+  audioInputLabel?: string;
+  videoInputId?: string;
+  videoInputLabel?: string;
+  audioOutputId?: string;
+  audioOutputLabel?: string;
+}
 
 interface MeetingJoinPageProps {
   meetingCode: string;
@@ -34,6 +54,7 @@ interface MeetingJoinPageProps {
     jitsiRoomName?: string;
     startWithAudioMuted?: boolean;
     startWithVideoMuted?: boolean;
+    selectedDevices?: SelectedAvDevices;
   }) => void;
   onWaiting: (data: {
     meeting: any;
@@ -44,6 +65,7 @@ interface MeetingJoinPageProps {
     meetingToken?: string;
     startWithAudioMuted?: boolean;
     startWithVideoMuted?: boolean;
+    selectedDevices?: SelectedAvDevices;
   }) => void;
 }
 
@@ -65,6 +87,40 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
   const [isHostOrModerator, setIsHostOrModerator] = useState(false);
   const [nowTick, setNowTick] = useState(() => Date.now());
 
+  // Pre-join AV permissions & devices state
+  const [micEnabled, setMicEnabled] = useState(true);
+  const [camEnabled, setCamEnabled] = useState(true);
+  const [micPermission, setMicPermission] = useState<DevicePermissionState>('checking');
+  const [camPermission, setCamPermission] = useState<DevicePermissionState>('checking');
+  const [speakerState, setSpeakerState] = useState<SpeakerCheckState>('untested');
+  const [requestingPermissions, setRequestingPermissions] = useState(false);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
+  const [allowListenOnlyNoMic, setAllowListenOnlyNoMic] = useState(false);
+  const [showPermissionModal, setShowPermissionModal] = useState(false);
+  const [permissionModalDismissed, setPermissionModalDismissed] = useState(false);
+
+  const [micLevel, setMicLevel] = useState(0);
+  const [micSignalDetected, setMicSignalDetected] = useState(false);
+
+  const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
+  const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
+  const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
+  const [selectedAudioId, setSelectedAudioId] = useState<string>('');
+  const [selectedVideoId, setSelectedVideoId] = useState<string>('');
+  const [selectedSpeakerId, setSelectedSpeakerId] = useState<string>('');
+
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (currentUser) {
+      if (!displayName) setDisplayName(currentUser.name || currentUser.username || '');
+      if (!guestEmail && currentUser.email) setGuestEmail(currentUser.email);
+    }
+  }, [currentUser]);
+
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -79,18 +135,6 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
       // ignore storage errors
     }
   }, [meetingCode]);
-
-  // Pre-join camera/mic controls
-  const [micEnabled, setMicEnabled] = useState(true);
-  const [camEnabled, setCamEnabled] = useState(true);
-  const [mediaPermissionHint, setMediaPermissionHint] = useState<string | null>(null);
-  const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
-  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
-  const [selectedAudioId, setSelectedAudioId] = useState<string>('');
-  const [selectedVideoId, setSelectedVideoId] = useState<string>('');
-
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -134,58 +178,377 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
     };
   }, [meetingCode, guestKeyParam]);
 
-  const startPreview = async () => {
-    setMediaPermissionHint(null);
+  const stopMicMeter = useCallback(() => {
+    if (analyserRafRef.current !== null) {
+      cancelAnimationFrame(analyserRafRef.current);
+      analyserRafRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    setMicLevel(0);
+  }, []);
+
+  const stopMediaStream = useCallback(() => {
+    stopMicMeter();
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach(t => {
+        try {
+          t.stop();
+        } catch {}
+      });
+      mediaStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+  }, [stopMicMeter]);
+
+  const startMicMeter = useCallback(
+    (stream: MediaStream) => {
+      stopMicMeter();
+      const audioTracks = stream.getAudioTracks();
+      if (!audioTracks.length) return;
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        audioCtxRef.current = ctx;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.65;
+        source.connect(analyser);
+
+        const data = new Uint8Array(analyser.fftSize);
+        const tick = () => {
+          analyser.getByteTimeDomainData(data);
+          let sumSq = 0;
+          for (let i = 0; i < data.length; i++) {
+            const normalized = (data[i] - 128) / 128;
+            sumSq += normalized * normalized;
+          }
+          const rms = Math.sqrt(sumSq / data.length);
+          const pct = Math.min(100, Math.round(rms * 380));
+          setMicLevel(pct);
+          if (pct >= 8) {
+            setMicSignalDetected(true);
+          }
+          analyserRafRef.current = requestAnimationFrame(tick);
+        };
+        analyserRafRef.current = requestAnimationFrame(tick);
+      } catch {
+        // Ignore AudioContext restriction errors until user gesture
+      }
+    },
+    [stopMicMeter]
+  );
+
+  const refreshEnumeratedDevices = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
     try {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const mics = devices.filter(d => d.kind === 'audioinput');
+      const cams = devices.filter(d => d.kind === 'videoinput');
+      const spks = devices.filter(d => d.kind === 'audiooutput');
+      setAudioInputs(mics);
+      setVideoInputs(cams);
+      setAudioOutputs(spks);
+
+      if (mics.length > 0 && !selectedAudioId) {
+        setSelectedAudioId(mics[0].deviceId);
       }
-
-      const constraints: MediaStreamConstraints = {
-        audio: micEnabled ? { deviceId: selectedAudioId ? { exact: selectedAudioId } : undefined } : false,
-        video: camEnabled
-          ? {
-              deviceId: selectedVideoId ? { exact: selectedVideoId } : undefined,
-              facingMode: selectedVideoId ? undefined : 'user'
-            }
-          : false
-      };
-
-      if (!micEnabled && !camEnabled) {
-        if (videoRef.current) videoRef.current.srcObject = null;
-        return;
+      if (cams.length > 0 && !selectedVideoId) {
+        setSelectedVideoId(cams[0].deviceId);
       }
-
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setMediaPermissionHint('Camera/Mic preview unavailable in this browser view; you can still join directly.');
-        return;
+      if (spks.length > 0 && !selectedSpeakerId) {
+        setSelectedSpeakerId(spks[0].deviceId);
       }
+    } catch {
+      // Ignore enumeration errors
+    }
+  }, [selectedAudioId, selectedVideoId, selectedSpeakerId]);
 
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+  const attachPreviewStream = useCallback(
+    (stream: MediaStream) => {
+      stopMediaStream();
       mediaStreamRef.current = stream;
 
+      stream.getAudioTracks().forEach(track => {
+        track.enabled = micEnabled;
+      });
+      stream.getVideoTracks().forEach(track => {
+        track.enabled = camEnabled;
+      });
+
       if (videoRef.current) {
-        videoRef.current.srcObject = stream;
+        videoRef.current.srcObject = camEnabled ? stream : null;
       }
 
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      setAudioDevices(devices.filter(d => d.kind === 'audioinput'));
-      setVideoDevices(devices.filter(d => d.kind === 'videoinput'));
-    } catch {
-      setMediaPermissionHint('Allow camera/mic access to preview, or continue straight into the meeting.');
+      if (micEnabled && stream.getAudioTracks().length > 0) {
+        startMicMeter(stream);
+      }
+    },
+    [camEnabled, micEnabled, startMicMeter, stopMediaStream]
+  );
+
+  const classifyMediaError = (err: any): DevicePermissionState => {
+    const name = String(err?.name || '');
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'unavailable';
+    }
+    if (
+      name === 'NotAllowedError' ||
+      name === 'PermissionDeniedError' ||
+      name === 'SecurityError'
+    ) {
+      return 'denied';
+    }
+    return 'prompt';
+  };
+
+  const requestAllPermissions = useCallback(
+    async (
+      withSoundUnlock = true,
+      overrides?: { audioId?: string; videoId?: string; closeModalOnGrant?: boolean }
+    ) => {
+      setPermissionError(null);
+      let latestErr: string | null = null;
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setMicPermission('unavailable');
+        setCamPermission('unavailable');
+        setPermissionError(
+          'Your browser or embedded view does not support live camera/microphone permissions. Please open this meeting link in Chrome, Edge, or Safari.'
+        );
+        return false;
+      }
+
+      setRequestingPermissions(true);
+
+      // Unlock / verify speaker sound output on user click gesture
+      if (withSoundUnlock) {
+        playUnlockAudioChime(selectedSpeakerId || undefined)
+          .then(ok => setSpeakerState(ok ? 'verified' : 'blocked'))
+          .catch(() => {});
+      }
+
+      try {
+        stopMediaStream();
+
+        const targetAudioId = overrides?.audioId ?? selectedAudioId;
+        const targetVideoId = overrides?.videoId ?? selectedVideoId;
+        const audioConstraint: boolean | MediaTrackConstraints = targetAudioId
+          ? { deviceId: { ideal: targetAudioId } }
+          : true;
+        const videoConstraint: boolean | MediaTrackConstraints = targetVideoId
+          ? { deviceId: { ideal: targetVideoId } }
+          : { facingMode: 'user' };
+
+        try {
+          const combined = await navigator.mediaDevices.getUserMedia({
+            audio: audioConstraint,
+            video: videoConstraint
+          });
+          setMicPermission('granted');
+          setCamPermission('granted');
+          attachPreviewStream(combined);
+          await refreshEnumeratedDevices();
+          if (overrides?.closeModalOnGrant) {
+            setShowPermissionModal(false);
+            addToast('Microphone, Camera & Sound permissions allowed!', 'success');
+          }
+          return true;
+        } catch (combinedErr: any) {
+          // Combined failed (e.g. PC has mic but no webcam, or camera blocked while mic works).
+          // Probe individually so we capture exact state of each device!
+          let audioStream: MediaStream | null = null;
+          let videoStream: MediaStream | null = null;
+          let finalMicState: DevicePermissionState = 'prompt';
+          let finalCamState: DevicePermissionState = 'prompt';
+
+          try {
+            audioStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+            finalMicState = 'granted';
+            setMicPermission('granted');
+          } catch (aErr: any) {
+            finalMicState = classifyMediaError(aErr);
+            setMicPermission(finalMicState);
+            if (finalMicState === 'denied') {
+              latestErr = 'Microphone permission was blocked. Please allow microphone access in browser settings.';
+              setPermissionError(latestErr);
+            }
+          }
+
+          try {
+            videoStream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint });
+            finalCamState = 'granted';
+            setCamPermission('granted');
+          } catch (vErr: any) {
+            finalCamState = classifyMediaError(vErr);
+            setCamPermission(finalCamState);
+            if (finalCamState === 'denied' && !latestErr) {
+              latestErr =
+                'Camera permission was blocked. Please allow camera access in browser settings, then try again.';
+              setPermissionError(latestErr);
+            }
+          }
+
+          const tracks: MediaStreamTrack[] = [
+            ...(audioStream ? audioStream.getAudioTracks() : []),
+            ...(videoStream ? videoStream.getVideoTracks() : [])
+          ];
+          if (tracks.length > 0) {
+            attachPreviewStream(new MediaStream(tracks));
+          } else if (classifyMediaError(combinedErr) === 'denied' && !latestErr) {
+            latestErr =
+              'Microphone and Camera access were denied. Please click the site settings icon in your address bar to Allow permissions.';
+            setPermissionError(latestErr);
+          }
+          await refreshEnumeratedDevices();
+
+          const allOk =
+            finalMicState === 'granted' && (finalCamState === 'granted' || finalCamState === 'unavailable');
+          if (allOk && overrides?.closeModalOnGrant) {
+            setShowPermissionModal(false);
+            addToast('Audio & device permissions allowed!', 'success');
+          }
+          return allOk;
+        }
+      } finally {
+        setRequestingPermissions(false);
+      }
+    },
+    [
+      addToast,
+      attachPreviewStream,
+      refreshEnumeratedDevices,
+      selectedAudioId,
+      selectedSpeakerId,
+      selectedVideoId,
+      stopMediaStream
+    ]
+  );
+
+  // Initial browser permission probe + listener
+  useEffect(() => {
+    if (loading || !meeting) return;
+
+    let cancelled = false;
+    let micPermStatus: PermissionStatus | null = null;
+    let camPermStatus: PermissionStatus | null = null;
+
+    const inspectInitialPermissions = async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        if (!cancelled) {
+          setMicPermission('unavailable');
+          setCamPermission('unavailable');
+          setShowPermissionModal(true);
+        }
+        return;
+      }
+
+      let mState: DevicePermissionState = 'prompt';
+      let cState: DevicePermissionState = 'prompt';
+
+      if (navigator.permissions?.query) {
+        try {
+          micPermStatus = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+          mState = micPermStatus.state as DevicePermissionState;
+          micPermStatus.onchange = () => {
+            if (cancelled) return;
+            const next = micPermStatus?.state as DevicePermissionState;
+            setMicPermission(next);
+            if (next === 'granted') {
+              requestAllPermissions(false, { closeModalOnGrant: true });
+            }
+          };
+        } catch {
+          mState = 'prompt';
+        }
+
+        try {
+          camPermStatus = await navigator.permissions.query({ name: 'camera' as PermissionName });
+          cState = camPermStatus.state as DevicePermissionState;
+          camPermStatus.onchange = () => {
+            if (cancelled) return;
+            const next = camPermStatus?.state as DevicePermissionState;
+            setCamPermission(next);
+            if (next === 'granted') {
+              requestAllPermissions(false, { closeModalOnGrant: true });
+            }
+          };
+        } catch {
+          cState = 'prompt';
+        }
+      }
+
+      if (!cancelled) {
+        setMicPermission(mState);
+        setCamPermission(cState);
+      }
+
+      // If permissions are already granted from earlier session, attach live preview automatically.
+      // Otherwise show the dedicated Allow Permissions popup so user clicks Allow right away.
+      if (mState === 'granted' && cState === 'granted') {
+        await requestAllPermissions(false);
+      } else if (!cancelled && !permissionModalDismissed) {
+        setShowPermissionModal(true);
+      }
+    };
+
+    inspectInitialPermissions();
+
+    return () => {
+      cancelled = true;
+      if (micPermStatus) micPermStatus.onchange = null;
+      if (camPermStatus) camPermStatus.onchange = null;
+      stopMediaStream();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, meeting?.id]);
+
+  // Toggle mic/cam tracks cleanly without losing granted permissions
+  useEffect(() => {
+    const stream = mediaStreamRef.current;
+    if (!stream) return;
+
+    stream.getAudioTracks().forEach(track => {
+      track.enabled = micEnabled;
+    });
+    stream.getVideoTracks().forEach(track => {
+      track.enabled = camEnabled;
+    });
+
+    if (videoRef.current) {
+      videoRef.current.srcObject = camEnabled && camPermission === 'granted' ? stream : null;
+    }
+
+    if (micEnabled && micPermission === 'granted' && stream.getAudioTracks().length > 0) {
+      startMicMeter(stream);
+    } else {
+      stopMicMeter();
+    }
+  }, [camEnabled, micEnabled, camPermission, micPermission, startMicMeter, stopMicMeter]);
+
+  // Re-bind device when user switches Mic or Camera dropdown
+  const handleSelectAudioInput = async (newId: string) => {
+    setSelectedAudioId(newId);
+    if (micPermission === 'granted') {
+      await requestAllPermissions(false, { audioId: newId });
     }
   };
 
-  useEffect(() => {
-    if (!loading && meeting) {
-      startPreview();
+  const handleSelectVideoInput = async (newId: string) => {
+    setSelectedVideoId(newId);
+    if (camPermission === 'granted') {
+      await requestAllPermissions(false, { videoId: newId });
     }
-    return () => {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      }
-    };
-  }, [camEnabled, micEnabled, selectedAudioId, selectedVideoId, loading, meeting]);
+  };
 
   const handleCopyInvite = () => {
     const slug = meeting?.meetingCode || meetingCode;
@@ -196,8 +559,45 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
     setTimeout(() => setCopiedLink(false), 2500);
   };
 
+  const micReady =
+    micPermission === 'granted' || (micPermission === 'unavailable' && allowListenOnlyNoMic);
+  const camReady = camPermission === 'granted' || camPermission === 'unavailable';
+  const permissionsGranted = micReady && camReady;
+
+  const buildSelectedDevicesPayload = (): SelectedAvDevices => {
+    const audioMatch = audioInputs.find(d => d.deviceId === selectedAudioId);
+    const videoMatch = videoInputs.find(d => d.deviceId === selectedVideoId);
+    const speakerMatch = audioOutputs.find(d => d.deviceId === selectedSpeakerId);
+    return {
+      ...(selectedAudioId ? { audioInputId: selectedAudioId, audioInputLabel: audioMatch?.label } : {}),
+      ...(selectedVideoId ? { videoInputId: selectedVideoId, videoInputLabel: videoMatch?.label } : {}),
+      ...(selectedSpeakerId ? { audioOutputId: selectedSpeakerId, audioOutputLabel: speakerMatch?.label } : {})
+    };
+  };
+
   const handleJoin = async (e?: React.FormEvent, startNow = false) => {
     e?.preventDefault();
+
+    // Enforce browser permissions before entering meeting room
+    if (!permissionsGranted) {
+      await requestAllPermissions(true);
+      addToast('Please allow Microphone, Camera & Sound permissions before joining.', 'error');
+      return;
+    }
+
+    // Ensure browser audio playback is unlocked via this user click gesture
+    if (speakerState !== 'verified') {
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          const ctx = new AudioCtx();
+          if (ctx.state === 'suspended') await ctx.resume();
+          ctx.close().catch(() => {});
+        }
+        setSpeakerState('verified');
+      } catch {}
+    }
+
     if (!displayName.trim()) {
       addToast('Please enter your name to join the meeting', 'error');
       return;
@@ -219,7 +619,10 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
 
     setIsJoining(true);
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      };
       const token = getInMemoryAuthToken();
       if (token) headers['Authorization'] = `Bearer ${token}`;
 
@@ -253,12 +656,12 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
         sessionStorage.setItem(guestStorageKey, data.identity);
       }
 
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getTracks().forEach(t => t.stop());
-      }
+      // Release hardware preview tracks so Jitsi Meet can claim them cleanly
+      stopMediaStream();
 
-      const muteAudio = Boolean(data.startWithAudioMuted) || !micEnabled;
-      const muteVideo = Boolean(data.startWithVideoMuted) || !camEnabled;
+      const muteAudio = Boolean(data.startWithAudioMuted) || !micEnabled || micPermission === 'unavailable';
+      const muteVideo = Boolean(data.startWithVideoMuted) || !camEnabled || camPermission === 'unavailable';
+      const selectedDevices = buildSelectedDevicesPayload();
 
       if (data.waitingRoom) {
         onWaiting({
@@ -269,7 +672,8 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
           email: data.email || guestEmail.trim(),
           meetingToken: data.meetingToken,
           startWithAudioMuted: muteAudio,
-          startWithVideoMuted: muteVideo
+          startWithVideoMuted: muteVideo,
+          selectedDevices
         });
       } else {
         onAdmitted({
@@ -282,7 +686,8 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
           jitsiDomain: data.jitsiDomain,
           jitsiRoomName: data.jitsiRoomName,
           startWithAudioMuted: muteAudio,
-          startWithVideoMuted: muteVideo
+          startWithVideoMuted: muteVideo,
+          selectedDevices
         });
       }
     } catch (err: any) {
@@ -357,7 +762,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
               NexGen Council Meet
             </span>
             <span className="text-[11px] text-amber-400 tracking-wide font-medium hidden sm:block">
-              Secure Video Portal
+              Pre-Join Audio &amp; Video Check
             </span>
           </div>
         </div>
@@ -374,7 +779,10 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
 
           <button
             type="button"
-            onClick={() => setActivePage('home')}
+            onClick={() => {
+              stopMediaStream();
+              setActivePage('home');
+            }}
             className="min-h-[40px] text-xs font-semibold text-slate-300 hover:text-white px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 hover:bg-slate-800 transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -384,11 +792,11 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
       </header>
 
       {/* Main Pre-Join Content */}
-      <main className="max-w-6xl mx-auto w-full px-4 py-5 sm:py-8 flex-1 flex flex-col lg:flex-row items-center justify-center gap-6 lg:gap-10">
-        {/* Camera Preview Box */}
-        <div className="w-full lg:w-1/2 space-y-3">
+      <main className="max-w-6xl mx-auto w-full px-4 py-5 sm:py-8 flex-1 flex flex-col lg:flex-row items-start justify-center gap-6 lg:gap-10">
+        {/* Left Column: Camera Preview + Permissions & Sound Check */}
+        <div className="w-full lg:w-[52%] space-y-4">
           <div className="relative aspect-video bg-slate-900 rounded-2xl sm:rounded-3xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center">
-            {camEnabled && !mediaPermissionHint ? (
+            {camEnabled && camPermission === 'granted' ? (
               <video
                 ref={videoRef}
                 autoPlay
@@ -397,24 +805,44 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
                 className="w-full h-full object-cover transform -scale-x-100"
               />
             ) : (
-              <div className="text-center space-y-2.5 px-6 text-slate-400">
-                {mediaPermissionHint ? (
-                  <Camera className="w-10 h-10 mx-auto text-slate-500" />
+              <div className="text-center space-y-3 px-6 text-slate-400 max-w-sm">
+                {camPermission === 'granted' ? (
+                  <>
+                    <VideoOff className="w-10 h-10 mx-auto text-slate-500" />
+                    <p className="text-xs font-medium leading-relaxed text-slate-300">
+                      Camera muted for join (permission already allowed)
+                    </p>
+                  </>
+                ) : camPermission === 'unavailable' ? (
+                  <>
+                    <Camera className="w-10 h-10 mx-auto text-amber-400" />
+                    <p className="text-xs font-medium leading-relaxed text-slate-300">
+                      No camera hardware found — you can still join with microphone and sound.
+                    </p>
+                  </>
                 ) : (
-                  <VideoOff className="w-10 h-10 mx-auto text-slate-500" />
-                )}
-                <p className="text-xs font-medium max-w-xs mx-auto leading-relaxed">
-                  {mediaPermissionHint || 'Camera muted before joining'}
-                </p>
-                {mediaPermissionHint && (
-                  <button
-                    type="button"
-                    onClick={startPreview}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>Retry Preview</span>
-                  </button>
+                  <>
+                    <Camera className="w-10 h-10 mx-auto text-blue-400" />
+                    <div className="space-y-1">
+                      <p className="text-xs font-semibold text-white">
+                        {camPermission === 'denied'
+                          ? 'Camera & Microphone Access Blocked'
+                          : 'Permissions Needed Before Joining'}
+                      </p>
+                      <p className="text-[11px] leading-relaxed text-slate-400">
+                        Allow microphone, camera, and sound access so you can hear and participate cleanly in the meeting.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => requestAllPermissions(true)}
+                      disabled={requestingPermissions}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <ShieldCheck className="w-4 h-4" />
+                      <span>{requestingPermissions ? 'Requesting...' : 'Allow Mic, Camera & Sound'}</span>
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -423,78 +851,88 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-3 bg-slate-950/90 backdrop-blur-md px-4 py-2 rounded-2xl border border-slate-800 shadow-lg">
               <button
                 type="button"
-                onClick={() => setMicEnabled(!micEnabled)}
+                onClick={() => {
+                  if (micPermission !== 'granted') {
+                    requestAllPermissions(true);
+                  } else {
+                    setMicEnabled(prev => !prev);
+                  }
+                }}
                 className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                  micEnabled
+                  micEnabled && micPermission === 'granted'
                     ? 'bg-slate-800 text-white hover:bg-slate-700'
                     : 'bg-rose-600 text-white hover:bg-rose-700'
                 }`}
                 aria-label={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
                 title={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
               >
-                {micEnabled ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
+                {micEnabled && micPermission === 'granted' ? (
+                  <Mic className="w-5 h-5" />
+                ) : (
+                  <MicOff className="w-5 h-5" />
+                )}
               </button>
 
               <button
                 type="button"
-                onClick={() => setCamEnabled(!camEnabled)}
+                onClick={() => {
+                  if (camPermission !== 'granted' && camPermission !== 'unavailable') {
+                    requestAllPermissions(true);
+                  } else {
+                    setCamEnabled(prev => !prev);
+                  }
+                }}
                 className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                  camEnabled
+                  camEnabled && camPermission === 'granted'
                     ? 'bg-slate-800 text-white hover:bg-slate-700'
                     : 'bg-rose-600 text-white hover:bg-rose-700'
                 }`}
                 aria-label={camEnabled ? 'Turn off camera' : 'Turn on camera'}
                 title={camEnabled ? 'Turn off camera' : 'Turn on camera'}
               >
-                {camEnabled ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
+                {camEnabled && camPermission === 'granted' ? (
+                  <Video className="w-5 h-5" />
+                ) : (
+                  <VideoOff className="w-5 h-5" />
+                )}
               </button>
             </div>
           </div>
 
-          {/* Device Selectors */}
-          {(audioDevices.length > 0 || videoDevices.length > 0) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {audioDevices.length > 0 && (
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">Microphone</label>
-                  <select
-                    value={selectedAudioId}
-                    onChange={(e) => setSelectedAudioId(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-900 border border-slate-800 rounded-xl text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {audioDevices.map(d => (
-                      <option key={d.deviceId} value={d.deviceId}>{d.label || `Microphone ${d.deviceId.slice(0, 5)}`}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {videoDevices.length > 0 && (
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-400 mb-1">Camera</label>
-                  <select
-                    value={selectedVideoId}
-                    onChange={(e) => setSelectedVideoId(e.target.value)}
-                    className="w-full min-h-[44px] px-3 py-2 text-xs bg-slate-900 border border-slate-800 rounded-xl text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  >
-                    {videoDevices.map(d => (
-                      <option key={d.deviceId} value={d.deviceId}>{d.label || `Camera ${d.deviceId.slice(0, 5)}`}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </div>
-          )}
+          <PreJoinPermissionsPanel
+            micPermission={micPermission}
+            camPermission={camPermission}
+            speakerState={speakerState}
+            micEnabled={micEnabled}
+            camEnabled={camEnabled}
+            micLevel={micLevel}
+            micSignalDetected={micSignalDetected}
+            audioInputs={audioInputs}
+            videoInputs={videoInputs}
+            audioOutputs={audioOutputs}
+            selectedAudioInputId={selectedAudioId}
+            selectedVideoInputId={selectedVideoId}
+            selectedAudioOutputId={selectedSpeakerId}
+            onSelectAudioInput={handleSelectAudioInput}
+            onSelectVideoInput={handleSelectVideoInput}
+            onSelectAudioOutput={setSelectedSpeakerId}
+            onRequestAllPermissions={async () => {
+              await requestAllPermissions(true, { closeModalOnGrant: true });
+            }}
+            onSpeakerTested={setSpeakerState}
+            requestingPermissions={requestingPermissions}
+            permissionError={permissionError}
+          />
         </div>
 
-        {/* Clean Guest / Host Pre-Join Card */}
-        <div className="w-full lg:w-1/2 max-w-md bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl p-5 sm:p-8 shadow-2xl space-y-5">
+        {/* Right Column: Guest / Host Pre-Join Form */}
+        <div className="w-full lg:w-[48%] max-w-md bg-slate-900 border border-slate-800 rounded-2xl sm:rounded-3xl p-5 sm:p-7 shadow-2xl space-y-5">
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-blue-400 mb-2">
               <Video className="w-4 h-4 shrink-0" />
               <span>Meeting Room</span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono text-slate-300">{meeting.meetingCode}</span>
+              <span className="font-mono text-slate-300 tabular-nums">{meeting.meetingCode}</span>
             </div>
             <h1 className="text-xl sm:text-2xl font-serif font-bold text-white leading-snug">{meeting.title}</h1>
             {meeting.description && (
@@ -547,7 +985,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
                   <Clock className="w-4 h-4 shrink-0" />
                   <span>{isHostOrModerator ? 'Scheduled — Not Active Live Yet' : 'Meeting Not Started Yet'}</span>
                 </span>
-                <span className="text-[11px] font-mono bg-amber-500/20 px-2 py-0.5 rounded-md">
+                <span className="text-[11px] font-mono tabular-nums bg-amber-500/20 px-2 py-0.5 rounded-md">
                   Starts in {formatCountdown(scheduledMs)}
                 </span>
               </div>
@@ -567,17 +1005,15 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
             </div>
           )}
 
-          <form onSubmit={(e) => handleJoin(e, false)} className="space-y-4">
+          <form onSubmit={e => handleJoin(e, false)} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Your Name *
-              </label>
+              <label className="block text-xs font-semibold text-slate-300 mb-1.5">Your Name *</label>
               <input
                 type="text"
                 required
                 placeholder="Enter your full name..."
                 value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
+                onChange={e => setDisplayName(e.target.value)}
                 className="w-full min-h-[44px] px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
               />
             </div>
@@ -586,7 +1022,8 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
               <div className="p-3 bg-blue-950/50 border border-blue-800/60 rounded-xl text-xs text-blue-200 flex items-start gap-2.5">
                 <UserCheck className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
                 <span>
-                  Signed in as <strong>{currentUser.name}</strong> (Admin / Staff). Room PIN, Token Code, and Lobby checks are automatically bypassed.
+                  Signed in as <strong>{currentUser.name}</strong> (Admin / Staff). Room PIN, Token Code, and Lobby
+                  checks are automatically bypassed once permissions are allowed.
                 </span>
               </div>
             ) : (
@@ -604,7 +1041,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
                       type="text"
                       placeholder="NXG-EVT-..."
                       value={eventPassCode}
-                      onChange={(e) => setEventPassCode(e.target.value.toUpperCase())}
+                      onChange={e => setEventPassCode(e.target.value.toUpperCase())}
                       className="w-full min-h-[44px] px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-amber-500 font-mono uppercase tracking-wide"
                     />
                     <p className="text-[11px] text-slate-400 mt-1">
@@ -625,7 +1062,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
                     type="email"
                     placeholder="you@example.com"
                     value={guestEmail}
-                    onChange={(e) => setGuestEmail(e.target.value)}
+                    onChange={e => setGuestEmail(e.target.value)}
                     className="w-full min-h-[44px] px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
@@ -641,7 +1078,7 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
                       required
                       placeholder="Enter room password or PIN..."
                       value={password}
-                      onChange={(e) => setPassword(e.target.value)}
+                      onChange={e => setPassword(e.target.value)}
                       className="w-full min-h-[44px] px-4 py-2.5 bg-slate-950 border border-slate-800 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
                     />
                   </div>
@@ -656,7 +1093,42 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
               </>
             )}
 
-            {isEarlyScheduled && isHostOrModerator ? (
+            {/* Hardware-unavailable fallback if device literally lacks any microphone */}
+            {micPermission === 'unavailable' && (
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-950/40 border border-amber-800/60 text-xs text-amber-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowListenOnlyNoMic}
+                  onChange={e => setAllowListenOnlyNoMic(e.target.checked)}
+                  className="mt-0.5 rounded border-amber-500"
+                />
+                <span>No microphone detected on this device. Continue in listen-only mode.</span>
+              </label>
+            )}
+
+            {/* Pre-join Permission Readiness Banner */}
+            {!permissionsGranted && !blockParticipantJoin && (
+              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-300 flex items-start gap-2.5">
+                <ShieldCheck className="w-4 h-4 text-blue-400 shrink-0 mt-0.5" />
+                <span>
+                  Microphone, camera &amp; audio permissions must be allowed before entering the meeting room.
+                </span>
+              </div>
+            )}
+
+            {!permissionsGranted && !blockParticipantJoin ? (
+              <button
+                type="button"
+                disabled={requestingPermissions}
+                onClick={() => requestAllPermissions(true)}
+                className="w-full min-h-[48px] py-3 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-sm font-bold transition-colors shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                <ShieldCheck className={`w-4 h-4 ${requestingPermissions ? 'animate-pulse' : ''}`} />
+                <span>
+                  {requestingPermissions ? 'Requesting Permissions...' : 'Allow Mic, Camera & Sound First'}
+                </span>
+              </button>
+            ) : isEarlyScheduled && isHostOrModerator ? (
               <div className="space-y-2.5">
                 <button
                   type="button"
@@ -717,6 +1189,160 @@ export const MeetingJoinPage: React.FC<MeetingJoinPageProps> = ({ meetingCode, o
       <footer className="p-3 sm:p-4 pb-[calc(0.75rem+env(safe-area-inset-bottom))] text-center text-xs text-slate-500 border-t border-slate-900">
         NexGen Council Secure Video Conferencing
       </footer>
+
+      {/* Pre-Join Allow Permissions Prompt Modal */}
+      {showPermissionModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="allow-permissions-title"
+        >
+          <div className="max-w-md w-full bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl p-6 space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-blue-600/15 border border-blue-500/30 text-blue-400 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 id="allow-permissions-title" className="text-base sm:text-lg font-serif font-bold text-white leading-snug">
+                    Allow Permissions to Join Meeting
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                    Click <strong className="text-slate-200">Allow Permissions</strong> below to enable your microphone, camera, and meeting audio sound before entering.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPermissionModalDismissed(true);
+                  setShowPermissionModal(false);
+                }}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer shrink-0"
+                aria-label="Close permission prompt"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-slate-950/70 border border-slate-800 rounded-xl divide-y divide-slate-800 px-3.5 text-xs">
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-slate-200 font-medium">
+                  <Mic className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span>Microphone Access</span>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1 font-semibold ${
+                    micPermission === 'granted'
+                      ? 'text-emerald-400'
+                      : micPermission === 'denied'
+                      ? 'text-rose-400'
+                      : 'text-amber-400'
+                  }`}
+                >
+                  {micPermission === 'granted' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {micPermission === 'granted'
+                      ? 'Allowed'
+                      : micPermission === 'denied'
+                      ? 'Blocked'
+                      : micPermission === 'unavailable'
+                      ? 'Not Found'
+                      : 'Allow Required'}
+                  </span>
+                </span>
+              </div>
+
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-slate-200 font-medium">
+                  <Video className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span>Camera Access</span>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1 font-semibold ${
+                    camPermission === 'granted'
+                      ? 'text-emerald-400'
+                      : camPermission === 'denied'
+                      ? 'text-rose-400'
+                      : 'text-amber-400'
+                  }`}
+                >
+                  {camPermission === 'granted' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {camPermission === 'granted'
+                      ? 'Allowed'
+                      : camPermission === 'denied'
+                      ? 'Blocked'
+                      : camPermission === 'unavailable'
+                      ? 'No Camera'
+                      : 'Allow Required'}
+                  </span>
+                </span>
+              </div>
+
+              <div className="py-2.5 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-slate-200 font-medium">
+                  <Volume2 className="w-4 h-4 text-slate-400 shrink-0" />
+                  <span>Speaker &amp; Meeting Sound</span>
+                </div>
+                <span
+                  className={`inline-flex items-center gap-1 font-semibold ${
+                    speakerState === 'verified' ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                >
+                  {speakerState === 'verified' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>{speakerState === 'verified' ? 'Audio Ready' : 'Unlocks on Allow'}</span>
+                </span>
+              </div>
+            </div>
+
+            {(permissionError || micPermission === 'denied' || camPermission === 'denied') && (
+              <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-800/70 text-[11px] text-rose-200 leading-relaxed">
+                <strong className="text-rose-100 block mb-0.5">Browser Permission Blocked</strong>
+                Click the site settings icon next to the URL bar in your browser, set Microphone &amp; Camera to{' '}
+                <strong>Allow</strong>, then click <strong>Allow Permissions</strong> below.
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={requestingPermissions}
+                onClick={() => requestAllPermissions(true, { closeModalOnGrant: true })}
+                className="w-full sm:flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 whitespace-nowrap shadow-lg"
+              >
+                <ShieldCheck className={`w-4 h-4 ${requestingPermissions ? 'animate-pulse' : ''}`} />
+                <span>{requestingPermissions ? 'Allowing Permissions...' : 'Allow Permissions'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPermissionModalDismissed(true);
+                  setShowPermissionModal(false);
+                }}
+                className="w-full sm:w-auto min-h-[46px] px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Later
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

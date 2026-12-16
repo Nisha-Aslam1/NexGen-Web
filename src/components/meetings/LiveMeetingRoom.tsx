@@ -12,7 +12,6 @@ import {
   AlertCircle,
   PhoneOff,
   RefreshCw,
-  Eye,
   Copy,
   Check,
   Mic,
@@ -38,6 +37,7 @@ import {
   Play
 } from 'lucide-react';
 import { MeetingWhiteboard, WhiteboardSnapshot } from './MeetingWhiteboard.tsx';
+import { SelectedAvDevices } from './MeetingJoinPage.tsx';
 import { EventCertificate } from '../../types.ts';
 
 export interface SelfAttendanceInfo {
@@ -73,6 +73,7 @@ interface LiveMeetingRoomProps {
   jitsiRoomName?: string;
   initialAudioMuted?: boolean;
   initialVideoMuted?: boolean;
+  selectedDevices?: SelectedAvDevices;
   meeting: any;
   role: string;
   identity: string;
@@ -94,6 +95,7 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
   jitsiRoomName,
   initialAudioMuted,
   initialVideoMuted,
+  selectedDevices,
   meeting,
   role,
   identity,
@@ -1104,6 +1106,12 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
             startWithAudioMuted: effectiveAudioMuted,
             startWithVideoMuted: effectiveVideoMuted,
             prejoinPageEnabled: false,
+            prejoinConfig: {
+              enabled: false,
+              hideDisplayName: true
+            },
+            requireDisplayName: false,
+            disableProfile: true,
             enableWelcomePage: false,
             enableClosePage: false,
             feedbackPercentage: 0,
@@ -1166,6 +1174,21 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
             if (info?.id) localJitsiIdRef.current = info.id;
             setJitsiLoading(false);
             reportLocalMediaState(isAudioMutedRef.current, isVideoMutedRef.current);
+            if (selectedDevices?.audioInputId) {
+              try {
+                api.setAudioInputDevice(selectedDevices.audioInputLabel || '', selectedDevices.audioInputId);
+              } catch {}
+            }
+            if (selectedDevices?.videoInputId) {
+              try {
+                api.setVideoInputDevice(selectedDevices.videoInputLabel || '', selectedDevices.videoInputId);
+              } catch {}
+            }
+            if (selectedDevices?.audioOutputId) {
+              try {
+                api.setAudioOutputDevice(selectedDevices.audioOutputLabel || '', selectedDevices.audioOutputId);
+              } catch {}
+            }
           }
         });
 
@@ -2399,14 +2422,6 @@ export const LiveMeetingRoom: React.FC<LiveMeetingRoomProps> = ({
               <p className="text-xs text-slate-400 max-w-sm">
                 Initializing encrypted WebRTC session via <span className="font-mono text-slate-200">{jitsiDomain}</span>
               </p>
-              <button
-                type="button"
-                onClick={() => setJitsiLoading(false)}
-                className="mt-2 min-h-[44px] px-4 py-2 bg-slate-900 hover:bg-slate-800 text-slate-300 rounded-xl text-xs font-semibold border border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>Show Video Frame</span>
-              </button>
             </div>
           )}
 

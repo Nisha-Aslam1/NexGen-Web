@@ -1,7 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext.tsx';
-import { getInMemoryAuthToken } from '../../lib/api.ts';
-import { MeetingJoinPage } from './MeetingJoinPage.tsx';
+import { MeetingJoinPage, SelectedAvDevices } from './MeetingJoinPage.tsx';
 import { MeetingWaitingRoomPage } from './MeetingWaitingRoomPage.tsx';
 import { LiveMeetingRoom, SelfAttendanceInfo } from './LiveMeetingRoom.tsx';
 import { MeetingEndedPage } from './MeetingEndedPage.tsx';
@@ -21,7 +20,6 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     selectedMeetingCode,
     currentUser,
     isLoadingAuth,
-    authToken,
     setActivePage,
     setAdminTab
   } = useApp();
@@ -29,8 +27,6 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
   const isMissingRoomCode = isPrivatePortal || !code;
 
   const [step, setStep] = useState<'join' | 'waiting' | 'room' | 'ended'>('join');
-  const [autoJoining, setAutoJoining] = useState<boolean>(false);
-  const autoJoinAttemptedRef = useRef<string | null>(null);
 
   // Self-hosted Jitsi Session State
   const [meeting, setMeeting] = useState<any>(null);
@@ -45,6 +41,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
   const [jitsiRoomName, setJitsiRoomName] = useState<string>('');
   const [initialAudioMuted, setInitialAudioMuted] = useState<boolean | undefined>(undefined);
   const [initialVideoMuted, setInitialVideoMuted] = useState<boolean | undefined>(undefined);
+  const [selectedDevices, setSelectedDevices] = useState<SelectedAvDevices | undefined>(undefined);
   const [sessionDurationSeconds, setSessionDurationSeconds] = useState<number>(0);
   const [endReason, setEndReason] = useState<string | undefined>(undefined);
   const [endedAttendance, setEndedAttendance] = useState<SelfAttendanceInfo | null>(null);
@@ -60,97 +57,6 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     }
   }, [isLoadingAuth, isMissingRoomCode, currentUser, setAdminTab, setActivePage]);
 
-  // Automatically launch meeting when user/admin is already logged in on a direct room link
-  useEffect(() => {
-    if (isLoadingAuth || isMissingRoomCode || !code) return;
-    if (step !== 'join') return;
-    if (!currentUser) return;
-    if (autoJoinAttemptedRef.current === code) return;
-
-    autoJoinAttemptedRef.current = code;
-    let cancelled = false;
-
-    const autoJoinLoggedInUser = async () => {
-      setAutoJoining(true);
-      try {
-        const token = authToken || getInMemoryAuthToken();
-        const getHeaders: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
-        if (token) getHeaders['Authorization'] = `Bearer ${token}`;
-
-        // Check meeting schedule first so opening an early Scheduled meeting to check never auto-activates it
-        const infoRes = await fetch(`/api/meetings/${encodeURIComponent(code)}`, {
-          headers: getHeaders,
-          credentials: 'include'
-        });
-        if (infoRes.ok) {
-          const infoData = await infoRes.json();
-          const mtg = infoData.meeting;
-          if (mtg?.status === 'Scheduled' && mtg?.scheduledStart) {
-            const startMs = new Date(mtg.scheduledStart).getTime();
-            if (!Number.isNaN(startMs) && Date.now() < startMs - 5 * 60 * 1000) {
-              if (!cancelled) setAutoJoining(false);
-              return;
-            }
-          }
-        }
-
-        const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
-        if (token) headers['Authorization'] = `Bearer ${token}`;
-
-        const res = await fetch(`/api/meetings/${encodeURIComponent(code)}/join`, {
-          method: 'POST',
-          headers,
-          credentials: 'include',
-          body: JSON.stringify({
-            displayName: currentUser.name || currentUser.username,
-            email: currentUser.email || ''
-          })
-        });
-
-        const data = await res.json();
-        if (cancelled) return;
-
-        if (!res.ok) {
-          // Fall back to pre-join card if room unavailable / ended / password needed
-          setAutoJoining(false);
-          return;
-        }
-
-        if (data.waitingRoom) {
-          setMeeting(data.meeting);
-          setParticipantId(data.participantId);
-          setIdentity(data.identity);
-          setDisplayName(data.displayName || currentUser.name);
-          setUserEmail(data.email || currentUser.email || '');
-          setMeetingToken(data.meetingToken || '');
-          setStep('waiting');
-        } else {
-          setMeeting(data.meeting);
-          setRole(data.role || 'host');
-          setParticipantId(data.participantId || '');
-          setIdentity(data.identity || currentUser.id);
-          setDisplayName(data.displayName || currentUser.name);
-          setUserEmail(data.email || currentUser.email || '');
-          setMeetingToken(data.meetingToken || '');
-          if (data.jitsiDomain) setJitsiDomain(data.jitsiDomain);
-          if (data.jitsiRoomName) setJitsiRoomName(data.jitsiRoomName);
-          setInitialAudioMuted(Boolean(data.startWithAudioMuted));
-          setInitialVideoMuted(Boolean(data.startWithVideoMuted));
-          setStep('room');
-        }
-      } catch {
-        // Fallback to pre-join screen
-      } finally {
-        if (!cancelled) setAutoJoining(false);
-      }
-    };
-
-    autoJoinLoggedInUser();
-    return () => {
-      cancelled = true;
-    };
-  }, [code, isMissingRoomCode, currentUser, isLoadingAuth, authToken, step]);
-
   const handleWaiting = (data: {
     meeting: any;
     participantId: string;
@@ -160,6 +66,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     meetingToken?: string;
     startWithAudioMuted?: boolean;
     startWithVideoMuted?: boolean;
+    selectedDevices?: SelectedAvDevices;
   }) => {
     setMeeting(data.meeting);
     setParticipantId(data.participantId);
@@ -169,6 +76,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     if (data.meetingToken !== undefined) setMeetingToken(data.meetingToken);
     if (data.startWithAudioMuted !== undefined) setInitialAudioMuted(data.startWithAudioMuted);
     if (data.startWithVideoMuted !== undefined) setInitialVideoMuted(data.startWithVideoMuted);
+    if (data.selectedDevices) setSelectedDevices(data.selectedDevices);
     setStep('waiting');
   };
 
@@ -183,6 +91,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     jitsiRoomName?: string;
     startWithAudioMuted?: boolean;
     startWithVideoMuted?: boolean;
+    selectedDevices?: SelectedAvDevices;
   }) => {
     setMeeting(data.meeting);
     setRole(data.role);
@@ -194,6 +103,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     if (data.jitsiRoomName) setJitsiRoomName(data.jitsiRoomName);
     if (data.startWithAudioMuted !== undefined) setInitialAudioMuted(data.startWithAudioMuted);
     if (data.startWithVideoMuted !== undefined) setInitialVideoMuted(data.startWithVideoMuted);
+    if (data.selectedDevices) setSelectedDevices(data.selectedDevices);
     setStep('room');
   };
 
@@ -213,7 +123,6 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
   };
 
   const handleRejoin = () => {
-    autoJoinAttemptedRef.current = null;
     setIsWhiteboardOpen(false);
     setEndReason(undefined);
     setEndedAttendance(null);
@@ -262,18 +171,6 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
     );
   }
 
-  if (autoJoining && step === 'join') {
-    return (
-      <div className="min-h-dvh bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center">
-        <div className="w-11 h-11 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mb-4" />
-        <h2 className="text-lg font-serif font-bold">Launching NexGen Video Room...</h2>
-        <p className="text-xs text-slate-400 mt-1">
-          Preparing your session on <span className="font-mono text-slate-300">meet.nexgencouncil.bond</span>
-        </p>
-      </div>
-    );
-  }
-
   if (step === 'waiting') {
     return (
       <MeetingWaitingRoomPage
@@ -296,6 +193,7 @@ export const MeetingRoomWrapper: React.FC<MeetingRoomWrapperProps> = ({
         jitsiRoomName={jitsiRoomName}
         initialAudioMuted={initialAudioMuted}
         initialVideoMuted={initialVideoMuted}
+        selectedDevices={selectedDevices}
         meeting={meeting}
         role={role}
         identity={identity}
