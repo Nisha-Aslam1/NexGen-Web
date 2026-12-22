@@ -1590,6 +1590,7 @@ export function buildAppointmentLetterEmail(opts: AppointmentLetterEmailOptions)
 
 export interface EventCertificateEmailOptions {
   recipientName: string;
+  recipientTitle?: string;
   certificateId: string;
   certificateCode: string;
   verificationToken: string;
@@ -1598,6 +1599,10 @@ export interface EventCertificateEmailOptions {
   eventLocation: string;
   certificateType: string;
   roleLabel: string;
+  awardLabel?: string;
+  customNote?: string;
+  isStandalone?: boolean;
+  hasPdfAttachment?: boolean;
   siteUrl?: string;
 }
 
@@ -1607,14 +1612,16 @@ export function buildEventCertificateEmail(opts: EventCertificateEmailOptions): 
   message: string;
   buttons: EmailButton[];
 } {
-  const rawName = String(opts.recipientName || 'Delegate').trim();
-  const safeName = escapeHtml(rawName);
+  const fullName = [opts.recipientTitle, opts.recipientName].filter(Boolean).join(' ').trim() || 'Member';
+  const safeName = escapeHtml(fullName);
   const safeCode = escapeHtml(String(opts.certificateCode || '').trim());
   const safeEvent = escapeHtml(String(opts.eventTitle || '').trim());
   const safeDate = escapeHtml(String(opts.eventDate || '').trim());
   const safeLocation = escapeHtml(String(opts.eventLocation || '').trim());
-  const safeRole = escapeHtml(String(opts.roleLabel || 'Official Delegate').trim());
-  const safeType = escapeHtml(String(opts.certificateType || 'Participation').trim());
+  const safeRole = escapeHtml(String(opts.roleLabel || 'Honored Member').trim());
+  const safeType = escapeHtml(String(opts.certificateType || 'Appreciation').trim());
+  const safeAward = opts.awardLabel ? escapeHtml(String(opts.awardLabel).trim()) : '';
+  const safeNote = opts.customNote ? escapeHtml(String(opts.customNote).trim()).replace(/\n/g, '<br />') : '';
 
   let base = String(opts.siteUrl || 'https://nexgencouncil.bond').trim().replace(/\/+$/, '');
   if (!base || /localhost|127\.0\.0\.1/i.test(base)) {
@@ -1626,19 +1633,19 @@ export function buildEventCertificateEmail(opts: EventCertificateEmailOptions): 
     opts.certificateId
   )}/pdf?token=${encodeURIComponent(opts.verificationToken)}`;
 
-  const subject = `Official E-Certificate (${opts.certificateCode}) — ${opts.eventTitle}`;
+  const subject = `Official Certificate of ${opts.certificateType} (${opts.certificateCode}) — ${opts.eventTitle}`;
 
   const buttons: EmailButton[] = [
     {
       id: 'download_ecert_pdf',
-      label: 'Download Official E-Certificate PDF',
+      label: 'Download Official Certificate PDF',
       url: pdfUrl,
       style: 'amber',
       align: 'center'
     },
     {
       id: 'verify_ecert_portal',
-      label: 'Verify & View E-Certificate Online',
+      label: 'Verify & View Certificate Online',
       url: verifyUrl,
       style: 'primary',
       align: 'center'
@@ -1651,8 +1658,10 @@ export function buildEventCertificateEmail(opts: EventCertificateEmailOptions): 
     </p>
     <p style="margin: 0 0 16px 0; color: #e2e8f0; font-size: 15px; line-height: 1.65;">
       Congratulations! <strong style="color: #fbbf24;">NexGen Women Empowerment &amp; Youth Leadership Council</strong>
-      is delighted to award your official <strong style="color: #34d399;">E-Certificate of ${safeType}</strong>.
+      is honored to present your official <strong style="color: #34d399;">Certificate of ${safeType}</strong>.
     </p>
+
+    ${safeNote ? `<div style="margin: 0 0 16px 0; padding: 14px 16px; background-color: #0f172a; border: 1px solid #334155; border-radius: 10px; color: #e2e8f0; font-size: 14px; line-height: 1.6;">${safeNote}</div>` : ''}
 
     <div style="margin: 18px 0; padding: 16px 18px; background-color: #020617; border: 1px solid #334155; border-left: 4px solid #f59e0b; border-radius: 10px;">
       <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: #fbbf24; margin-bottom: 10px;">
@@ -1660,32 +1669,39 @@ export function buildEventCertificateEmail(opts: EventCertificateEmailOptions): 
       </div>
       <div style="font-size: 14px; color: #f8fafc; line-height: 1.75;">
         <div><strong>Certificate Serial ID:</strong> ${safeCode}</div>
-        <div><strong>Event / Program:</strong> ${safeEvent}</div>
+        <div><strong>Category:</strong> Certificate of ${safeType}</div>
+        ${safeAward ? `<div><strong>Award Highlight:</strong> ${safeAward}</div>` : ''}
+        <div><strong>${opts.isStandalone ? 'Recognition / Program:' : 'Event / Program:'}</strong> ${safeEvent}</div>
         <div><strong>Recognized Role:</strong> ${safeRole}</div>
-        <div><strong>Event Date:</strong> ${safeDate}</div>
+        <div><strong>Date:</strong> ${safeDate}</div>
         <div><strong>Location:</strong> ${safeLocation}</div>
       </div>
     </div>
 
     <p style="margin: 16px 0 14px 0; color: #e2e8f0; font-size: 14px; line-height: 1.65;">
-      You can download your print-ready landscape PDF directly below, or open the verification portal anytime to inspect, print, or download a high-resolution PNG copy.
+      ${
+        opts.hasPdfAttachment
+          ? 'Your signed, print-ready landscape A4 PDF certificate is attached directly to this email. You may also download or verify it anytime online using the buttons below.'
+          : 'You can download your print-ready landscape PDF directly below, or open the verification portal anytime to inspect, print, or share your verified credential.'
+      }
     </p>
 
     <p style="margin: 18px 0 0 0; color: #cbd5e1; font-size: 14px; line-height: 1.6;">
       Warm regards,<br />
-      <strong style="color: #ffffff;">Council Secretariat &amp; Event Directorate</strong><br />
+      <strong style="color: #ffffff;">Council Secretariat</strong><br />
       <span style="color: #94a3b8;">NexGen Women Empowerment &amp; Youth Leadership Council — Sialkot, Pakistan</span>
     </p>
   `.trim();
 
   const message = [
-    `Dear ${rawName},`,
+    `Dear ${fullName},`,
     '',
-    `Congratulations! NexGen Women Empowerment & Youth Leadership Council has issued your Official E-Certificate of ${opts.certificateType}.`,
-    '',
+    `Congratulations! NexGen Women Empowerment & Youth Leadership Council has issued your Official Certificate of ${opts.certificateType}.`,
+    ...(opts.customNote ? ['', opts.customNote, ''] : ['']),
     'Certificate Details:',
     `- Certificate ID: ${opts.certificateCode}`,
-    `- Event: ${opts.eventTitle}`,
+    ...(opts.awardLabel ? [`- Award Highlight: ${opts.awardLabel}`] : []),
+    `- Program / Occasion: ${opts.eventTitle}`,
     `- Role: ${opts.roleLabel}`,
     `- Date: ${opts.eventDate}`,
     `- Location: ${opts.eventLocation}`,

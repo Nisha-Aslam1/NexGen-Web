@@ -192,6 +192,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { tab: 'donations', label: 'Donations', icon: HeartHandshake, badge: pendingDonationsCount },
     { tab: 'id-cards', label: 'ID Card Records', icon: CreditCard },
     { tab: 'official-letters', label: 'Official Letters', icon: ScrollText },
+    { tab: 'certificates', label: 'Certificates', icon: Award },
     { tab: 'programs', label: 'Programs', icon: Award },
     { tab: 'events', label: 'Events', icon: Calendar },
     { tab: 'news', label: 'News & CMS', icon: Newspaper }

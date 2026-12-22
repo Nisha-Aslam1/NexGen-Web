@@ -56,6 +56,7 @@ const AdminMeetings = lazy(() => import('./components/admin/AdminMeetings.tsx').
 const AdminEmailComposer = lazy(() => import('./components/admin/AdminEmailComposer.tsx').then(m => ({ default: m.AdminEmailComposer })));
 const AdminIdCards = lazy(() => import('./components/admin/AdminIdCards.tsx').then(m => ({ default: m.AdminIdCards })));
 const AdminOfficialLetters = lazy(() => import('./components/admin/AdminOfficialLetters.tsx').then(m => ({ default: m.AdminOfficialLetters })));
+const AdminCertificates = lazy(() => import('./components/admin/AdminCertificates.tsx').then(m => ({ default: m.AdminCertificates })));
 const AdminChat = lazy(() => import('./components/admin/AdminChat.tsx').then(m => ({ default: m.AdminChat })));
 const AdminShortLinks = lazy(() => import('./components/admin/AdminShortLinks.tsx').then(m => ({ default: m.AdminShortLinks })));
 const AdminAiAssistant = lazy(() => import('./components/admin/AdminAiAssistant.tsx').then(m => ({ default: m.AdminAiAssistant })));
@@ -159,6 +160,7 @@ const AppContent: React.FC = () => {
               {adminTab === 'donations' && <AdminDonations />}
               {adminTab === 'id-cards' && <AdminIdCards />}
               {(adminTab === 'official-letters' || adminTab === 'appointment-letters' || adminTab === 'recommendation-letters') && <AdminOfficialLetters />}
+              {adminTab === 'certificates' && <AdminCertificates />}
               {adminTab === 'programs' && <AdminPrograms />}
               {adminTab === 'events' && <AdminEvents />}
               {adminTab === 'news' && <AdminNews />}

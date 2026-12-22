@@ -5271,8 +5271,71 @@ app.get(
     const eventId = typeof req.query.eventId === 'string' ? req.query.eventId.trim() : undefined;
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : undefined;
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : undefined;
-    const list = db.getEventCertificates({ eventId, status, search });
+    const source = typeof req.query.source === 'string' ? req.query.source.trim() : undefined;
+    const list = db.getEventCertificates({ eventId, status, search, source });
     res.json(list);
+  }
+);
+
+app.post(
+  '/api/admin/certificates/custom',
+  requireAuth(CERT_ADMIN_ROLES),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const outcome = db.issueCustomCertificate({
+      recipientTitle: typeof body.recipientTitle === 'string' ? body.recipientTitle.trim().slice(0, 30) : undefined,
+      recipientName: typeof body.recipientName === 'string' ? body.recipientName.trim().slice(0, 120) : '',
+      recipientEmail: typeof body.recipientEmail === 'string' ? body.recipientEmail.trim().slice(0, 160) : undefined,
+      organization: typeof body.organization === 'string' ? body.organization.trim().slice(0, 160) : undefined,
+      city: typeof body.city === 'string' ? body.city.trim().slice(0, 100) : undefined,
+      certificateType: body.certificateType as EventCertificateCategory | undefined,
+      templateTheme: typeof body.templateTheme === 'string' ? body.templateTheme.trim() as any : undefined,
+      roleLabel: typeof body.roleLabel === 'string' ? body.roleLabel.trim().slice(0, 100) : undefined,
+      eventTitle: typeof body.eventTitle === 'string' ? body.eventTitle.trim().slice(0, 180) : undefined,
+      eventDate: typeof body.eventDate === 'string' ? body.eventDate.trim().slice(0, 60) : undefined,
+      eventLocation: typeof body.eventLocation === 'string' ? body.eventLocation.trim().slice(0, 140) : undefined,
+      issueDate: typeof body.issueDate === 'string' ? body.issueDate.trim().slice(0, 60) : undefined,
+      customTitle: typeof body.customTitle === 'string' ? body.customTitle.trim().slice(0, 80) : undefined,
+      customSubtitle: typeof body.customSubtitle === 'string' ? body.customSubtitle.trim().slice(0, 100) : undefined,
+      customKicker: typeof body.customKicker === 'string' ? body.customKicker.trim().slice(0, 120) : undefined,
+      customRibbonText: typeof body.customRibbonText === 'string' ? body.customRibbonText.trim().slice(0, 160) : undefined,
+      customFootnote: typeof body.customFootnote === 'string' ? body.customFootnote.trim().slice(0, 200) : undefined,
+      awardLabel: typeof body.awardLabel === 'string' ? body.awardLabel.trim().slice(0, 120) : undefined,
+      organizationHeader: typeof body.organizationHeader === 'string' ? body.organizationHeader.trim().slice(0, 140) : undefined,
+      organizationSubheader: typeof body.organizationSubheader === 'string' ? body.organizationSubheader.trim().slice(0, 140) : undefined,
+      citationText: typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 1200) : undefined,
+      includeGoldSeal: body.includeGoldSeal !== false,
+      includeQrVerification: body.includeQrVerification !== false,
+      signatureCount: body.signatureCount === 2 ? 2 : 1,
+      signatoryId: typeof body.signatoryId === 'string' ? body.signatoryId.trim() : undefined,
+      signatoryName: typeof body.signatoryName === 'string' ? body.signatoryName.trim().slice(0, 100) : undefined,
+      signatoryTitle: typeof body.signatoryTitle === 'string' ? body.signatoryTitle.trim().slice(0, 140) : undefined,
+      signatorySignatureUrl: typeof body.signatorySignatureUrl === 'string' ? body.signatorySignatureUrl.trim() : undefined,
+      coSignatoryId: typeof body.coSignatoryId === 'string' ? body.coSignatoryId.trim() : undefined,
+      coSignatoryName: typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : undefined,
+      coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined,
+      coSignatorySignatureUrl: typeof body.coSignatorySignatureUrl === 'string' ? body.coSignatorySignatureUrl.trim() : undefined,
+      issuedBy: user.userId,
+      issuedByName: user.name
+    });
+
+    if (!outcome.ok || !outcome.certificate) {
+      return res.status(400).json({ error: outcome.error || 'Could not issue custom certificate.' });
+    }
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'CUSTOM_CERTIFICATE_ISSUED',
+      entityType: 'EventCertificate',
+      entityId: outcome.certificate.id,
+      details: `Issued customized ${outcome.certificate.certificateType} Certificate (${outcome.certificate.certificateCode}) to ${outcome.certificate.recipientName} [${outcome.certificate.templateTheme || 'royal-ivory'}].`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.status(201).json({ ok: true, certificate: outcome.certificate });
   }
 );
 
@@ -5424,16 +5487,35 @@ app.patch(
     const user = (req as any).user as AuthSession;
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const updated = db.updateEventCertificate(req.params.id, {
+      recipientTitle: typeof body.recipientTitle === 'string' ? body.recipientTitle.trim().slice(0, 30) : undefined,
       recipientName: typeof body.recipientName === 'string' ? body.recipientName.trim().slice(0, 120) : undefined,
       recipientEmail: typeof body.recipientEmail === 'string' ? body.recipientEmail.trim().slice(0, 160) : undefined,
       organization: typeof body.organization === 'string' ? body.organization.trim().slice(0, 160) : undefined,
       city: typeof body.city === 'string' ? body.city.trim().slice(0, 100) : undefined,
+      eventTitle: typeof body.eventTitle === 'string' ? body.eventTitle.trim().slice(0, 180) : undefined,
+      eventDate: typeof body.eventDate === 'string' ? body.eventDate.trim().slice(0, 60) : undefined,
+      eventLocation: typeof body.eventLocation === 'string' ? body.eventLocation.trim().slice(0, 140) : undefined,
+      issueDate: typeof body.issueDate === 'string' ? body.issueDate.trim().slice(0, 60) : undefined,
       certificateType: body.certificateType as EventCertificateCategory | undefined,
-      roleLabel: typeof body.roleLabel === 'string' ? body.roleLabel.trim().slice(0, 80) : undefined,
-      citationText: typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 500) : undefined,
+      templateTheme: typeof body.templateTheme === 'string' ? body.templateTheme.trim() as any : undefined,
+      roleLabel: typeof body.roleLabel === 'string' ? body.roleLabel.trim().slice(0, 100) : undefined,
+      customTitle: typeof body.customTitle === 'string' ? body.customTitle.trim().slice(0, 80) : undefined,
+      customSubtitle: typeof body.customSubtitle === 'string' ? body.customSubtitle.trim().slice(0, 100) : undefined,
+      customKicker: typeof body.customKicker === 'string' ? body.customKicker.trim().slice(0, 120) : undefined,
+      customRibbonText: typeof body.customRibbonText === 'string' ? body.customRibbonText.trim().slice(0, 160) : undefined,
+      customFootnote: typeof body.customFootnote === 'string' ? body.customFootnote.trim().slice(0, 200) : undefined,
+      awardLabel: typeof body.awardLabel === 'string' ? body.awardLabel.trim().slice(0, 120) : undefined,
+      organizationHeader: typeof body.organizationHeader === 'string' ? body.organizationHeader.trim().slice(0, 140) : undefined,
+      organizationSubheader: typeof body.organizationSubheader === 'string' ? body.organizationSubheader.trim().slice(0, 140) : undefined,
+      includeGoldSeal: typeof body.includeGoldSeal === 'boolean' ? body.includeGoldSeal : undefined,
+      includeQrVerification: typeof body.includeQrVerification === 'boolean' ? body.includeQrVerification : undefined,
+      signatureCount: body.signatureCount === 1 || body.signatureCount === 2 ? body.signatureCount : undefined,
+      citationText: typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 1200) : undefined,
+      signatoryId: typeof body.signatoryId === 'string' ? body.signatoryId.trim() : undefined,
       signatoryName: typeof body.signatoryName === 'string' ? body.signatoryName.trim().slice(0, 100) : undefined,
       signatoryTitle: typeof body.signatoryTitle === 'string' ? body.signatoryTitle.trim().slice(0, 140) : undefined,
       signatorySignatureUrl: typeof body.signatorySignatureUrl === 'string' ? body.signatorySignatureUrl.trim() : undefined,
+      coSignatoryId: typeof body.coSignatoryId === 'string' ? body.coSignatoryId.trim() : undefined,
       coSignatoryName: typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : undefined,
       coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined,
       coSignatorySignatureUrl: typeof body.coSignatorySignatureUrl === 'string' ? body.coSignatorySignatureUrl.trim() : undefined
@@ -5499,13 +5581,39 @@ app.post(
     if (!targetEmail || !isValidEmailAddress(targetEmail)) {
       return res.status(400).json({ error: 'Recipient does not have a valid email address.' });
     }
+    const ccRaw = String(req.body?.cc || '').trim();
+    const customNote = typeof req.body?.customNote === 'string' ? req.body.customNote.trim() : '';
+    const attachPdf = req.body?.attachPdf !== false;
 
     const settings = db.getSettings();
     const emailConfig = db.getEmailSenderConfig();
     const siteUrl = settings.siteUrl || getSiteBaseUrl(req) || 'https://nexgencouncil.bond';
 
+    let pdfAttachment: { filename: string; content: Buffer; contentType: string } | undefined;
+    if (attachPdf) {
+      try {
+        const signatory = db.getSignatoryById(cert.signatoryId);
+        const coSignatory = db.getSignatoryById(cert.coSignatoryId);
+        const pdfBuffer = await generateEventCertificatePdfBuffer({
+          certificate: cert,
+          siteUrl,
+          signatory,
+          coSignatory
+        });
+        const cleanRecipient = cert.recipientName.replace(/[^a-zA-Z0-9_-]/g, '_');
+        pdfAttachment = {
+          filename: `NexGen-Certificate-${cert.certificateCode}-${cleanRecipient}.pdf`,
+          content: pdfBuffer,
+          contentType: 'application/pdf'
+        };
+      } catch (pdfErr) {
+        console.warn('[CertificateEmail] Failed to build PDF attachment, sending link fallback:', pdfErr);
+      }
+    }
+
     const template = buildEventCertificateEmail({
       recipientName: cert.recipientName,
+      recipientTitle: cert.recipientTitle,
       certificateId: cert.id,
       certificateCode: cert.certificateCode,
       verificationToken: cert.verificationToken,
@@ -5514,6 +5622,10 @@ app.post(
       eventLocation: cert.eventLocation,
       certificateType: cert.certificateType,
       roleLabel: cert.roleLabel,
+      awardLabel: cert.awardLabel,
+      customNote,
+      isStandalone: cert.isStandalone,
+      hasPdfAttachment: Boolean(pdfAttachment),
       siteUrl
     });
 
@@ -5522,6 +5634,7 @@ app.post(
 
     const result = await sendCouncilEmail({
       to: targetEmail,
+      ...(ccRaw ? { cc: ccRaw } : {}),
       subject: template.subject,
       html: template.html,
       message: template.message,
@@ -5530,7 +5643,8 @@ app.post(
       fromEmail: senderEmail,
       replyTo: emailConfig.replyTo,
       logoUrl: emailConfig.logoUrl,
-      siteUrl
+      siteUrl,
+      ...(pdfAttachment ? { attachments: [pdfAttachment] } : {})
     });
 
     db.addEmailLog({
@@ -5538,7 +5652,7 @@ app.post(
       fromName: senderName,
       fromEmail: senderEmail,
       to: [targetEmail],
-      cc: [],
+      cc: ccRaw ? parseRecipientList(ccRaw).valid : [],
       bcc: [],
       subject: template.subject,
       message: template.message,
@@ -5558,7 +5672,7 @@ app.post(
       });
     }
 
-    const updated = db.markEventCertificateEmailSent(cert.id) || cert;
+    const updated = db.markEventCertificateEmailSent(cert.id, targetEmail) || cert;
     db.logActivity({
       userId: user.userId,
       userName: user.name,
@@ -5566,11 +5680,11 @@ app.post(
       action: 'EVENT_CERTIFICATE_EMAILED',
       entityType: 'EventCertificate',
       entityId: cert.id,
-      details: `Sent E-Certificate (${cert.certificateCode}) email to ${targetEmail}.`,
+      details: `Sent Certificate (${cert.certificateCode}) email to ${targetEmail}${pdfAttachment ? ' with attached PDF' : ''}.`,
       ipAddress: getClientIp(req)
     });
 
-    res.json({ ok: true, certificate: updated, emailId: result.data?.id });
+    res.json({ ok: true, certificate: updated, emailId: result.data?.id, attachedPdf: Boolean(pdfAttachment) });
   }
 );
 
@@ -5650,9 +5764,13 @@ app.get('/api/event-certificates/:id/pdf', async (req, res) => {
 
   try {
     const settings = db.getSettings();
+    const signatory = db.getSignatoryById(cert.signatoryId);
+    const coSignatory = db.getSignatoryById(cert.coSignatoryId);
     const pdfBuffer = await generateEventCertificatePdfBuffer({
       certificate: cert,
-      siteUrl: settings.siteUrl || getSiteBaseUrl(req)
+      siteUrl: settings.siteUrl || getSiteBaseUrl(req),
+      signatory,
+      coSignatory
     });
 
     db.incrementEventCertificateDownload(cert.id);

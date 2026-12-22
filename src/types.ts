@@ -386,7 +386,20 @@ export type EventCertificateCategory =
   | 'Appreciation'
   | 'Leadership'
   | 'Speaker'
-  | 'Organizer';
+  | 'Organizer'
+  | 'Volunteer Service'
+  | 'Recognition'
+  | 'Excellence'
+  | 'Completion'
+  | 'Honorary'
+  | 'Membership';
+
+export type CertificateTemplateTheme =
+  | 'royal-ivory'
+  | 'obsidian-gold'
+  | 'emerald-heritage'
+  | 'crimson-honor'
+  | 'modern-editorial';
 
 export type EventCertificateStatus = 'Active' | 'Revoked';
 
@@ -401,6 +414,7 @@ export interface EventCertificate {
   eventLocation: string;
   registrationId?: string;
   registrationCode?: string;
+  recipientTitle?: string;
   recipientName: string;
   recipientEmail?: string;
   organization?: string;
@@ -408,9 +422,25 @@ export interface EventCertificate {
   certificateType: EventCertificateCategory;
   roleLabel: string;
   citationText?: string;
+  isStandalone?: boolean;
+  templateTheme?: CertificateTemplateTheme;
+  customTitle?: string;
+  customSubtitle?: string;
+  customKicker?: string;
+  customRibbonText?: string;
+  customFootnote?: string;
+  awardLabel?: string;
+  organizationHeader?: string;
+  organizationSubheader?: string;
+  issueDate?: string;
+  includeGoldSeal?: boolean;
+  includeQrVerification?: boolean;
+  signatureCount?: 1 | 2;
+  signatoryId?: string;
   signatoryName: string;
   signatoryTitle: string;
   signatorySignatureUrl?: string;
+  coSignatoryId?: string;
   coSignatoryName?: string;
   coSignatoryTitle?: string;
   coSignatorySignatureUrl?: string;
@@ -423,7 +453,9 @@ export interface EventCertificate {
   revokedByName?: string;
   revokedReason?: string;
   downloadCount: number;
+  emailNotificationCount?: number;
   lastEmailSentAt?: string;
+  lastEmailRecipient?: string;
   updatedAt: string;
 }
 
