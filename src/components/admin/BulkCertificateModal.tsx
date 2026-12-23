@@ -16,7 +16,8 @@ import {
   Trash2,
   Paperclip,
   RotateCcw,
-  FileCheck2
+  FileCheck2,
+  FolderDown
 } from 'lucide-react';
 import type {
   CertificateTemplateTheme,
@@ -134,6 +135,7 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
   const [attachPdf, setAttachPdf] = useState(true);
   const [issuing, setIssuing] = useState(false);
   const [emailing, setEmailing] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
   const [issuedCerts, setIssuedCerts] = useState<EventCertificate[]>([]);
   const [emailResultsMap, setEmailResultsMap] = useState<Record<string, BulkEmailItemResult>>({});
 
@@ -588,6 +590,40 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
       setTimeout(() => URL.revokeObjectURL(url), 1500);
     } catch (err: any) {
       addToast(err.message || 'Could not download PDF.', 'error');
+    }
+  };
+
+  const handleDownloadBatchZip = async () => {
+    if (issuedCerts.length === 0) return;
+    setDownloadingZip(true);
+    try {
+      const res = await authFetch('/api/admin/event-certificates/bulk-download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          certificateIds: issuedCerts.map(c => c.id)
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Could not generate ZIP file.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.download = `NexGen-Certificates-Batch-${stamp}-${issuedCerts.length}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      addToast(`Downloaded ${issuedCerts.length} certificate PDF(s) as ZIP!`, 'success');
+      onCompleted?.();
+    } catch (err: any) {
+      addToast(err.message || 'Bulk ZIP download failed.', 'error');
+    } finally {
+      setDownloadingZip(false);
     }
   };
 
@@ -1305,6 +1341,17 @@ export const BulkCertificateModal: React.FC<BulkCertificateModalProps> = ({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={downloadingZip || issuedCerts.length === 0}
+                    onClick={handleDownloadBatchZip}
+                    className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <FolderDown className="w-3.5 h-3.5" />
+                    <span>
+                      {downloadingZip ? 'Preparing ZIP...' : `Download All ZIP (${issuedCerts.length})`}
+                    </span>
+                  </button>
                   {batchSummary.failed > 0 && (
                     <button
                       type="button"

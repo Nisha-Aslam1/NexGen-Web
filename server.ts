@@ -9,6 +9,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import { generateSecret, generateURI, verifySync } from 'otplib';
 import QRCode from 'qrcode';
+import JSZip from 'jszip';
 import * as webpush from 'web-push';
 import { createServer as createViteServer } from 'vite';
 import { db } from './server/db.ts';
@@ -6013,6 +6014,87 @@ app.post(
       skippedCount,
       results
     });
+  }
+);
+
+app.post(
+  '/api/admin/event-certificates/bulk-download',
+  requireAuth(['SUPER_ADMIN', 'ADMIN', 'VOLUNTEER_MANAGER', 'CONTENT_MANAGER', 'EVENT_COORDINATOR', 'VIEWER']),
+  async (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const rawIds = Array.isArray(req.body?.certificateIds) ? req.body.certificateIds : [];
+    const ids: string[] = Array.from(
+      new Set(rawIds.map((v: unknown) => String(v || '').trim()).filter(Boolean))
+    );
+
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'Please select at least one certificate to download.' });
+    }
+    if (ids.length > 150) {
+      return res.status(400).json({ error: 'Maximum 150 certificates can be downloaded in a single ZIP.' });
+    }
+
+    const settings = db.getSettings();
+    const siteUrl = settings.siteUrl || getSiteBaseUrl(req) || 'https://nexgencouncil.bond';
+    const zip = new JSZip();
+    const usedNames = new Set<string>();
+    let packagedCount = 0;
+
+    for (let i = 0; i < ids.length; i++) {
+      const cert = db.getEventCertificateById(ids[i]);
+      if (!cert) continue;
+
+      try {
+        const signatory = db.getSignatoryById(cert.signatoryId);
+        const coSignatory = db.getSignatoryById(cert.coSignatoryId);
+        const pdfBuffer = await generateEventCertificatePdfBuffer({
+          certificate: cert,
+          siteUrl,
+          signatory,
+          coSignatory
+        });
+
+        const idxPrefix = String(packagedCount + 1).padStart(2, '0');
+        const safeName = cert.recipientName.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/_+/g, '_').slice(0, 50) || 'Recipient';
+        const safeCode = cert.certificateCode.replace(/[^a-zA-Z0-9_-]/g, '-');
+        let fileName = `${idxPrefix}_${safeName}_${safeCode}.pdf`;
+        let dup = 2;
+        while (usedNames.has(fileName)) {
+          fileName = `${idxPrefix}_${safeName}_${safeCode}_${dup++}.pdf`;
+        }
+        usedNames.add(fileName);
+
+        zip.file(fileName, pdfBuffer);
+        db.incrementEventCertificateDownload(cert.id);
+        packagedCount++;
+      } catch (err) {
+        console.warn(`[BulkCertDownload] Failed to build PDF for ${cert.certificateCode}:`, err);
+      }
+    }
+
+    if (packagedCount === 0) {
+      return res.status(404).json({ error: 'No matching certificates could be generated for download.' });
+    }
+
+    const zipBuffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } });
+    const stamp = new Date().toISOString().slice(0, 10);
+    const zipName = `NexGen-Certificates-Batch-${stamp}-${packagedCount}.zip`;
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'EVENT_CERTIFICATES_BULK_DOWNLOADED',
+      entityType: 'EventCertificate',
+      details: `Bulk-downloaded ${packagedCount} certificate PDF(s) as ${zipName}.`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${zipName}"`);
+    res.setHeader('Content-Length', String(zipBuffer.length));
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    return res.send(zipBuffer);
   }
 );
 

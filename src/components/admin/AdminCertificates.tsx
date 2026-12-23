@@ -18,7 +18,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   ShieldCheck,
-  Users
+  Users,
+  FolderDown
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { authFetch } from '../../lib/api.ts';
@@ -81,6 +82,7 @@ export const AdminCertificates: React.FC = () => {
   const [bulkEmailNote, setBulkEmailNote] = useState('');
   const [bulkAttachPdf, setBulkAttachPdf] = useState(true);
   const [sendingBulkEmail, setSendingBulkEmail] = useState(false);
+  const [downloadingZip, setDownloadingZip] = useState(false);
 
   const canIssue = ['SUPER_ADMIN', 'ADMIN', 'VOLUNTEER_MANAGER', 'CONTENT_MANAGER', 'EVENT_COORDINATOR'].includes(
     currentUser?.role || ''
@@ -369,6 +371,43 @@ export const AdminCertificates: React.FC = () => {
       addToast(err.message || 'Could not dispatch bulk emails.', 'error');
     } finally {
       setSendingBulkEmail(false);
+    }
+  };
+
+  const handleBulkDownloadZip = async () => {
+    if (selectedCertificates.length === 0) {
+      addToast('Please select at least one certificate to download.', 'error');
+      return;
+    }
+    setDownloadingZip(true);
+    try {
+      const res = await authFetch('/api/admin/event-certificates/bulk-download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          certificateIds: selectedCertificates.map(c => c.id)
+        })
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Could not create ZIP archive.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.download = `NexGen-Certificates-Batch-${stamp}-${selectedCertificates.length}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      addToast(`Downloaded ${selectedCertificates.length} certificate(s) as ZIP!`, 'success');
+      fetchCertificates();
+    } catch (err: any) {
+      addToast(err.message || 'Bulk download failed.', 'error');
+    } finally {
+      setDownloadingZip(false);
     }
   };
 
@@ -704,23 +743,42 @@ export const AdminCertificates: React.FC = () => {
 
       {/* Registry Table */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
-        {selectedCertIds.size > 0 && canIssue && (
+        {selectedCertIds.size > 0 && (
           <div className="px-4 py-2.5 bg-indigo-950 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold tabular-nums">
               {selectedCertIds.size} certificate{selectedCertIds.size === 1 ? '' : 's'} selected
-              {' · '}
-              <span className="text-amber-300">{selectedEligibleForEmail.length} ready to email</span>
+              {canIssue && (
+                <>
+                  {' · '}
+                  <span className="text-amber-300">{selectedEligibleForEmail.length} ready to email</span>
+                </>
+              )}
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={selectedEligibleForEmail.length === 0}
-                onClick={() => setBulkEmailOpen(true)}
-                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                disabled={downloadingZip}
+                onClick={handleBulkDownloadZip}
+                className="px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
               >
-                <Send className="w-3.5 h-3.5" />
-                <span>Email All Selected ({selectedEligibleForEmail.length})</span>
+                <FolderDown className="w-3.5 h-3.5" />
+                <span>
+                  {downloadingZip
+                    ? 'Preparing ZIP...'
+                    : `Download ZIP (${selectedCertificates.length})`}
+                </span>
               </button>
+              {canIssue && (
+                <button
+                  type="button"
+                  disabled={selectedEligibleForEmail.length === 0}
+                  onClick={() => setBulkEmailOpen(true)}
+                  className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Email All Selected ({selectedEligibleForEmail.length})</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedCertIds(new Set())}
@@ -735,17 +793,15 @@ export const AdminCertificates: React.FC = () => {
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[10.5px]">
               <tr>
-                {canIssue && (
-                  <th className="py-3 pl-4 pr-2 w-10">
-                    <input
-                      type="checkbox"
-                      checked={allFilteredSelected}
-                      onChange={toggleSelectAllFiltered}
-                      className="w-3.5 h-3.5 accent-indigo-950 cursor-pointer"
-                      aria-label="Select all visible certificates"
-                    />
-                  </th>
-                )}
+                <th className="py-3 pl-4 pr-2 w-10">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    onChange={toggleSelectAllFiltered}
+                    className="w-3.5 h-3.5 accent-indigo-950 cursor-pointer"
+                    aria-label="Select all visible certificates"
+                  />
+                </th>
                 <th className="py-3 px-4 font-semibold">Serial # &amp; Type</th>
                 <th className="py-3 px-4 font-semibold">Recipient</th>
                 <th className="py-3 px-4 font-semibold">Award &amp; Occasion</th>
@@ -757,13 +813,13 @@ export const AdminCertificates: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {loading ? (
                 <tr>
-                  <td colSpan={canIssue ? 7 : 6} className="py-12 text-center text-slate-400">
+                  <td colSpan={7} className="py-12 text-center text-slate-400">
                     Loading certificates registry...
                   </td>
                 </tr>
               ) : filteredCertificates.length === 0 ? (
                 <tr>
-                  <td colSpan={canIssue ? 7 : 6} className="py-12 text-center space-y-2.5">
+                  <td colSpan={7} className="py-12 text-center space-y-2.5">
                     <Award className="w-8 h-8 text-slate-300 mx-auto" />
                     <div className="font-serif font-bold text-sm text-slate-800">
                       No Certificates Match Your Filters
@@ -796,17 +852,15 @@ export const AdminCertificates: React.FC = () => {
                       key={cert.id}
                       className={`transition-colors ${isSelected ? 'bg-indigo-50/60' : 'hover:bg-slate-50/80'}`}
                     >
-                      {canIssue && (
-                        <td className="py-3.5 pl-4 pr-2 align-top">
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => toggleSelectCert(cert.id)}
-                            className="w-3.5 h-3.5 accent-indigo-950 cursor-pointer mt-0.5"
-                            aria-label={`Select certificate ${cert.certificateCode}`}
-                          />
-                        </td>
-                      )}
+                      <td className="py-3.5 pl-4 pr-2 align-top">
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectCert(cert.id)}
+                          className="w-3.5 h-3.5 accent-indigo-950 cursor-pointer mt-0.5"
+                          aria-label={`Select certificate ${cert.certificateCode}`}
+                        />
+                      </td>
                       <td className="py-3.5 px-4 align-top whitespace-nowrap">
                         <span className="font-mono font-bold text-indigo-950 block">
                           {cert.certificateCode}
