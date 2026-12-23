@@ -17,7 +17,8 @@ import {
   Paperclip,
   AlertTriangle,
   CheckCircle2,
-  ShieldCheck
+  ShieldCheck,
+  Users
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.tsx';
 import { authFetch } from '../../lib/api.ts';
@@ -31,6 +32,7 @@ import {
   getCertificateThemeSpec
 } from '../../lib/certificateTemplates.ts';
 import { CertificateStudioModal } from './CertificateStudioModal.tsx';
+import { BulkCertificateModal } from './BulkCertificateModal.tsx';
 
 export const AdminCertificates: React.FC = () => {
   const { currentUser, addToast, setAdminTab } = useApp();
@@ -70,6 +72,15 @@ export const AdminCertificates: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<EventCertificate | null>(null);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
+
+  // Bulk Issue & Registry Multi-Select Email
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [selectedCertIds, setSelectedCertIds] = useState<Set<string>>(new Set());
+  const [bulkEmailOpen, setBulkEmailOpen] = useState(false);
+  const [bulkEmailCc, setBulkEmailCc] = useState('');
+  const [bulkEmailNote, setBulkEmailNote] = useState('');
+  const [bulkAttachPdf, setBulkAttachPdf] = useState(true);
+  const [sendingBulkEmail, setSendingBulkEmail] = useState(false);
 
   const canIssue = ['SUPER_ADMIN', 'ADMIN', 'VOLUNTEER_MANAGER', 'CONTENT_MANAGER', 'EVENT_COORDINATOR'].includes(
     currentUser?.role || ''
@@ -286,6 +297,81 @@ export const AdminCertificates: React.FC = () => {
     }
   };
 
+  const selectedCertificates = useMemo(
+    () => certificates.filter(c => selectedCertIds.has(c.id)),
+    [certificates, selectedCertIds]
+  );
+
+  const selectedEligibleForEmail = useMemo(
+    () =>
+      selectedCertificates.filter(
+        c =>
+          c.status !== 'Revoked' &&
+          Boolean(c.recipientEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(c.recipientEmail.trim()))
+      ),
+    [selectedCertificates]
+  );
+
+  const allFilteredSelected =
+    filteredCertificates.length > 0 && filteredCertificates.every(c => selectedCertIds.has(c.id));
+
+  const toggleSelectCert = (id: string) => {
+    setSelectedCertIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedCertIds(prev => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (const c of filteredCertificates) next.delete(c.id);
+      } else {
+        for (const c of filteredCertificates) next.add(c.id);
+      }
+      return next;
+    });
+  };
+
+  const handleBulkEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedEligibleForEmail.length === 0) {
+      addToast('No selected active certificates have valid email addresses.', 'error');
+      return;
+    }
+    setSendingBulkEmail(true);
+    try {
+      const res = await authFetch('/api/admin/event-certificates/bulk-notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          certificateIds: selectedEligibleForEmail.map(c => c.id),
+          cc: bulkEmailCc.trim() || undefined,
+          customNote: bulkEmailNote.trim() || undefined,
+          attachPdf: bulkAttachPdf
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Bulk email failed.');
+      addToast(
+        `Sent ${data.sentCount} certificate email(s)${data.failedCount ? `, ${data.failedCount} failed` : ''}!`,
+        data.failedCount > 0 && data.sentCount === 0 ? 'error' : 'success'
+      );
+      setBulkEmailOpen(false);
+      setBulkEmailCc('');
+      setBulkEmailNote('');
+      setSelectedCertIds(new Set());
+      fetchCertificates();
+    } catch (err: any) {
+      addToast(err.message || 'Could not dispatch bulk emails.', 'error');
+    } finally {
+      setSendingBulkEmail(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -319,14 +405,24 @@ export const AdminCertificates: React.FC = () => {
           </button>
 
           {canIssue && (
-            <button
-              type="button"
-              onClick={() => openNewStudio()}
-              className="px-4 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5 text-amber-300" />
-              <span>Create Custom Certificate</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setBulkModalOpen(true)}
+                className="px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs whitespace-nowrap shrink-0"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Bulk Issue &amp; Email</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openNewStudio()}
+                className="px-4 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5 text-amber-300" />
+                <span>Create Custom Certificate</span>
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -608,10 +704,48 @@ export const AdminCertificates: React.FC = () => {
 
       {/* Registry Table */}
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
+        {selectedCertIds.size > 0 && canIssue && (
+          <div className="px-4 py-2.5 bg-indigo-950 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold tabular-nums">
+              {selectedCertIds.size} certificate{selectedCertIds.size === 1 ? '' : 's'} selected
+              {' · '}
+              <span className="text-amber-300">{selectedEligibleForEmail.length} ready to email</span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={selectedEligibleForEmail.length === 0}
+                onClick={() => setBulkEmailOpen(true)}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Email All Selected ({selectedEligibleForEmail.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedCertIds(new Set())}
+                className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+        )}
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[10.5px]">
               <tr>
+                {canIssue && (
+                  <th className="py-3 pl-4 pr-2 w-10">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      onChange={toggleSelectAllFiltered}
+                      className="w-3.5 h-3.5 accent-indigo-950 cursor-pointer"
+                      aria-label="Select all visible certificates"
+                    />
+                  </th>
+                )}
                 <th className="py-3 px-4 font-semibold">Serial # &amp; Type</th>
                 <th className="py-3 px-4 font-semibold">Recipient</th>
                 <th className="py-3 px-4 font-semibold">Award &amp; Occasion</th>
@@ -623,13 +757,13 @@ export const AdminCertificates: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {loading ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center text-slate-400">
+                  <td colSpan={canIssue ? 7 : 6} className="py-12 text-center text-slate-400">
                     Loading certificates registry...
                   </td>
                 </tr>
               ) : filteredCertificates.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-12 text-center space-y-2.5">
+                  <td colSpan={canIssue ? 7 : 6} className="py-12 text-center space-y-2.5">
                     <Award className="w-8 h-8 text-slate-300 mx-auto" />
                     <div className="font-serif font-bold text-sm text-slate-800">
                       No Certificates Match Your Filters
@@ -655,9 +789,24 @@ export const AdminCertificates: React.FC = () => {
                   const displayName = [cert.recipientTitle, cert.recipientName].filter(Boolean).join(' ');
                   const isCustom = Boolean(cert.isStandalone) || cert.eventId === 'custom';
                   const emailsSent = cert.emailNotificationCount || (cert.lastEmailSentAt ? 1 : 0);
+                  const isSelected = selectedCertIds.has(cert.id);
 
                   return (
-                    <tr key={cert.id} className="hover:bg-slate-50/80 transition-colors">
+                    <tr
+                      key={cert.id}
+                      className={`transition-colors ${isSelected ? 'bg-indigo-50/60' : 'hover:bg-slate-50/80'}`}
+                    >
+                      {canIssue && (
+                        <td className="py-3.5 pl-4 pr-2 align-top">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectCert(cert.id)}
+                            className="w-3.5 h-3.5 accent-indigo-950 cursor-pointer mt-0.5"
+                            aria-label={`Select certificate ${cert.certificateCode}`}
+                          />
+                        </td>
+                      )}
                       <td className="py-3.5 px-4 align-top whitespace-nowrap">
                         <span className="font-mono font-bold text-indigo-950 block">
                           {cert.certificateCode}
@@ -823,6 +972,100 @@ export const AdminCertificates: React.FC = () => {
           openEmailDialog(saved);
         }}
       />
+
+      {/* Bulk Issue & One-Click Email Wizard */}
+      <BulkCertificateModal
+        open={bulkModalOpen}
+        onClose={() => setBulkModalOpen(false)}
+        onCompleted={() => fetchCertificates()}
+      />
+
+      {/* Bulk Email Selected Certificates Modal */}
+      {bulkEmailOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full border border-slate-200 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Send className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="font-serif font-bold text-sm">Email Selected Certificates</h3>
+                  <p className="text-[11px] text-slate-300 tabular-nums">
+                    Sending to {selectedEligibleForEmail.length} recipient(s) with valid email addresses
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkEmailOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleBulkEmailSubmit} className="p-5 space-y-4 text-xs">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  CC Email (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={bulkEmailCc}
+                  onChange={e => setBulkEmailCc(e.target.value)}
+                  placeholder="Comma-separated CC emails"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Personal Appreciation Note (Optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={bulkEmailNote}
+                  onChange={e => setBulkEmailNote(e.target.value)}
+                  placeholder="Add a warm note included in every recipient's email..."
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+              </div>
+              <label className="flex items-center gap-2.5 p-3 rounded-xl border border-indigo-200 bg-indigo-50/70 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkAttachPdf}
+                  onChange={e => setBulkAttachPdf(e.target.checked)}
+                />
+                <Paperclip className="w-4 h-4 text-indigo-700 shrink-0" />
+                <div>
+                  <span className="font-bold text-indigo-950 block">Attach Signed A4 Landscape PDF</span>
+                  <span className="text-[11px] text-indigo-800">
+                    Each person receives their own personalized PDF + QR verification link.
+                  </span>
+                </div>
+              </label>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setBulkEmailOpen(false)}
+                  className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingBulkEmail}
+                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>
+                    {sendingBulkEmail
+                      ? 'Sending Batch...'
+                      : `Send All (${selectedEligibleForEmail.length})`}
+                  </span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Print-Ready A4 PDF Preview Modal */}
       {previewPdfCert && (

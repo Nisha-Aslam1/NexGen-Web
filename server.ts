@@ -15,6 +15,7 @@ import { db } from './server/db.ts';
 import type {
   Role,
   EventRegistrationStatus,
+  EventCertificate,
   EventCertificateCategory,
   EventCertificateStatus,
   DonationStatus,
@@ -5340,6 +5341,129 @@ app.post(
 );
 
 app.post(
+  '/api/admin/certificates/custom/bulk',
+  requireAuth(CERT_ADMIN_ROLES),
+  (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawRecipients = Array.isArray(body.recipients) ? body.recipients : [];
+    if (rawRecipients.length === 0) {
+      return res.status(400).json({ error: 'Please select at least one recipient.' });
+    }
+    if (rawRecipients.length > 200) {
+      return res.status(400).json({ error: 'Maximum 200 certificates can be issued in a single batch.' });
+    }
+
+    const baseRole = typeof body.roleLabel === 'string' ? body.roleLabel.trim().slice(0, 100) : '';
+    const baseCitation = typeof body.citationText === 'string' ? body.citationText.trim().slice(0, 1200) : undefined;
+    const baseAwardLabel = typeof body.awardLabel === 'string' ? body.awardLabel.trim().slice(0, 120) : undefined;
+    const baseEventTitle = typeof body.eventTitle === 'string' ? body.eventTitle.trim().slice(0, 180) : undefined;
+    const baseEventDate = typeof body.eventDate === 'string' ? body.eventDate.trim().slice(0, 60) : undefined;
+    const baseEventLocation = typeof body.eventLocation === 'string' ? body.eventLocation.trim().slice(0, 140) : undefined;
+    const baseIssueDate = typeof body.issueDate === 'string' ? body.issueDate.trim().slice(0, 60) : undefined;
+    const baseOrg = typeof body.organization === 'string' ? body.organization.trim().slice(0, 160) : undefined;
+
+    const issued: EventCertificate[] = [];
+    const skipped: Array<{ name: string; reason: string }> = [];
+
+    for (const item of rawRecipients) {
+      if (!item || typeof item !== 'object') continue;
+      const rName = typeof item.recipientName === 'string' ? item.recipientName.trim().slice(0, 120) : '';
+      if (rName.length < 2) {
+        skipped.push({ name: rName || '(Empty)', reason: 'Name must be at least 2 characters.' });
+        continue;
+      }
+
+      const rRole =
+        typeof item.roleLabel === 'string' && item.roleLabel.trim()
+          ? item.roleLabel.trim().slice(0, 100)
+          : baseRole || 'Honored Member';
+
+      const rCitation = baseCitation
+        ? baseCitation
+            .replace(/\{NAME\}/gi, rName)
+            .replace(/\{ROLE\}/gi, rRole)
+            .replace(/\{OCCASION\}/gi, baseEventTitle || 'Community Leadership & Impact Initiative')
+        : undefined;
+
+      const outcome = db.issueCustomCertificate({
+        recipientTitle:
+          typeof item.recipientTitle === 'string' && item.recipientTitle.trim()
+            ? item.recipientTitle.trim().slice(0, 30)
+            : undefined,
+        recipientName: rName,
+        recipientEmail:
+          typeof item.recipientEmail === 'string' && item.recipientEmail.trim()
+            ? item.recipientEmail.trim().slice(0, 160)
+            : undefined,
+        organization:
+          typeof item.organization === 'string' && item.organization.trim()
+            ? item.organization.trim().slice(0, 160)
+            : baseOrg,
+        city:
+          typeof item.city === 'string' && item.city.trim()
+            ? item.city.trim().slice(0, 100)
+            : undefined,
+        certificateType: body.certificateType as EventCertificateCategory | undefined,
+        templateTheme: typeof body.templateTheme === 'string' ? (body.templateTheme.trim() as any) : undefined,
+        roleLabel: rRole,
+        eventTitle: baseEventTitle,
+        eventDate: baseEventDate,
+        eventLocation: baseEventLocation,
+        issueDate: baseIssueDate,
+        customTitle: typeof body.customTitle === 'string' ? body.customTitle.trim().slice(0, 80) : undefined,
+        customSubtitle: typeof body.customSubtitle === 'string' ? body.customSubtitle.trim().slice(0, 100) : undefined,
+        customKicker: typeof body.customKicker === 'string' ? body.customKicker.trim().slice(0, 120) : undefined,
+        customRibbonText: typeof body.customRibbonText === 'string' ? body.customRibbonText.trim().slice(0, 160) : undefined,
+        customFootnote: typeof body.customFootnote === 'string' ? body.customFootnote.trim().slice(0, 200) : undefined,
+        awardLabel:
+          typeof item.awardLabel === 'string' && item.awardLabel.trim()
+            ? item.awardLabel.trim().slice(0, 120)
+            : baseAwardLabel,
+        organizationHeader: typeof body.organizationHeader === 'string' ? body.organizationHeader.trim().slice(0, 140) : undefined,
+        organizationSubheader: typeof body.organizationSubheader === 'string' ? body.organizationSubheader.trim().slice(0, 140) : undefined,
+        citationText: rCitation,
+        includeGoldSeal: body.includeGoldSeal !== false,
+        includeQrVerification: body.includeQrVerification !== false,
+        signatureCount: body.signatureCount === 2 ? 2 : 1,
+        signatoryId: typeof body.signatoryId === 'string' ? body.signatoryId.trim() : undefined,
+        signatoryName: typeof body.signatoryName === 'string' ? body.signatoryName.trim().slice(0, 100) : undefined,
+        signatoryTitle: typeof body.signatoryTitle === 'string' ? body.signatoryTitle.trim().slice(0, 140) : undefined,
+        signatorySignatureUrl: typeof body.signatorySignatureUrl === 'string' ? body.signatorySignatureUrl.trim() : undefined,
+        coSignatoryId: typeof body.coSignatoryId === 'string' ? body.coSignatoryId.trim() : undefined,
+        coSignatoryName: typeof body.coSignatoryName === 'string' ? body.coSignatoryName.trim().slice(0, 100) : undefined,
+        coSignatoryTitle: typeof body.coSignatoryTitle === 'string' ? body.coSignatoryTitle.trim().slice(0, 140) : undefined,
+        coSignatorySignatureUrl: typeof body.coSignatorySignatureUrl === 'string' ? body.coSignatorySignatureUrl.trim() : undefined,
+        issuedBy: user.userId,
+        issuedByName: user.name
+      });
+
+      if (outcome.ok && outcome.certificate) {
+        issued.push(outcome.certificate);
+      } else {
+        skipped.push({ name: rName, reason: outcome.error || 'Could not create certificate.' });
+      }
+    }
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'CUSTOM_CERTIFICATES_BULK_ISSUED',
+      entityType: 'EventCertificate',
+      details: `Bulk-issued ${issued.length} customized ${body.certificateType || 'Appreciation'} certificate(s) (${skipped.length} skipped) [${body.templateTheme || 'royal-ivory'}].`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.status(201).json({
+      ok: true,
+      issued,
+      skipped
+    });
+  }
+);
+
+app.post(
   '/api/admin/events/:eventId/certificates',
   requireAuth(CERT_ADMIN_ROLES),
   (req, res) => {
@@ -5685,6 +5809,210 @@ app.post(
     });
 
     res.json({ ok: true, certificate: updated, emailId: result.data?.id, attachedPdf: Boolean(pdfAttachment) });
+  }
+);
+
+app.post(
+  '/api/admin/event-certificates/bulk-notify',
+  requireAuth(CERT_ADMIN_ROLES),
+  async (req, res) => {
+    const user = (req as any).user as AuthSession;
+    const rawIds = Array.isArray(req.body?.certificateIds) ? req.body.certificateIds : [];
+    const ids: string[] = Array.from(
+      new Set(rawIds.map((v: unknown) => String(v || '').trim()).filter(Boolean))
+    );
+
+    if (ids.length === 0) {
+      return res.status(400).json({ error: 'Please select at least one certificate to email.' });
+    }
+    if (ids.length > 200) {
+      return res.status(400).json({ error: 'Maximum 200 certificates can be emailed per batch.' });
+    }
+
+    const ccRaw = String(req.body?.cc || '').trim();
+    const customNote = typeof req.body?.customNote === 'string' ? req.body.customNote.trim() : '';
+    const attachPdf = req.body?.attachPdf !== false;
+
+    const settings = db.getSettings();
+    const emailConfig = db.getEmailSenderConfig();
+    const siteUrl = settings.siteUrl || getSiteBaseUrl(req) || 'https://nexgencouncil.bond';
+    const senderEmail = 'admin@nexgencouncil.bond';
+    const senderName = emailConfig.senderName || 'NexGen Council';
+
+    const results: Array<{
+      id: string;
+      certificateCode: string;
+      recipientName: string;
+      email: string;
+      status: 'sent' | 'failed' | 'skipped';
+      error?: string;
+      attachedPdf?: boolean;
+    }> = [];
+
+    let sentCount = 0;
+    let failedCount = 0;
+    let skippedCount = 0;
+
+    for (const certId of ids) {
+      const cert = db.getEventCertificateById(certId);
+      if (!cert) {
+        skippedCount++;
+        results.push({
+          id: certId,
+          certificateCode: '-',
+          recipientName: 'Unknown',
+          email: '',
+          status: 'skipped',
+          error: 'Certificate record not found.'
+        });
+        continue;
+      }
+
+      if (cert.status === 'Revoked') {
+        skippedCount++;
+        results.push({
+          id: cert.id,
+          certificateCode: cert.certificateCode,
+          recipientName: cert.recipientName,
+          email: cert.recipientEmail || '',
+          status: 'skipped',
+          error: 'Certificate is revoked.'
+        });
+        continue;
+      }
+
+      const targetEmail = (cert.recipientEmail || '').trim().toLowerCase();
+      if (!targetEmail || !isValidEmailAddress(targetEmail)) {
+        skippedCount++;
+        results.push({
+          id: cert.id,
+          certificateCode: cert.certificateCode,
+          recipientName: cert.recipientName,
+          email: cert.recipientEmail || '',
+          status: 'skipped',
+          error: 'No valid email address on file.'
+        });
+        continue;
+      }
+
+      let pdfAttachment: { filename: string; content: Buffer; contentType: string } | undefined;
+      if (attachPdf) {
+        try {
+          const signatory = db.getSignatoryById(cert.signatoryId);
+          const coSignatory = db.getSignatoryById(cert.coSignatoryId);
+          const pdfBuffer = await generateEventCertificatePdfBuffer({
+            certificate: cert,
+            siteUrl,
+            signatory,
+            coSignatory
+          });
+          const cleanRecipient = cert.recipientName.replace(/[^a-zA-Z0-9_-]/g, '_');
+          pdfAttachment = {
+            filename: `NexGen-Certificate-${cert.certificateCode}-${cleanRecipient}.pdf`,
+            content: pdfBuffer,
+            contentType: 'application/pdf'
+          };
+        } catch (pdfErr) {
+          console.warn(`[BulkCertEmail] PDF build failed for ${cert.certificateCode}:`, pdfErr);
+        }
+      }
+
+      const template = buildEventCertificateEmail({
+        recipientName: cert.recipientName,
+        recipientTitle: cert.recipientTitle,
+        certificateId: cert.id,
+        certificateCode: cert.certificateCode,
+        verificationToken: cert.verificationToken,
+        eventTitle: cert.eventTitle,
+        eventDate: cert.eventDate,
+        eventLocation: cert.eventLocation,
+        certificateType: cert.certificateType,
+        roleLabel: cert.roleLabel,
+        awardLabel: cert.awardLabel,
+        customNote,
+        isStandalone: cert.isStandalone,
+        hasPdfAttachment: Boolean(pdfAttachment),
+        siteUrl
+      });
+
+      const sendResult = await sendCouncilEmail({
+        to: targetEmail,
+        ...(ccRaw ? { cc: ccRaw } : {}),
+        subject: template.subject,
+        html: template.html,
+        message: template.message,
+        buttons: template.buttons,
+        fromName: senderName,
+        fromEmail: senderEmail,
+        replyTo: emailConfig.replyTo,
+        logoUrl: emailConfig.logoUrl,
+        siteUrl,
+        ...(pdfAttachment ? { attachments: [pdfAttachment] } : {})
+      });
+
+      db.addEmailLog({
+        resendId: sendResult.data?.id,
+        fromName: senderName,
+        fromEmail: senderEmail,
+        to: [targetEmail],
+        cc: ccRaw ? parseRecipientList(ccRaw).valid : [],
+        bcc: [],
+        subject: template.subject,
+        message: template.message,
+        html: template.html,
+        buttons: template.buttons,
+        replyTo: emailConfig.replyTo,
+        logoUrl: emailConfig.logoUrl,
+        status: sendResult.success ? 'Sent' : 'Failed',
+        error: sendResult.error,
+        sentByUserId: user.userId,
+        sentByName: user.name
+      });
+
+      if (sendResult.success) {
+        sentCount++;
+        db.markEventCertificateEmailSent(cert.id, targetEmail);
+        results.push({
+          id: cert.id,
+          certificateCode: cert.certificateCode,
+          recipientName: cert.recipientName,
+          email: targetEmail,
+          status: 'sent',
+          attachedPdf: Boolean(pdfAttachment)
+        });
+      } else {
+        failedCount++;
+        results.push({
+          id: cert.id,
+          certificateCode: cert.certificateCode,
+          recipientName: cert.recipientName,
+          email: targetEmail,
+          status: 'failed',
+          error: sendResult.error || 'Email delivery failed.'
+        });
+      }
+
+      // Gentle throttle between sends to stay within email provider rate limits
+      await new Promise(resolve => setTimeout(resolve, 180));
+    }
+
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'EVENT_CERTIFICATES_BULK_EMAILED',
+      entityType: 'EventCertificate',
+      details: `Bulk-emailed certificates: ${sentCount} sent, ${failedCount} failed, ${skippedCount} skipped (total ${ids.length}).`,
+      ipAddress: getClientIp(req)
+    });
+
+    res.json({
+      ok: true,
+      sentCount,
+      failedCount,
+      skippedCount,
+      results
+    });
   }
 );
 
