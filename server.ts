@@ -1836,6 +1836,9 @@ app.post('/api/applications', publicIntakeLimiter, requireTurnstile('volunteer_a
 
 // 3b. Public Official Membership Application Submission
 app.post('/api/memberships/apply', publicIntakeLimiter, requireTurnstile('membership_application'), async (req, res) => {
+  if (db.getSettings()?.membershipPortalEnabled === false) {
+    return res.status(403).json({ error: 'The membership system is currently turned off.' });
+  }
   const body = req.body && typeof req.body === 'object' ? req.body : {};
 
   if (!body.fullName || String(body.fullName).trim().length < 2) {

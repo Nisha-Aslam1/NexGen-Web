@@ -19,6 +19,8 @@ export const Navbar: React.FC = () => {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
+  const membershipEnabled = settings?.membershipPortalEnabled !== false;
+
   const navItems: { label: string; page: ActivePage; compactOverflow?: boolean }[] = [
     { label: 'Home', page: 'home' },
     { label: 'About', page: 'about', compactOverflow: true },
@@ -27,7 +29,7 @@ export const Navbar: React.FC = () => {
     { label: 'News', page: 'news' },
     { label: 'Gallery', page: 'gallery', compactOverflow: true },
     { label: 'Leadership', page: 'team' },
-    { label: 'Membership', page: 'membership' },
+    ...(membershipEnabled ? [{ label: 'Membership', page: 'membership' as ActivePage }] : []),
     { label: 'Donate', page: 'donate' },
     { label: 'Contact', page: 'contact' }
   ];
@@ -249,7 +251,7 @@ export const Navbar: React.FC = () => {
               <button
                 onClick={() => navigateTo('track')}
                 className="h-8.5 px-2.5 rounded-lg border border-slate-200 text-slate-700 hover:text-indigo-950 hover:bg-slate-100 text-[12.5px] xl:text-[13px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow-2xs"
-                title="Track submitted volunteer or membership application"
+                title={membershipEnabled ? 'Track submitted volunteer or membership application' : 'Track submitted volunteer application'}
               >
                 <UserCheck className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <span>Track</span>
@@ -349,13 +351,15 @@ export const Navbar: React.FC = () => {
                 <span>Track Application Status</span>
               </button>
 
-              <button
-                onClick={() => navigateTo('membership')}
-                className="flex items-center justify-center gap-2 w-full py-2.5 text-xs font-bold text-indigo-950 bg-amber-300 hover:bg-amber-200 rounded-xl shadow-xs transition-colors cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-indigo-950" />
-                <span>Apply for Membership</span>
-              </button>
+              {membershipEnabled && (
+                <button
+                  onClick={() => navigateTo('membership')}
+                  className="flex items-center justify-center gap-2 w-full py-2.5 text-xs font-bold text-indigo-950 bg-amber-300 hover:bg-amber-200 rounded-xl shadow-xs transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-indigo-950" />
+                  <span>Apply for Membership</span>
+                </button>
+              )}
 
               <button
                 onClick={() => navigateTo('volunteer')}

@@ -104,7 +104,7 @@ export const DonationPolicyPage: React.FC = () => {
             <div className="p-4 rounded-2xl bg-amber-50/80 border border-amber-200 text-amber-950 flex items-start gap-3">
               <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
               <div className="text-xs leading-relaxed">
-                <strong>Fraud Prevention Warning:</strong> Only contribute through official merchant channels listed on our <button type="button" onClick={() => setActivePage('donate')} className="underline font-bold cursor-pointer">/donate</button> and <button type="button" onClick={() => setActivePage('membership')} className="underline font-bold cursor-pointer">/membership</button> pages (verified Easypaisa, JazzCash, or Raast Merchant Till accounts). No individual volunteer or ambassador is authorized to solicit funds into undisclosed personal wallets.
+                <strong>Fraud Prevention Warning:</strong> Only contribute through official merchant channels listed on our <button type="button" onClick={() => setActivePage('donate')} className="underline font-bold cursor-pointer">/donate</button>{settings?.membershipPortalEnabled !== false ? <> and <button type="button" onClick={() => setActivePage('membership')} className="underline font-bold cursor-pointer">/membership</button> pages</> : <> page</>} (verified Easypaisa, JazzCash, or Raast Merchant Till accounts). No individual volunteer or ambassador is authorized to solicit funds into undisclosed personal wallets.
               </div>
             </div>
           </div>

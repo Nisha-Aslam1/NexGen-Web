@@ -23,7 +23,8 @@ import {
   ExternalLink,
   RotateCcw,
   Eye,
-  EyeOff
+  EyeOff,
+  Power
 } from 'lucide-react';
 import { SiteSettings } from '../../types.ts';
 
@@ -32,6 +33,7 @@ export const AdminSettings: React.FC = () => {
   const [formData, setFormData] = useState<SiteSettings | null>(null);
   const [isDirty, setIsDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [togglingMembership, setTogglingMembership] = useState(false);
 
   // Super Admin Credentials state
   const [adminStatus, setAdminStatus] = useState<{ username: string; email: string; source: string; isCustomConfigured: boolean } | null>(null);
@@ -109,6 +111,34 @@ export const AdminSettings: React.FC = () => {
       addToast(err.message || 'Error updating settings', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleToggleMembershipPortal = async () => {
+    const currentlyEnabled = formData.membershipPortalEnabled !== false;
+    const nextEnabled = !currentlyEnabled;
+    setTogglingMembership(true);
+    try {
+      const res = await authFetch('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ membershipPortalEnabled: nextEnabled })
+      });
+      const updated = await res.json();
+      if (!res.ok) throw new Error(updated.error || 'Failed to update membership status');
+
+      setFormData(prev => (prev ? { ...prev, membershipPortalEnabled: updated.membershipPortalEnabled } : updated));
+      addToast(
+        nextEnabled
+          ? 'Membership system turned ON — buttons, links, and application page are now visible.'
+          : 'Membership system turned OFF — all buttons, links, and pages are now hidden.',
+        'success'
+      );
+      await refreshData();
+    } catch (err: any) {
+      addToast(err.message || 'Could not update membership status', 'error');
+    } finally {
+      setTogglingMembership(false);
     }
   };
 
@@ -758,69 +788,127 @@ export const AdminSettings: React.FC = () => {
           </p>
         </div>
 
-        {/* Official Membership Onboarding WhatsApp Group Links */}
+        {/* Official Membership System Toggle & Onboarding WhatsApp Group Links */}
         <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-            <div className="flex items-center gap-2">
-              <Share2 className="w-4 h-4 text-indigo-700" />
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div className="flex items-center gap-2.5">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
+                  formData.membershipPortalEnabled !== false
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                }`}
+              >
+                <Power className="w-4 h-4" />
+              </div>
               <div>
                 <h3 className="font-serif font-bold text-base text-slate-900">
-                  Official Membership Approval &amp; WhatsApp Group Links
+                  Official Membership System &amp; Onboarding
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Configure separate WhatsApp group invite links for inducted Male, Female, and General Council Members.
+                  Turn the entire membership portal ON or OFF across the website, menus, pages, and admin sidebar.
                 </p>
               </div>
             </div>
+
+            <div className="flex items-center gap-3 shrink-0">
+              <span
+                className={`text-[11px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-lg border whitespace-nowrap ${
+                  formData.membershipPortalEnabled !== false
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                }`}
+              >
+                {formData.membershipPortalEnabled !== false ? 'System ON' : 'System OFF'}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={formData.membershipPortalEnabled !== false}
+                disabled={togglingMembership}
+                onClick={handleToggleMembershipPortal}
+                className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors cursor-pointer disabled:opacity-60 ${
+                  formData.membershipPortalEnabled !== false ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-slate-300 hover:bg-slate-400'
+                }`}
+                title={
+                  formData.membershipPortalEnabled !== false
+                    ? 'Click to turn Membership System OFF'
+                    : 'Click to turn Membership System ON'
+                }
+              >
+                <span
+                  className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-sm transition-transform ${
+                    formData.membershipPortalEnabled !== false ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Male Members WhatsApp Group Link
-              </label>
-              <input
-                type="url"
-                value={formData.membershipWhatsappGroupLinkMale || ''}
-                onChange={e => {
-                  setIsDirty(true);
-                  setFormData({ ...formData, membershipWhatsappGroupLinkMale: e.target.value });
-                }}
-                placeholder="https://chat.whatsapp.com/..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-sky-300"
-              />
+          {formData.membershipPortalEnabled === false ? (
+            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-900 flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="text-[11.5px] leading-relaxed">
+                <strong>Membership is currently OFF.</strong> All Membership buttons, navbar and footer links, search shortcuts, the <span className="font-mono">/membership</span> page, and admin sidebar/dashboard shortcuts are hidden. Existing membership records are kept safely and will reappear anytime you turn this switch back ON.
+              </div>
             </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Female Members WhatsApp Group Link
-              </label>
-              <input
-                type="url"
-                value={formData.membershipWhatsappGroupLinkFemale || ''}
-                onChange={e => {
-                  setIsDirty(true);
-                  setFormData({ ...formData, membershipWhatsappGroupLinkFemale: e.target.value });
-                }}
-                placeholder="https://chat.whatsapp.com/..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-rose-300"
-              />
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-slate-700">
+                <Share2 className="w-4 h-4 text-indigo-700" />
+                <span className="font-semibold text-xs">
+                  Membership Approval &amp; WhatsApp Group Invite Links
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Male Members WhatsApp Group Link
+                  </label>
+                  <input
+                    type="url"
+                    value={formData.membershipWhatsappGroupLinkMale || ''}
+                    onChange={e => {
+                      setIsDirty(true);
+                      setFormData({ ...formData, membershipWhatsappGroupLinkMale: e.target.value });
+                    }}
+                    placeholder="https://chat.whatsapp.com/..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-sky-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Female Members WhatsApp Group Link
+                  </label>
+                  <input
+                    type="url"
+                    value={formData.membershipWhatsappGroupLinkFemale || ''}
+                    onChange={e => {
+                      setIsDirty(true);
+                      setFormData({ ...formData, membershipWhatsappGroupLinkFemale: e.target.value });
+                    }}
+                    placeholder="https://chat.whatsapp.com/..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-rose-300"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    General Members WhatsApp Group Link
+                  </label>
+                  <input
+                    type="url"
+                    value={formData.membershipWhatsappGroupLink || ''}
+                    onChange={e => {
+                      setIsDirty(true);
+                      setFormData({ ...formData, membershipWhatsappGroupLink: e.target.value });
+                    }}
+                    placeholder="https://chat.whatsapp.com/..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-indigo-300"
+                  />
+                </div>
+              </div>
             </div>
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                General Members WhatsApp Group Link
-              </label>
-              <input
-                type="url"
-                value={formData.membershipWhatsappGroupLink || ''}
-                onChange={e => {
-                  setIsDirty(true);
-                  setFormData({ ...formData, membershipWhatsappGroupLink: e.target.value });
-                }}
-                placeholder="https://chat.whatsapp.com/..."
-                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-xs focus:ring-2 focus:ring-indigo-300"
-              />
-            </div>
-          </div>
+          )}
         </div>
 
         {/* About Page: Institutional Record & Directory */}

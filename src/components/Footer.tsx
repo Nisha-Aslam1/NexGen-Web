@@ -61,8 +61,10 @@ export const Footer: React.FC = () => {
     { label: 'Photo Gallery', page: 'gallery' }
   ];
 
+  const membershipEnabled = settings?.membershipPortalEnabled !== false;
+
   const getInvolvedLinks: { label: string; page: ActivePage; highlight?: boolean }[] = [
-    { label: 'Apply for Membership', page: 'membership', highlight: true },
+    ...(membershipEnabled ? [{ label: 'Apply for Membership', page: 'membership' as ActivePage, highlight: true }] : []),
     { label: 'Join as a Volunteer', page: 'volunteer', highlight: true },
     { label: 'Donate & Support Us', page: 'donate', highlight: true },
     { label: 'Track Application & ID', page: 'track' },
@@ -129,14 +131,16 @@ export const Footer: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={() => navigate('membership')}
-                className="px-5 py-3 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 active:scale-[0.98] rounded-xl transition-all duration-200 cursor-pointer inline-flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090D1A]"
-              >
-                <span>Apply for Membership</span>
-                <ArrowUpRight className="w-4 h-4" />
-              </button>
+              {membershipEnabled && (
+                <button
+                  type="button"
+                  onClick={() => navigate('membership')}
+                  className="px-5 py-3 text-sm font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 active:scale-[0.98] rounded-xl transition-all duration-200 cursor-pointer inline-flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 focus-visible:ring-offset-2 focus-visible:ring-offset-[#090D1A]"
+                >
+                  <span>Apply for Membership</span>
+                  <ArrowUpRight className="w-4 h-4" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => navigate('volunteer')}

@@ -861,6 +861,7 @@ export interface WebsiteSettings {
   volunteerWhatsappGroupLinkMale?: string;
   volunteerWhatsappGroupLinkFemale?: string;
   // Membership Onboarding
+  membershipPortalEnabled?: boolean;
   membershipWhatsappGroupLink?: string;
   membershipWhatsappGroupLinkMale?: string;
   membershipWhatsappGroupLinkFemale?: string;

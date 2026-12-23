@@ -53,7 +53,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
     news,
     faqs,
     isLoadingPublicData,
-    setActivePage
+    setActivePage,
+    settings
   } = useApp();
 
   const [query, setQuery] = useState('');
@@ -309,14 +310,18 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
         return [];
       }
       return [
-        {
-          key: 'shortcut-membership',
-          type: 'shortcut',
-          title: 'Apply for Official Membership',
-          subtitle: 'Join NexGen Council as a General Member, Fellow, Chapter Ambassador, or Executive Member.',
-          meta: 'Membership Portal · /membership',
-          onSelect: () => navigatePublic('membership')
-        },
+        ...(settings?.membershipPortalEnabled !== false
+          ? [
+              {
+                key: 'shortcut-membership',
+                type: 'shortcut' as const,
+                title: 'Apply for Official Membership',
+                subtitle: 'Join NexGen Council as a General Member, Fellow, Chapter Ambassador, or Executive Member.',
+                meta: 'Membership Portal · /membership',
+                onSelect: () => navigatePublic('membership')
+              }
+            ]
+          : []),
         {
           key: 'shortcut-volunteer',
           type: 'shortcut',
@@ -445,7 +450,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({ isOpen, on
     matchedNews,
     matchedFaqs,
     navigatePublic,
-    openFaqItem
+    openFaqItem,
+    settings?.membershipPortalEnabled
   ]);
 
   // Keep selected index valid and scroll active item into view

@@ -64,7 +64,8 @@ const AdminDraftCenter = lazy(() => import('./components/admin/AdminDraftCenter.
 const MeetingRoomWrapper = lazy(() => import('./components/meetings/MeetingRoomWrapper.tsx').then(m => ({ default: m.MeetingRoomWrapper })));
 
 const AppContent: React.FC = () => {
-  const { activePage, setActivePage, currentUser, adminTab, setAdminTab } = useApp();
+  const { activePage, setActivePage, currentUser, adminTab, setAdminTab, settings } = useApp();
+  const membershipEnabled = settings?.membershipPortalEnabled !== false;
   const isPrivateRoute =
     activePage === 'admin' ||
     activePage === 'admin-login' ||
@@ -155,7 +156,24 @@ const AppContent: React.FC = () => {
               {adminTab === 'short-links' && <AdminShortLinks />}
               {adminTab === 'applications' && <AdminApplications />}
               {adminTab === 'volunteers' && <AdminVolunteers />}
-              {adminTab === 'memberships' && <AdminMemberships />}
+              {adminTab === 'memberships' &&
+                (membershipEnabled ? (
+                  <AdminMemberships />
+                ) : (
+                  <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-10 text-center max-w-lg mx-auto mt-8 space-y-3 shadow-xs">
+                    <h2 className="text-lg font-serif font-bold text-slate-900">Membership System Is Turned Off</h2>
+                    <p className="text-xs text-slate-600 leading-relaxed">
+                      All membership buttons, public links, and application pages are currently hidden across the website. Turn it back ON anytime from Settings.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setAdminTab('settings')}
+                      className="inline-flex items-center px-5 py-2.5 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      Open Settings
+                    </button>
+                  </div>
+                ))}
               {adminTab === 'payments' && <AdminPayments />}
               {adminTab === 'donations' && <AdminDonations />}
               {adminTab === 'id-cards' && <AdminIdCards />}
@@ -206,7 +224,8 @@ const AppContent: React.FC = () => {
           {activePage === 'donation-policy' && <DonationPolicyPage />}
           {activePage === 'disclaimer' && <DisclaimerPage />}
           {(activePage === 'volunteer' || activePage === 'volunteer-apply') && <VolunteerForm />}
-          {(activePage === 'membership' || activePage === 'membership-apply') && <MembershipForm />}
+          {(activePage === 'membership' || activePage === 'membership-apply') &&
+            (membershipEnabled ? <MembershipForm /> : <NotFoundPage />)}
           {(activePage === 'track' || activePage === 'track-application') && <TrackApplication />}
           {activePage === '404' && <NotFoundPage />}
         </Suspense>

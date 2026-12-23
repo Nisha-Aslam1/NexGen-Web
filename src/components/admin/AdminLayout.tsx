@@ -71,8 +71,10 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     team,
     faqs,
     triggerRealtimeSync,
-    addToast
+    addToast,
+    settings
   } = useApp();
+  const membershipEnabled = settings?.membershipPortalEnabled !== false;
   const {
     totalUnreadCount,
     notificationPermission,
@@ -125,7 +127,10 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const unreadAlertsCount = recentAlerts.filter(a => !a.read).length;
   const totalAttentionCount =
-    unreadAlertsCount + pendingApplicationsCount + (pendingMembershipApplicationsCount || 0) + totalUnreadCount;
+    unreadAlertsCount +
+    pendingApplicationsCount +
+    (membershipEnabled ? pendingMembershipApplicationsCount || 0 : 0) +
+    totalUnreadCount;
 
   const handleChangeOwnPassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -187,7 +192,9 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { tab: 'short-links', label: 'URL Shortener', icon: Link2 },
     { tab: 'applications', label: 'Applications', icon: FileCheck2, badge: pendingApplicationsCount },
     { tab: 'volunteers', label: 'Volunteers', icon: Users },
-    { tab: 'memberships', label: 'Memberships', icon: BadgeCheck, badge: pendingMembershipApplicationsCount },
+    ...(membershipEnabled
+      ? [{ tab: 'memberships' as AdminTab, label: 'Memberships', icon: BadgeCheck, badge: pendingMembershipApplicationsCount }]
+      : []),
     { tab: 'payments', label: 'Payments & QR', icon: Wallet, badge: pendingPaymentsCount },
     { tab: 'donations', label: 'Donations', icon: HeartHandshake, badge: pendingDonationsCount },
     { tab: 'id-cards', label: 'ID Card Records', icon: CreditCard },
@@ -622,7 +629,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
                   <div className="text-[10px] font-medium text-slate-500 truncate">Volunteer Apps</div>
                 </button>
               )}
-              {canAccessAdminTab('memberships', currentUser?.role) && (
+              {membershipEnabled && canAccessAdminTab('memberships', currentUser?.role) && (
                 <button
                   type="button"
                   onClick={() => {

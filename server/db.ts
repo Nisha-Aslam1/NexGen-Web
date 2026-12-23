@@ -353,6 +353,7 @@ const defaultSettings: WebsiteSettings = {
   volunteerWhatsappGroupLink: '',
   volunteerWhatsappGroupLinkMale: '',
   volunteerWhatsappGroupLinkFemale: '',
+  membershipPortalEnabled: true,
   membershipWhatsappGroupLink: '',
   membershipWhatsappGroupLinkMale: '',
   membershipWhatsappGroupLinkFemale: ''
@@ -7752,6 +7753,9 @@ class Database {
     }
     if (cleanUpdates.showSocialLinks !== undefined) {
       cleanUpdates.showSocialLinks = Boolean(cleanUpdates.showSocialLinks);
+    }
+    if (cleanUpdates.membershipPortalEnabled !== undefined) {
+      cleanUpdates.membershipPortalEnabled = Boolean(cleanUpdates.membershipPortalEnabled);
     }
     if (typeof cleanUpdates.newsSeoTitle === 'string') {
       cleanUpdates.newsSeoTitle = cleanUpdates.newsSeoTitle.trim().slice(0, 120);

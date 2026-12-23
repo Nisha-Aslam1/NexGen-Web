@@ -869,6 +869,19 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
 
   // Handle Membership Application
   if (cleanPath === '/membership' || cleanPath === '/membership-apply' || cleanPath === '/join-membership') {
+    if (settings.membershipPortalEnabled === false) {
+      return {
+        title: `Page Not Found | ${shortBrand}`,
+        description: 'This page is currently unavailable.',
+        canonicalUrl: `${siteUrl}/404`,
+        ogType: 'website',
+        ogImage: '',
+        noindex: true,
+        robotsContent: 'noindex, nofollow, noimageindex',
+        noscriptImages: [],
+        jsonLd: []
+      };
+    }
     return {
       title: `Apply for Council Membership | ${shortBrand}`,
       description:
@@ -1823,12 +1836,16 @@ export function generateSitemapXml(siteUrl: string): string {
       changefreq: 'monthly',
       lastmod: currentDate
     },
-    {
-      url: `${siteUrl}/membership`,
-      priority: '0.9',
-      changefreq: 'monthly',
-      lastmod: currentDate
-    },
+    ...(typeof db.getSettings === 'function' && db.getSettings()?.membershipPortalEnabled === false
+      ? []
+      : [
+          {
+            url: `${siteUrl}/membership`,
+            priority: '0.9',
+            changefreq: 'monthly',
+            lastmod: currentDate
+          }
+        ]),
     {
       url: `${siteUrl}/team`,
       priority: '0.8',
@@ -2473,8 +2490,12 @@ export function injectSeoIntoHtml(
       })
       .join('');
 
+    const noscriptMembershipLink =
+      typeof db.getSettings === 'function' && db.getSettings()?.membershipPortalEnabled === false
+        ? ''
+        : ` <a href="${cleanBase}/membership">Membership</a> |`;
     const noscriptSemantic = !meta.noindex
-      ? `\n    <noscript><main style="font-family:system-ui,sans-serif;max-width:960px;margin:0 auto;padding:24px;"><h1>${safeTitle}</h1><p>${safeDesc}</p><nav aria-label="NexGen Council Navigation"><a href="${cleanBase}/">Home</a> | <a href="${cleanBase}/about">About NexGen</a> | <a href="${cleanBase}/programs">Leadership Programs</a> | <a href="${cleanBase}/events">Events</a> | <a href="${cleanBase}/news">News</a> | <a href="${cleanBase}/team">Executive Leadership</a> | <a href="${cleanBase}/gallery">Gallery</a> | <a href="${cleanBase}/donate">Donate</a> | <a href="${cleanBase}/faq">FAQ</a> | <a href="${cleanBase}/volunteer">Volunteer</a> | <a href="${cleanBase}/membership">Membership</a> | <a href="${cleanBase}/contact">Contact</a></nav>${noscriptImageHtml ? `<section aria-label="Page Images">${noscriptImageHtml}</section>` : ''}</main></noscript>`
+      ? `\n    <noscript><main style="font-family:system-ui,sans-serif;max-width:960px;margin:0 auto;padding:24px;"><h1>${safeTitle}</h1><p>${safeDesc}</p><nav aria-label="NexGen Council Navigation"><a href="${cleanBase}/">Home</a> | <a href="${cleanBase}/about">About NexGen</a> | <a href="${cleanBase}/programs">Leadership Programs</a> | <a href="${cleanBase}/events">Events</a> | <a href="${cleanBase}/news">News</a> | <a href="${cleanBase}/team">Executive Leadership</a> | <a href="${cleanBase}/gallery">Gallery</a> | <a href="${cleanBase}/donate">Donate</a> | <a href="${cleanBase}/faq">FAQ</a> | <a href="${cleanBase}/volunteer">Volunteer</a> |${noscriptMembershipLink} <a href="${cleanBase}/contact">Contact</a></nav>${noscriptImageHtml ? `<section aria-label="Page Images">${noscriptImageHtml}</section>` : ''}</main></noscript>`
       : '';
 
     if (noscriptSemantic) {

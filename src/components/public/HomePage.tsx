@@ -235,16 +235,18 @@ export const HomePage: React.FC = () => {
 
               {/* CTAs */}
               <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center lg:justify-start gap-3 pt-2">
-                <button
-                  onClick={() => {
-                    setActivePage('membership');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="w-full sm:w-auto px-6 py-4 bg-indigo-950 hover:bg-indigo-900 text-white font-bold text-sm rounded-xl shadow-lg hover:shadow-indigo-950/20 hover:scale-[1.02] transition-all cursor-pointer flex items-center justify-center gap-2"
-                >
-                  <Award className="w-4 h-4 text-amber-400" />
-                  <span>Apply for Membership</span>
-                </button>
+                {settings?.membershipPortalEnabled !== false && (
+                  <button
+                    onClick={() => {
+                      setActivePage('membership');
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="w-full sm:w-auto px-6 py-4 bg-indigo-950 hover:bg-indigo-900 text-white font-bold text-sm rounded-xl shadow-lg hover:shadow-indigo-950/20 hover:scale-[1.02] transition-all cursor-pointer flex items-center justify-center gap-2"
+                  >
+                    <Award className="w-4 h-4 text-amber-400" />
+                    <span>Apply for Membership</span>
+                  </button>
+                )}
 
                 <button
                   onClick={() => {

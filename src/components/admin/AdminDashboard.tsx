@@ -45,7 +45,7 @@ import {
 } from 'recharts';
 
 export const AdminDashboard: React.FC = () => {
-  const { setAdminTab, addToast, isSyncing, triggerRealtimeSync } = useApp();
+  const { setAdminTab, addToast, isSyncing, triggerRealtimeSync, settings } = useApp();
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [recentApps, setRecentApps] = useState<VolunteerApplication[]>([]);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
@@ -248,30 +248,32 @@ export const AdminDashboard: React.FC = () => {
       </div>
 
       {/* Membership Portal Quick Summary Strip */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
-        <div className="flex items-center gap-3.5">
-          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-800 flex items-center justify-center shrink-0 border border-indigo-100">
-            <ShieldCheck className="w-5 h-5" />
+      {settings?.membershipPortalEnabled !== false && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+          <div className="flex items-center gap-3.5">
+            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-800 flex items-center justify-center shrink-0 border border-indigo-100">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Official Membership Intake &amp; Member Directory
+              </h3>
+              <p className="text-xs text-slate-500">
+                <strong className="text-slate-900">{stats?.activeMembers ?? 0}</strong> active inducted members •{' '}
+                <strong className="text-amber-700">{stats?.pendingMembershipApplications ?? 0}</strong> pending membership applications ({stats?.totalMembershipApplications ?? 0} total)
+              </p>
+            </div>
           </div>
-          <div>
-            <h3 className="text-sm font-bold text-slate-900">
-              Official Membership Intake &amp; Member Directory
-            </h3>
-            <p className="text-xs text-slate-500">
-              <strong className="text-slate-900">{stats?.activeMembers ?? 0}</strong> active inducted members •{' '}
-              <strong className="text-amber-700">{stats?.pendingMembershipApplications ?? 0}</strong> pending membership applications ({stats?.totalMembershipApplications ?? 0} total)
-            </p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setAdminTab('memberships')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <span>Manage Memberships</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => setAdminTab('memberships')}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <span>Manage Memberships</span>
-          <ArrowRight className="w-3.5 h-3.5" />
-        </button>
-      </div>
+      )}
 
       {/* Realtime Traffic & Live Visitor Analytics Hub */}
       <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-6 sm:p-8 border border-indigo-900/60 shadow-lg space-y-6">
