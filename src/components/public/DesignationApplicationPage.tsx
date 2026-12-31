@@ -30,6 +30,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { BrandedSelect } from '../shared/BrandedSelect.tsx';
+import { ApplicationReceiptDocument } from '../shared/ApplicationReceiptDocument.tsx';
 import type { DesignationApplicationStatus, DesignationConfig, DesignationTrack } from '../../types.ts';
 import {
   PAKISTAN_CITIES,
@@ -86,6 +87,7 @@ interface SubmissionReceipt {
   city: string;
   fullName: string;
   email: string;
+  phone?: string;
   createdAt: string;
 }
 
@@ -139,7 +141,11 @@ export const DesignationApplicationPage: React.FC = () => {
   const [turnstileResetSignal, setTurnstileResetSignal] = useState<number>(0);
 
   const [submitting, setSubmitting] = useState<boolean>(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<{
+    message: string;
+    isDuplicate?: boolean;
+    referenceCode?: string;
+  } | null>(null);
   const [receipt, setReceipt] = useState<SubmissionReceipt | null>(null);
   const [copiedRef, setCopiedRef] = useState<boolean>(false);
 
@@ -283,9 +289,8 @@ export const DesignationApplicationPage: React.FC = () => {
     addToast('Saved draft cleared.', 'info');
   };
 
-  const handleLookupStatus = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = trackCode.trim().toUpperCase();
+  const performStatusLookup = async (rawCode: string) => {
+    const clean = rawCode.trim().toUpperCase();
     if (!clean) {
       setTrackError('Please enter your NGX reference code.');
       return;
@@ -303,6 +308,11 @@ export const DesignationApplicationPage: React.FC = () => {
     } finally {
       setTrackLoading(false);
     }
+  };
+
+  const handleLookupStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await performStatusLookup(trackCode);
   };
 
   const clearFieldError = (field: string) => {
@@ -418,7 +428,14 @@ export const DesignationApplicationPage: React.FC = () => {
           setFieldErrors(flat);
         }
         setTurnstileResetSignal(s => s + 1);
-        throw new Error(data?.error || 'Submission failed. Please try again.');
+        const errMsg = data?.error || 'Submission failed. Please try again.';
+        setSubmitError({
+          message: errMsg,
+          isDuplicate: res.status === 409 || Boolean(data?.duplicate),
+          referenceCode: typeof data?.referenceCode === 'string' ? data.referenceCode : undefined
+        });
+        addToast(errMsg, 'error');
+        return;
       }
 
       try {
@@ -432,12 +449,13 @@ export const DesignationApplicationPage: React.FC = () => {
         city: data.city || parsed.data.city,
         fullName: parsed.data.fullName,
         email: parsed.data.email,
+        phone: parsed.data.phone,
         createdAt: data.createdAt || new Date().toISOString()
       });
       addToast('Leadership application submitted successfully!', 'success');
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err: any) {
-      setSubmitError(err?.message || 'Unable to submit application right now.');
+      setSubmitError({ message: err?.message || 'Unable to submit application right now.' });
       addToast(err?.message || 'Could not submit application.', 'error');
     } finally {
       setSubmitting(false);
@@ -470,8 +488,32 @@ export const DesignationApplicationPage: React.FC = () => {
   // Confirmation Screen
   if (receipt) {
     return (
-      <div className="min-h-[75vh] py-12 sm:py-16 px-4 sm:px-6 lg:px-8 bg-slate-50">
-        <div className="max-w-2xl mx-auto bg-white rounded-3xl border border-slate-200 shadow-xs p-6 sm:p-10 space-y-6">
+      <div className="min-h-[75vh] py-12 sm:py-16 px-4 sm:px-6 lg:px-8 bg-slate-50 print:min-h-0 print:py-0 print:px-0 print:bg-white">
+        <ApplicationReceiptDocument
+          receiptTypeLabel="Official Designation Receipt"
+          heading="Leadership & Designation Application Receipt"
+          referenceCode={receipt.referenceCode}
+          applicantName={receipt.fullName}
+          statusLabel="Pending Committee Review"
+          submittedAt={receipt.createdAt}
+          organizationName={orgName}
+          contactEmail={settings?.contactEmail}
+          contactPhone={settings?.contactPhone}
+          officeAddress={settings?.officeAddress}
+          fields={[
+            { label: 'Applicant Full Name', value: receipt.fullName },
+            { label: 'Applied Designation', value: receipt.designation },
+            {
+              label: 'Designation Track',
+              value: receipt.track === 'city' ? 'City-Wise Leadership' : 'Core / Organizational Team'
+            },
+            { label: 'City / Chapter', value: receipt.city },
+            { label: 'Email Address', value: receipt.email },
+            { label: 'WhatsApp / Phone', value: receipt.phone || 'Provided on file' }
+          ]}
+          nextStepsNote="Save this receipt and your Reference ID above. Our executive review committee carefully screens all applications and contacts shortlisted candidates via WhatsApp and email. You can check live status anytime on nexgencouncil.bond/track."
+        />
+        <div className="max-w-2xl mx-auto bg-white rounded-3xl border border-slate-200 shadow-xs p-6 sm:p-10 space-y-6 print:hidden">
           <div className="text-center space-y-3">
             <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-8 h-8" />
@@ -535,10 +577,10 @@ export const DesignationApplicationPage: React.FC = () => {
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-50 text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-950 hover:bg-indigo-100 text-xs font-semibold cursor-pointer transition-colors"
             >
               <Printer className="w-4 h-4" />
-              <span>Print Receipt</span>
+              <span>Save / Print Receipt (PDF)</span>
             </button>
             <button
               type="button"
@@ -665,9 +707,43 @@ export const DesignationApplicationPage: React.FC = () => {
           </div>
 
           {submitError && (
-            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-              <span>{submitError}</span>
+            <div
+              className={`p-4 rounded-2xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                submitError.isDuplicate
+                  ? 'bg-amber-50 border-amber-300 text-amber-950'
+                  : 'bg-rose-50 border-rose-200 text-rose-800'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    submitError.isDuplicate ? 'text-amber-700' : 'text-rose-600'
+                  }`}
+                />
+                <div className="space-y-0.5">
+                  {submitError.isDuplicate && (
+                    <p className="font-bold text-indigo-950">Existing Application Found</p>
+                  )}
+                  <p className="leading-relaxed">{submitError.message}</p>
+                </div>
+              </div>
+              {submitError.isDuplicate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrackOpen(true);
+                    setTrackError(null);
+                    setTrackResult(null);
+                    if (submitError.referenceCode) {
+                      setTrackCode(submitError.referenceCode);
+                      void performStatusLookup(submitError.referenceCode);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-indigo-950 hover:bg-indigo-900 text-amber-300 text-xs font-bold shrink-0 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  Check Application Status
+                </button>
+              )}
             </div>
           )}
 

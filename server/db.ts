@@ -1682,38 +1682,45 @@ class Database {
     duplicate: boolean;
     matchedBy?: 'email' | 'phone' | 'both';
     existingStatus?: string;
+    referenceCode?: string;
   } {
     const normEmail = this.normalizeEmailId(email);
     const normPhone = this.normalizePhoneId(phone);
+    const validPhone = normPhone.length >= 10 ? normPhone : '';
 
     let matchedEmail = false;
     let matchedPhone = false;
     let existingStatus: string | undefined;
+    let referenceCode: string | undefined;
 
     for (const a of this.data.applications) {
-      if (a.status === 'Rejected') continue;
+      if (a.status === 'Rejected' || (a.status as string) === 'Withdrawn') continue;
       const eMatch = Boolean(normEmail && this.normalizeEmailId(a.email) === normEmail);
-      const pMatch = Boolean(normPhone && this.normalizePhoneId(a.phone) === normPhone);
+      const aPhone = this.normalizePhoneId(a.phone);
+      const pMatch = Boolean(validPhone && aPhone.length >= 10 && aPhone === validPhone);
       if (eMatch || pMatch) {
         if (eMatch) matchedEmail = true;
         if (pMatch) matchedPhone = true;
-        existingStatus = existingStatus || a.status;
+        if (!existingStatus) existingStatus = a.status;
+        if (!referenceCode) referenceCode = a.referenceCode;
       }
     }
 
     for (const v of this.data.volunteers) {
       const eMatch = Boolean(normEmail && this.normalizeEmailId(v.email) === normEmail);
-      const pMatch = Boolean(normPhone && this.normalizePhoneId(v.phone) === normPhone);
+      const vPhone = this.normalizePhoneId(v.phone);
+      const pMatch = Boolean(validPhone && vPhone.length >= 10 && vPhone === validPhone);
       if (eMatch || pMatch) {
         if (eMatch) matchedEmail = true;
         if (pMatch) matchedPhone = true;
-        existingStatus = existingStatus || 'Approved';
+        if (!existingStatus) existingStatus = 'Approved';
+        if (!referenceCode) referenceCode = `NG-VOL-${v.id.slice(-6).toUpperCase()}`;
       }
     }
 
-    if (matchedEmail && matchedPhone) return { duplicate: true, matchedBy: 'both', existingStatus };
-    if (matchedEmail) return { duplicate: true, matchedBy: 'email', existingStatus };
-    if (matchedPhone) return { duplicate: true, matchedBy: 'phone', existingStatus };
+    if (matchedEmail && matchedPhone) return { duplicate: true, matchedBy: 'both', existingStatus, referenceCode };
+    if (matchedEmail) return { duplicate: true, matchedBy: 'email', existingStatus, referenceCode };
+    if (matchedPhone) return { duplicate: true, matchedBy: 'phone', existingStatus, referenceCode };
     return { duplicate: false };
   }
 
@@ -1938,39 +1945,46 @@ class Database {
     duplicate: boolean;
     matchedBy?: 'email' | 'phone' | 'both';
     existingStatus?: string;
+    referenceCode?: string;
   } {
     this.ensureMeetingArrays();
     const normEmail = this.normalizeEmailId(email);
     const normPhone = this.normalizePhoneId(phone);
+    const validPhone = normPhone.length >= 10 ? normPhone : '';
 
     let matchedEmail = false;
     let matchedPhone = false;
     let existingStatus: string | undefined;
+    let referenceCode: string | undefined;
 
     for (const a of this.data.membershipApplications || []) {
-      if (a.status === 'Rejected') continue;
+      if (a.status === 'Rejected' || (a.status as string) === 'Withdrawn') continue;
       const eMatch = Boolean(normEmail && this.normalizeEmailId(a.email) === normEmail);
-      const pMatch = Boolean(normPhone && this.normalizePhoneId(a.phone) === normPhone);
+      const aPhone = this.normalizePhoneId(a.phone);
+      const pMatch = Boolean(validPhone && aPhone.length >= 10 && aPhone === validPhone);
       if (eMatch || pMatch) {
         if (eMatch) matchedEmail = true;
         if (pMatch) matchedPhone = true;
-        existingStatus = existingStatus || a.status;
+        if (!existingStatus) existingStatus = a.status;
+        if (!referenceCode) referenceCode = a.referenceCode;
       }
     }
 
     for (const m of this.data.members || []) {
       const eMatch = Boolean(normEmail && this.normalizeEmailId(m.email) === normEmail);
-      const pMatch = Boolean(normPhone && this.normalizePhoneId(m.phone) === normPhone);
+      const mPhone = this.normalizePhoneId(m.phone);
+      const pMatch = Boolean(validPhone && mPhone.length >= 10 && mPhone === validPhone);
       if (eMatch || pMatch) {
         if (eMatch) matchedEmail = true;
         if (pMatch) matchedPhone = true;
-        existingStatus = existingStatus || 'Approved';
+        if (!existingStatus) existingStatus = 'Approved';
+        if (!referenceCode) referenceCode = m.referenceCode || m.membershipNumber;
       }
     }
 
-    if (matchedEmail && matchedPhone) return { duplicate: true, matchedBy: 'both', existingStatus };
-    if (matchedEmail) return { duplicate: true, matchedBy: 'email', existingStatus };
-    if (matchedPhone) return { duplicate: true, matchedBy: 'phone', existingStatus };
+    if (matchedEmail && matchedPhone) return { duplicate: true, matchedBy: 'both', existingStatus, referenceCode };
+    if (matchedEmail) return { duplicate: true, matchedBy: 'email', existingStatus, referenceCode };
+    if (matchedPhone) return { duplicate: true, matchedBy: 'phone', existingStatus, referenceCode };
     return { duplicate: false };
   }
 
@@ -10613,21 +10627,35 @@ class Database {
     email: string,
     phone: string,
     designation: string
-  ): DesignationApplication | null {
+  ): { application: DesignationApplication; matchedBy: 'email' | 'phone' | 'both' } | null {
     this.ensureMeetingArrays();
     const cleanEmail = email.trim().toLowerCase();
-    const cleanPhoneDigits = phone.replace(/\D/g, '').slice(-10);
+    const rawDigits = phone.replace(/\D/g, '');
+    const cleanPhoneDigits = rawDigits.length >= 10 ? rawDigits.slice(-10) : '';
     const normRole = normalizeDesignationTitle(designation);
-    return (
-      (this.data.designationApplications || []).find(a => {
-        if (a.status === 'rejected') return false;
-        if (normalizeDesignationTitle(a.designation) !== normRole) return false;
-        const emailMatch = a.email.trim().toLowerCase() === cleanEmail;
-        const phoneDigits = a.phone.replace(/\D/g, '').slice(-10);
-        const phoneMatch = cleanPhoneDigits.length >= 9 && phoneDigits === cleanPhoneDigits;
-        return emailMatch || phoneMatch;
-      }) || null
-    );
+
+    let matchedApp: DesignationApplication | null = null;
+    let matchedEmail = false;
+    let matchedPhone = false;
+
+    for (const a of this.data.designationApplications || []) {
+      if (a.status === 'rejected') continue;
+      if (normalizeDesignationTitle(a.designation) !== normRole) continue;
+      const emailMatch = Boolean(cleanEmail && a.email.trim().toLowerCase() === cleanEmail);
+      const aDigits = a.phone.replace(/\D/g, '');
+      const aNormPhone = aDigits.length >= 10 ? aDigits.slice(-10) : '';
+      const phoneMatch = Boolean(cleanPhoneDigits && aNormPhone && aNormPhone === cleanPhoneDigits);
+      if (emailMatch || phoneMatch) {
+        if (!matchedApp) matchedApp = a;
+        if (emailMatch) matchedEmail = true;
+        if (phoneMatch) matchedPhone = true;
+      }
+    }
+
+    if (!matchedApp) return null;
+    const matchedBy: 'email' | 'phone' | 'both' =
+      matchedEmail && matchedPhone ? 'both' : matchedEmail ? 'email' : 'phone';
+    return { application: matchedApp, matchedBy };
   }
 
   public createDesignationApplication(input: {

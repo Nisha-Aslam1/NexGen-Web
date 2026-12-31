@@ -1797,12 +1797,23 @@ function handleDesignationApplicationSubmission(req: Request, res: Response) {
   }
 
   // Prevent duplicate active applications for the exact same designation
-  const existing = db.findDuplicateDesignationApplication(data.email, data.phone, matchedRole.title);
-  if (existing) {
+  const dupMatch = db.findDuplicateDesignationApplication(data.email, data.phone, matchedRole.title);
+  if (dupMatch) {
+    const { application: existing, matchedBy } = dupMatch;
+    const fieldLabel =
+      matchedBy === 'both'
+        ? 'email address and phone number'
+        : matchedBy === 'email'
+          ? 'email address'
+          : 'phone number';
+    const includeRef = matchedBy === 'both';
     return res.status(409).json({
-      error: `An active application for "${matchedRole.title}" already exists under this email or phone number (Reference: ${existing.referenceCode}).`,
+      error: includeRef
+        ? `An active application for "${matchedRole.title}" already exists under this ${fieldLabel} (Reference: ${existing.referenceCode}). Check your status below instead of resubmitting.`
+        : `An active application for "${matchedRole.title}" already exists under this ${fieldLabel}. Please check your application status with your reference code or use a different ${fieldLabel}.`,
       duplicate: true,
-      referenceCode: existing.referenceCode
+      matchedBy,
+      ...(includeRef ? { referenceCode: existing.referenceCode } : {})
     });
   }
 
@@ -1960,11 +1971,20 @@ app.post('/api/applications', publicIntakeLimiter, requireTurnstile('volunteer_a
   // Prevent multiple application submissions for the same user identification (email or phone)
   const dupCheck = db.findDuplicateApplicationByIdentity(body.email, body.phone);
   if (dupCheck.duplicate) {
+    const fieldLabel =
+      dupCheck.matchedBy === 'both'
+        ? 'email address and phone number'
+        : dupCheck.matchedBy === 'email'
+          ? 'email address'
+          : 'phone number';
+    const includeRef = dupCheck.matchedBy === 'both' && Boolean(dupCheck.referenceCode);
     return res.status(409).json({
-      error:
-        'An application with this email address or phone number has already been submitted. Multiple submissions for the same identification are not permitted. Please use Track Application (/track) to check your review status.',
+      error: includeRef
+        ? `An application with this ${fieldLabel} has already been submitted (Reference: ${dupCheck.referenceCode}). Please use Track Application (/track) to check your review status.`
+        : `An application with this ${fieldLabel} has already been submitted. Please use Track Application (/track) with your reference code to check your review status.`,
       duplicate: true,
-      matchedBy: dupCheck.matchedBy
+      matchedBy: dupCheck.matchedBy,
+      ...(includeRef ? { referenceCode: dupCheck.referenceCode } : {})
     });
   }
 
@@ -2099,11 +2119,20 @@ app.post('/api/memberships/apply', publicIntakeLimiter, requireTurnstile('member
 
   const dupCheck = db.findDuplicateMembershipByIdentity(body.email, body.phone);
   if (dupCheck.duplicate) {
+    const fieldLabel =
+      dupCheck.matchedBy === 'both'
+        ? 'email address and phone number'
+        : dupCheck.matchedBy === 'email'
+          ? 'email address'
+          : 'phone number';
+    const includeRef = dupCheck.matchedBy === 'both' && Boolean(dupCheck.referenceCode);
     return res.status(409).json({
-      error:
-        'A membership application or active member record with this email address or phone number already exists. Please use Track Application (/track) to check your membership review status.',
+      error: includeRef
+        ? `A membership application or active member record with this ${fieldLabel} already exists (Reference: ${dupCheck.referenceCode}). Please use Track Application (/track) to check your membership review status.`
+        : `A membership application or active member record with this ${fieldLabel} already exists. Please use Track Application (/track) with your reference code to check your membership review status.`,
       duplicate: true,
-      matchedBy: dupCheck.matchedBy
+      matchedBy: dupCheck.matchedBy,
+      ...(includeRef ? { referenceCode: dupCheck.referenceCode } : {})
     });
   }
 
@@ -2747,6 +2776,32 @@ app.get('/api/applications/verify/:refCode', verifyLookupLimiter, (req, res) => 
         effectiveStatus: effStatus,
         verificationToken: effStatus !== 'REVOKED' ? recLetter.verificationToken : undefined
       }
+    });
+  }
+
+  // Fallback: Verify Designation & Leadership Application (NGX-YYYY-XXXX) — strictly non-PII
+  const designationApp = db.getDesignationApplicationByRefCode(refCode);
+  if (designationApp) {
+    const statusMap: Record<string, string> = {
+      pending: 'Pending',
+      under_review: 'Under Review',
+      shortlisted: 'Shortlisted',
+      approved: 'Approved',
+      rejected: 'Rejected'
+    };
+    return res.json({
+      applicationType: 'designation',
+      referenceCode: designationApp.referenceCode,
+      fullName: `${designationApp.designation} Application`,
+      city: designationApp.city,
+      status: statusMap[designationApp.status] || 'Pending',
+      rawStatus: designationApp.status,
+      submittedAt: designationApp.createdAt,
+      updatedAt: designationApp.updatedAt,
+      designation: designationApp.designation,
+      track: designationApp.track,
+      preferredRole: designationApp.designation,
+      assignedRole: designationApp.designation
     });
   }
 

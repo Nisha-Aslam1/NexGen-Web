@@ -103,7 +103,7 @@ export const Footer: React.FC = () => {
   const officeAddress = settings?.officeAddress || 'Executive Secretariat, 100 Leadership Plaza, Suite 400, Global District';
 
   return (
-    <footer className="relative bg-[#090D1A] text-slate-300 border-t border-white/10 overflow-hidden">
+    <footer className="relative bg-[#090D1A] text-slate-300 border-t border-white/10 overflow-hidden print:hidden">
       {/* Subtle architectural top illumination */}
       <div
         aria-hidden="true"

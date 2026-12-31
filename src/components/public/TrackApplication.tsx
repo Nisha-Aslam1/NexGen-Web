@@ -385,6 +385,12 @@ export const TrackApplication: React.FC = () => {
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Application Approved
           </span>
         );
+      case 'Shortlisted':
+        return (
+          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-100 text-indigo-900 text-xs font-semibold">
+            <Award className="w-3.5 h-3.5 text-indigo-700" /> Shortlisted for Review
+          </span>
+        );
       case 'Under Review':
         return (
           <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-semibold">
@@ -416,8 +422,9 @@ export const TrackApplication: React.FC = () => {
           Track Your Application &amp; Member Status
         </h1>
         <p className="text-slate-600 max-w-lg mx-auto text-sm sm:text-base">
-          Enter your volunteer, membership, payment, event pass, or E-Certificate reference code (e.g.,{' '}
+          Enter your volunteer, designation, membership, payment, event pass, or E-Certificate reference code (e.g.,{' '}
           <code className="bg-slate-100 px-2 py-0.5 rounded text-indigo-900 font-mono text-xs">NXG-2026-8812</code>,{' '}
+          <code className="bg-slate-100 px-2 py-0.5 rounded text-indigo-900 font-mono text-xs">NGX-2026-1234</code>,{' '}
           <code className="bg-slate-100 px-2 py-0.5 rounded text-indigo-900 font-mono text-xs">NXG-MEM-2026-1024</code>, or{' '}
           <code className="bg-slate-100 px-2 py-0.5 rounded text-indigo-900 font-mono text-xs">NXG-CERT-...</code>).
         </p>
@@ -844,6 +851,8 @@ export const TrackApplication: React.FC = () => {
                 <span className="text-slate-600 block mb-1">
                   {applicationData.applicationType === 'recommendation_letter'
                     ? 'Organizational Position & Endorsed Program'
+                    : applicationData.applicationType === 'designation'
+                    ? 'Designation & Leadership Track'
                     : applicationData.applicationType === 'event_certificate' ||
                       applicationData.applicationType === 'event_registration'
                     ? 'Event / Program & Role'
@@ -854,6 +863,10 @@ export const TrackApplication: React.FC = () => {
                 <span className="font-semibold text-slate-800 text-sm block">
                   {applicationData.applicationType === 'recommendation_letter'
                     ? `${applicationData.assignedRole || 'Council Official'} · ${applicationData.assignedProgram || 'Official Endorsement'}`
+                    : applicationData.applicationType === 'designation'
+                    ? `${applicationData.designation || applicationData.assignedRole} · ${
+                        applicationData.track === 'city' ? 'City-Wise Leadership' : 'Core / Organizational'
+                      }`
                     : applicationData.applicationType === 'event_certificate' ||
                       applicationData.applicationType === 'event_registration'
                     ? `${applicationData.assignedProgram || 'Council Event'} · ${applicationData.assignedRole || 'Delegate'}`
@@ -1299,6 +1312,28 @@ export const TrackApplication: React.FC = () => {
                   {applicationData.eventCertificate?.status === 'Active'
                     ? 'This Official Event E-Certificate is authentic, recorded in the NexGen Council Registry, and cryptographically verifiable via QR.'
                     : 'This Official Event E-Certificate has been revoked by an authorized Council Coordinator and is no longer valid.'}
+                </p>
+              ) : applicationData.applicationType === 'designation' ? (
+                <p
+                  className={
+                    applicationData.status === 'Approved'
+                      ? 'text-emerald-800 font-medium'
+                      : applicationData.status === 'Rejected'
+                      ? 'text-rose-800 font-medium'
+                      : applicationData.status === 'Shortlisted'
+                      ? 'text-indigo-900 font-medium'
+                      : 'text-amber-900 font-medium'
+                  }
+                >
+                  {applicationData.status === 'Approved'
+                    ? 'Congratulations! Your Council Designation application has been approved. Our secretariat will contact you with onboarding details.'
+                    : applicationData.status === 'Shortlisted'
+                    ? 'Your designation application has been shortlisted by the review panel. Watch your email/WhatsApp for the next step.'
+                    : applicationData.status === 'Rejected'
+                    ? 'This designation application was not selected in the current cycle. You are welcome to apply again for eligible roles.'
+                    : applicationData.status === 'Under Review'
+                    ? 'Your designation application is actively under review by the NexGen Leadership Committee.'
+                    : 'Your designation application has been received and is queued for initial committee review.'}
                 </p>
               ) : applicationData.applicationType === 'event_registration' ? (
                 <p className={applicationData.status === 'Rejected' ? 'text-rose-800 font-medium' : 'text-emerald-800 font-medium'}>

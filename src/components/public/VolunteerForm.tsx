@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
 import { BrandedDatePicker } from '../shared/BrandedDatePicker.tsx';
+import { ApplicationReceiptDocument } from '../shared/ApplicationReceiptDocument.tsx';
 
 interface FormData {
   // Step 1: Personal Information
@@ -213,7 +214,11 @@ export const VolunteerForm: React.FC = () => {
   const [formData, setFormData] = useState<FormData>(() => initialDraft?.formData || initialFormData);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-  const [submitError, setSubmitError] = useState<{ message: string; isDuplicate?: boolean } | null>(null);
+  const [submitError, setSubmitError] = useState<{
+    message: string;
+    isDuplicate?: boolean;
+    referenceCode?: string;
+  } | null>(null);
   const [submissionResult, setSubmissionResult] = useState<{
     referenceCode: string;
     applicationId: string;
@@ -496,7 +501,8 @@ export const VolunteerForm: React.FC = () => {
         const errMessage = data.error || 'Failed to submit application.';
         setSubmitError({
           message: errMessage,
-          isDuplicate: res.status === 409 || Boolean(data.duplicate)
+          isDuplicate: res.status === 409 || Boolean(data.duplicate),
+          referenceCode: typeof data.referenceCode === 'string' ? data.referenceCode : undefined
         });
         addToast(errMessage, 'error');
         return;
@@ -547,8 +553,29 @@ export const VolunteerForm: React.FC = () => {
         : settings.volunteerWhatsappGroupLink;
 
     return (
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12 sm:py-16">
-        <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 shadow-lg space-y-8">
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-12 sm:py-16 print:max-w-none print:px-0 print:py-0">
+        <ApplicationReceiptDocument
+          receiptTypeLabel="Official Volunteer Receipt"
+          heading="Volunteer Application Confirmation Receipt"
+          referenceCode={submissionResult.referenceCode}
+          applicantName={submissionResult.applicantName}
+          statusLabel="Pending Review"
+          submittedAt={new Date().toISOString()}
+          organizationName={settings?.organizationName}
+          contactEmail={settings?.contactEmail}
+          contactPhone={settings?.contactPhone}
+          officeAddress={settings?.officeAddress}
+          fields={[
+            { label: 'Applicant Full Name', value: submissionResult.applicantName },
+            { label: 'Selected Track / Role', value: submissionResult.applicantRole || 'Volunteer Member' },
+            { label: 'Regional Chapter', value: submissionResult.applicantCity || 'National Pool' },
+            { label: 'Email Address', value: formData.email || 'Provided on file' },
+            { label: 'WhatsApp / Phone', value: formData.phone || 'Provided on file' },
+            { label: 'Application Reference', value: submissionResult.referenceCode, mono: true }
+          ]}
+          nextStepsNote="Keep your official Reference Code safe. Our Secretariat Review Committee reviews every volunteer enrollment dossier and updates your status live at nexgencouncil.bond/track. Once approved, you can also claim your QR-verified Volunteer ID Card."
+        />
+        <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 shadow-lg space-y-8 print:hidden">
           <div className="text-center space-y-3">
             <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-8 h-8" />
@@ -1526,7 +1553,14 @@ export const VolunteerForm: React.FC = () => {
                   {submitError.isDuplicate && (
                     <button
                       type="button"
-                      onClick={() => setActivePage('track')}
+                      onClick={() => {
+                        if (submitError.referenceCode) {
+                          try {
+                            sessionStorage.setItem('nexgen_track_prefill_code', submitError.referenceCode);
+                          } catch {}
+                        }
+                        setActivePage('track');
+                      }}
                       className="px-4 py-2 rounded-xl bg-rose-900 hover:bg-rose-800 text-white text-xs font-semibold shrink-0 cursor-pointer transition-colors whitespace-nowrap"
                     >
                       Go to Track Application
