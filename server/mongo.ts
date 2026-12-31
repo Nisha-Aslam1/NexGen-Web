@@ -327,6 +327,8 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
     const adminChatReadStates = await dbInstance.collection('adminChatReadStates').find({}).toArray();
     const adminAiSessions = await dbInstance.collection('adminAiSessions').find({}).sort({ updatedAt: -1 }).limit(500).toArray();
     const pushSubscriptions = await dbInstance.collection('pushSubscriptions').find({}).toArray();
+    const designationApplications = await dbInstance.collection('designationApplications').find({}).sort({ createdAt: -1 }).toArray();
+    const designationsConfig = await dbInstance.collection('designationsConfig').find({}).sort({ displayOrder: 1 }).toArray();
 
     const settingsDoc = await dbInstance.collection('settings').findOne({ _id: 'global_settings' as any });
     const paymentConfigDoc = await dbInstance.collection('settings').findOne({ _id: 'payment_config' as any });
@@ -405,6 +407,8 @@ export async function loadOrSeedMongo(fallbackData: DatabaseSchema): Promise<Dat
       adminChatReadStates: stripMongoId(adminChatReadStates) as any,
       adminAiSessions: stripMongoId(adminAiSessions) as any,
       pushSubscriptions: stripMongoId(pushSubscriptions) as any,
+      designationApplications: stripMongoId(designationApplications) as any,
+      designationsConfig: designationsConfig.length > 0 ? (stripMongoId(designationsConfig) as any) : (fallbackData.designationsConfig || []),
       vapidKeys: vapidKeysDoc ? (({ _id, updatedAt, ...v }) => v)(vapidKeysDoc as any) : fallbackData.vapidKeys,
       paymentConfig: paymentConfigDoc ? (({ _id, ...p }) => p)(paymentConfigDoc as any) : fallbackData.paymentConfig
     };
@@ -644,7 +648,9 @@ export async function syncSchemaToMongo(schema: DatabaseSchema) {
       adminChatMessages: schema.adminChatMessages || [],
       adminChatReadStates: schema.adminChatReadStates || [],
       adminAiSessions: schema.adminAiSessions || [],
-      pushSubscriptions: schema.pushSubscriptions || []
+      pushSubscriptions: schema.pushSubscriptions || [],
+      designationApplications: schema.designationApplications || [],
+      designationsConfig: schema.designationsConfig || []
     };
 
     for (const [colName, items] of Object.entries(collectionsMap)) {
@@ -1788,6 +1794,14 @@ export async function ensureMongoIndexes(): Promise<{
   await ensure('membershipApplications', { status: 1 });
   await ensure('membershipApplications', { membershipTier: 1 });
   await ensure('membershipApplications', { createdAt: -1 });
+  await ensure('designationApplications', { id: 1 }, { unique: true });
+  await ensure('designationApplications', { referenceCode: 1 });
+  await ensure('designationApplications', { status: 1 });
+  await ensure('designationApplications', { track: 1 });
+  await ensure('designationApplications', { designation: 1 });
+  await ensure('designationApplications', { city: 1 });
+  await ensure('designationApplications', { createdAt: -1 });
+  await ensure('designationsConfig', { id: 1 }, { unique: true });
   await ensure('volunteers', { id: 1 }, { unique: true });
   await ensure('members', { id: 1 }, { unique: true });
   await ensure('members', { membershipNumber: 1 });

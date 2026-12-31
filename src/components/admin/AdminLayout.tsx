@@ -47,7 +47,8 @@ import {
   Layers,
   Volume2,
   VolumeX,
-  Inbox
+  Inbox,
+  Briefcase
 } from 'lucide-react';
 
 export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -191,6 +192,7 @@ export const AdminLayout: React.FC<{ children: React.ReactNode }> = ({ children 
     { tab: 'analytics', label: 'Live Analytics', icon: Radio },
     { tab: 'short-links', label: 'URL Shortener', icon: Link2 },
     { tab: 'applications', label: 'Applications', icon: FileCheck2, badge: pendingApplicationsCount },
+    { tab: 'designation-applications', label: 'Designations', icon: Briefcase },
     { tab: 'volunteers', label: 'Volunteers', icon: Users },
     ...(membershipEnabled
       ? [{ tab: 'memberships' as AdminTab, label: 'Memberships', icon: BadgeCheck, badge: pendingMembershipApplicationsCount }]

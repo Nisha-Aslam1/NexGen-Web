@@ -31,6 +31,15 @@ import type {
 import { resolveEventRegistrationForm } from './src/lib/eventFormDefaults.ts';
 import { sanitizeRichHtmlServer, resolveConfirmationMessageTemplate } from './src/lib/richText.ts';
 import {
+  RESTRICTED_DESIGNATION_TITLES,
+  isRestrictedDesignationTitle,
+  normalizeDesignationTitle,
+  designationApplicationSchema,
+  createDesignationConfigSchema,
+  updateDesignationConfigSchema,
+  updateDesignationApplicationSchema
+} from './src/lib/designations.ts';
+import {
   initMongo,
   getMongoStatus,
   testMongoConnection,
@@ -796,7 +805,7 @@ async function sendWebPushToSubscriptions(
     url: string;
     adminTab: string;
     roomId?: string;
-    kind: 'volunteer' | 'membership' | 'program' | 'team-chat' | 'system';
+    kind: 'volunteer' | 'membership' | 'program' | 'team-chat' | 'system' | 'designation';
     tag?: string;
   }
 ): Promise<{ sent: number; failed: number }> {
@@ -856,7 +865,7 @@ function broadcastAdminNotificationEvent(allowedRoles: Role[], payload: unknown,
 }
 
 function notifyAdminsNewApplication(opts: {
-  kind: 'volunteer' | 'membership' | 'program';
+  kind: 'volunteer' | 'membership' | 'program' | 'designation';
   title: string;
   body: string;
   adminTab: string;
@@ -873,7 +882,9 @@ function notifyAdminsNewApplication(opts: {
   const targetUrl =
     opts.adminTab === 'memberships'
       ? '/admin/memberships'
-      : '/admin';
+      : opts.adminTab === 'designation-applications'
+        ? '/admin/designations'
+        : '/admin';
 
   broadcastAdminNotificationEvent(targetRoles, {
     type: 'admin:new_application',
@@ -1742,9 +1753,186 @@ app.get('/api/auth/session', (req, res) => {
   });
 });
 
-// 3. Public Volunteer Application Submission
+// Shared handler for Designation & Leadership Applications (strict exclusion + Zod validation)
+function handleDesignationApplicationSubmission(req: Request, res: Response) {
+  const rawBody = req.body && typeof req.body === 'object' ? (req.body as Record<string, any>) : {};
+
+  // Anti-spam honeypot: if hidden "website" field is populated by a bot, silently pretend success
+  if (typeof rawBody.website === 'string' && rawBody.website.trim().length > 0) {
+    return res.status(201).json({
+      ok: true,
+      referenceCode: `NGX-${new Date().getFullYear()}-0000`,
+      message: 'Your designation application has been submitted!'
+    });
+  }
+
+  // Strict upfront exclusion check (even before full schema parsing)
+  if (typeof rawBody.designation === 'string' && isRestrictedDesignationTitle(rawBody.designation)) {
+    return res.status(403).json({
+      error: 'This designation is not currently open for public applications.',
+      restricted: true
+    });
+  }
+
+  const parsed = designationApplicationSchema.safeParse(rawBody);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0];
+    return res.status(400).json({
+      error: firstIssue?.message || 'Please check the application form and try again.',
+      fieldErrors: parsed.error.flatten().fieldErrors
+    });
+  }
+
+  const data = parsed.data;
+
+  // Verify the selected role exists in active, non-restricted catalog
+  const activeDesignations = db.getPublicDesignations();
+  const matchedRole = activeDesignations.find(
+    d => normalizeDesignationTitle(d.title) === normalizeDesignationTitle(data.designation) && d.track === data.track
+  );
+  if (!matchedRole) {
+    return res.status(400).json({
+      error: 'The selected designation is not currently open for public applications on this track.'
+    });
+  }
+
+  // Prevent duplicate active applications for the exact same designation
+  const existing = db.findDuplicateDesignationApplication(data.email, data.phone, matchedRole.title);
+  if (existing) {
+    return res.status(409).json({
+      error: `An active application for "${matchedRole.title}" already exists under this email or phone number (Reference: ${existing.referenceCode}).`,
+      duplicate: true,
+      referenceCode: existing.referenceCode
+    });
+  }
+
+  const application = db.createDesignationApplication({
+    fullName: data.fullName,
+    phone: data.phone,
+    email: data.email,
+    city: data.city,
+    socialProfile: data.socialProfile || '',
+    track: data.track,
+    designation: matchedRole.title,
+    yearsExperience: data.yearsExperience ?? null,
+    experienceDetails: data.experienceDetails,
+    reasons: data.reasons,
+    proposedChanges: data.proposedChanges,
+    teamLeadershipPlan: data.teamLeadershipPlan,
+    additionalDetails: data.additionalDetails || '',
+    consentAccepted: true
+  });
+
+  db.logActivity({
+    userId: 'public_applicant',
+    userName: application.fullName,
+    userRole: 'APPLICANT',
+    action: 'DESIGNATION_APPLICATION_SUBMITTED',
+    entityType: 'DesignationApplication',
+    entityId: application.id,
+    details: `New ${application.track === 'city' ? 'City-Wise' : 'Core'} designation application for "${application.designation}" by ${application.fullName} (${application.referenceCode}) from ${application.city}.`,
+    ipAddress: getClientIp(req)
+  });
+
+  notifyAdminsNewApplication({
+    kind: 'designation',
+    title: `New Designation Application: ${application.designation}`,
+    body: `${application.fullName} (${application.city}) applied for ${application.designation} — Ref: ${application.referenceCode}.`,
+    adminTab: 'designation-applications',
+    applicationId: application.id,
+    referenceCode: application.referenceCode,
+    createdAt: application.createdAt
+  });
+
+  // Send confirmation email asynchronously if email service is configured
+  if (isValidEmailAddress(application.email)) {
+    void (async () => {
+      try {
+        const settings = db.getSettings();
+        const emailConfig = db.getEmailSenderConfig();
+        const siteUrl = settings.siteUrl || 'https://nexgencouncil.bond';
+        const esc = (s: string) =>
+          String(s || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        await sendCouncilEmail({
+          to: application.email,
+          fromName: emailConfig.senderName || 'NexGen Council',
+          fromEmail: 'admin@nexgencouncil.bond',
+          replyTo: emailConfig.replyTo || settings.contactEmail || undefined,
+          subject: `Application Received — ${application.designation} (${application.referenceCode})`,
+          html: `<p>Dear <strong>${esc(application.fullName)}</strong>,</p><p>Thank you for applying for the <strong>${esc(application.designation)}</strong> (${application.track === 'city' ? 'City-Wise' : 'Organizational / Core'}) designation at <strong>NexGen Women Empowerment &amp; Youth Leadership Council</strong>.</p><p>Your official Application Reference ID is: <strong>${esc(application.referenceCode)}</strong></p><p><strong>Chapter / City:</strong> ${esc(application.city)}<br/><strong>Status:</strong> Pending Review</p><p>Our executive review panel will evaluate your submission and contact you via email or WhatsApp regarding next steps.</p>`,
+          message: `Dear ${application.fullName}, thank you for applying for ${application.designation} (${application.city}). Your Application Reference ID is ${application.referenceCode}. Our review panel will contact you regarding next steps.`,
+          logoUrl: emailConfig.logoUrl || '/logo.png',
+          siteUrl
+        });
+      } catch (err) {
+        console.warn('[DesignationApplication] Confirmation email skipped:', (err as any)?.message);
+      }
+    })();
+  }
+
+  return res.status(201).json({
+    ok: true,
+    id: application.id,
+    referenceCode: application.referenceCode,
+    designation: application.designation,
+    track: application.track,
+    city: application.city,
+    createdAt: application.createdAt,
+    message: 'Your leadership designation application has been successfully submitted!'
+  });
+}
+
+// 2b. Public Active & Eligible Designations Catalog
+app.get('/api/designations', (_req, res) => {
+  const designations = db.getPublicDesignations();
+  res.json({
+    designations,
+    cityCount: designations.filter(d => d.track === 'city').length,
+    coreCount: designations.filter(d => d.track === 'core').length
+  });
+});
+
+// 2b-ii. Public Non-PII Designation Application Status Lookup
+app.get('/api/designation-applications/track/:refCode', verifyLookupLimiter, (req, res) => {
+  const rawCode = String(req.params.refCode || '').trim().toUpperCase();
+  if (!/^NGX-\d{4}-[A-Z0-9]{4,6}$/.test(rawCode)) {
+    return res.status(400).json({ error: 'Enter a valid reference code (e.g., NGX-2026-1234).' });
+  }
+  const found = db.getDesignationApplicationByRefCode(rawCode);
+  if (!found) {
+    return res.status(404).json({ error: 'No designation application found with that reference code.' });
+  }
+  return res.json({
+    referenceCode: found.referenceCode,
+    designation: found.designation,
+    track: found.track,
+    city: found.city,
+    status: found.status,
+    createdAt: found.createdAt,
+    updatedAt: found.updatedAt
+  });
+});
+
+// 2c. Dedicated Public Designation Application Submission Endpoint
+app.post('/api/designation-applications', publicIntakeLimiter, requireTurnstile('designation_application'), handleDesignationApplicationSubmission);
+
+// 3. Public Volunteer Application Submission (also forwards designation payloads seamlessly)
 app.post('/api/applications', publicIntakeLimiter, requireTurnstile('volunteer_application'), (req, res) => {
   const body = req.body || {};
+  if (
+    body.designation !== undefined ||
+    body.experienceDetails !== undefined ||
+    body.proposedChanges !== undefined ||
+    body.teamLeadershipPlan !== undefined ||
+    body.track === 'city' ||
+    body.track === 'core'
+  ) {
+    return handleDesignationApplicationSubmission(req, res);
+  }
 
   // Server-side validations
   if (!body.fullName || body.fullName.trim().length < 2) {
@@ -4310,6 +4498,301 @@ app.delete('/api/volunteers/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (
 });
 
 // 4b. Membership Applications & Official Members Directory
+// --- Admin Designation & Leadership Applications Suite ---
+app.get('/api/admin/applications', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER']), (req, res) => {
+  const result = db.getDesignationApplications({
+    search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    track: typeof req.query.track === 'string' ? req.query.track : undefined,
+    designation: typeof req.query.designation === 'string' ? req.query.designation : undefined,
+    city: typeof req.query.city === 'string' ? req.query.city : undefined,
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+    dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+    page: req.query.page ? Number(req.query.page) : 1,
+    limit: req.query.limit ? Number(req.query.limit) : 20
+  });
+  res.json({
+    items: result.items,
+    total: result.total,
+    page: result.page,
+    limit: result.limit,
+    totalPages: result.totalPages,
+    stats: result.stats,
+    filterOptions: result.filterOptions
+  });
+});
+
+app.get('/api/admin/applications/export', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const format = String(req.query.format || 'csv').toLowerCase() === 'json' ? 'json' : 'csv';
+  const result = db.getDesignationApplications({
+    search: typeof req.query.search === 'string' ? req.query.search : undefined,
+    track: typeof req.query.track === 'string' ? req.query.track : undefined,
+    designation: typeof req.query.designation === 'string' ? req.query.designation : undefined,
+    city: typeof req.query.city === 'string' ? req.query.city : undefined,
+    status: typeof req.query.status === 'string' ? req.query.status : undefined,
+    dateFrom: typeof req.query.dateFrom === 'string' ? req.query.dateFrom : undefined,
+    dateTo: typeof req.query.dateTo === 'string' ? req.query.dateTo : undefined,
+    page: 1,
+    limit: 5000
+  });
+  const rows = result.allFiltered;
+  const dateTag = new Date().toISOString().split('T')[0];
+
+  if (format === 'json') {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="nexgen-designation-applications-${dateTag}.json"`);
+    return res.send(JSON.stringify({ exportedAt: new Date().toISOString(), count: rows.length, items: rows }, null, 2));
+  }
+
+  const headers = [
+    'Reference Code',
+    'Full Name',
+    'Phone / WhatsApp',
+    'Email',
+    'City / Chapter',
+    'Track',
+    'Designation',
+    'Years Experience',
+    'Status',
+    'Score',
+    'Experience Details',
+    'Reasons / Motivation',
+    'Proposed Changes',
+    'Team Leadership Plan',
+    'Additional Details',
+    'Social Profile',
+    'Admin Notes',
+    'Reviewed By',
+    'Reviewed At',
+    'Submitted At'
+  ];
+  const csvLines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map(a =>
+      [
+        a.referenceCode,
+        a.fullName,
+        a.phone,
+        a.email,
+        a.city,
+        a.track === 'city' ? 'City-Wise' : 'Core / Organizational',
+        a.designation,
+        a.yearsExperience ?? '',
+        a.status,
+        a.score ?? '',
+        a.experienceDetails,
+        a.reasons,
+        a.proposedChanges,
+        a.teamLeadershipPlan,
+        a.additionalDetails || '',
+        a.socialProfile || '',
+        a.adminNotes || '',
+        a.reviewedBy || '',
+        a.reviewedAt || '',
+        a.createdAt
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    )
+  ];
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="nexgen-designation-applications-${dateTag}.csv"`);
+  return res.send(csvLines.join('\n'));
+});
+
+app.get('/api/admin/applications/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER']), (req, res) => {
+  const item = db.getDesignationApplicationById(req.params.id);
+  if (!item) return res.status(404).json({ error: 'Designation application not found.' });
+  res.json(item);
+});
+
+app.patch('/api/admin/applications/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const parsed = updateDesignationApplicationSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload.' });
+  }
+  const user = (req as any).user;
+  const updated = db.updateDesignationApplication(req.params.id, parsed.data, user?.name || user?.username || 'Admin');
+  if (!updated) return res.status(404).json({ error: 'Designation application not found.' });
+
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'DESIGNATION_APPLICATION_UPDATED',
+    entityType: 'DesignationApplication',
+    entityId: updated.id,
+    details: `Updated ${updated.referenceCode} (${updated.fullName} — ${updated.designation}) status to "${updated.status}".`,
+    ipAddress: getClientIp(req)
+  });
+  res.json(updated);
+});
+
+app.delete('/api/admin/applications/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const user = (req as any).user;
+  const removed = db.deleteDesignationApplication(req.params.id);
+  if (!removed) return res.status(404).json({ error: 'Designation application not found.' });
+
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'DESIGNATION_APPLICATION_DELETED',
+    entityType: 'DesignationApplication',
+    entityId: removed.id,
+    details: `Deleted designation application ${removed.referenceCode} (${removed.fullName} — ${removed.designation}).`,
+    ipAddress: getClientIp(req)
+  });
+  res.json({ ok: true, id: removed.id });
+});
+
+app.post('/api/admin/applications/:id/notify', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), async (req, res) => {
+  const appItem = db.getDesignationApplicationById(req.params.id);
+  if (!appItem) return res.status(404).json({ error: 'Designation application not found.' });
+  if (!isValidEmailAddress(appItem.email)) {
+    return res.status(400).json({ error: 'Applicant does not have a valid email address.' });
+  }
+
+  const customMessage =
+    typeof req.body?.customMessage === 'string' ? req.body.customMessage.trim().slice(0, 1500) : '';
+  const statusLabels: Record<string, string> = {
+    pending: 'Pending Review',
+    under_review: 'Under Review',
+    shortlisted: 'Shortlisted for Interview',
+    approved: 'Approved — Welcome to Leadership!',
+    rejected: 'Not Selected at This Time'
+  };
+  const label = statusLabels[appItem.status] || appItem.status;
+  const esc = (s: string) =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  const settings = db.getSettings();
+  const emailConfig = db.getEmailSenderConfig();
+  const siteUrl = settings.siteUrl || 'https://nexgencouncil.bond';
+
+  const noteHtml = customMessage
+    ? `<div style="margin:16px 0;padding:12px 14px;background:#f8fafc;border-left:4px solid #312e81;border-radius:6px;"><p style="margin:0;color:#1e293b;white-space:pre-wrap;">${esc(customMessage)}</p></div>`
+    : '';
+
+  const defaultBody =
+    appItem.status === 'approved'
+      ? `Congratulations! We are pleased to inform you that your application for <strong>${esc(appItem.designation)}</strong> (${esc(appItem.city)}) has been <strong>Approved</strong>. Our secretariat will contact you shortly with onboarding details.`
+      : appItem.status === 'shortlisted'
+        ? `Great news! Your application for <strong>${esc(appItem.designation)}</strong> (${esc(appItem.city)}) has been <strong>Shortlisted</strong> for the next stage of review. Please stay tuned for interview details via email or WhatsApp.`
+        : appItem.status === 'under_review'
+          ? `Your application for <strong>${esc(appItem.designation)}</strong> (${esc(appItem.city)}) is currently <strong>Under Review</strong> by the NexGen selection panel.`
+          : appItem.status === 'rejected'
+            ? `Thank you for your interest in serving as <strong>${esc(appItem.designation)}</strong> (${esc(appItem.city)}). After careful review, we are unable to move forward with your application at this time. We encourage you to stay engaged with NexGen opportunities.`
+            : `Your application for <strong>${esc(appItem.designation)}</strong> (${esc(appItem.city)}) is currently <strong>Pending Review</strong>.`;
+
+  try {
+    await sendCouncilEmail({
+      to: appItem.email,
+      fromName: emailConfig.senderName || 'NexGen Council',
+      fromEmail: 'admin@nexgencouncil.bond',
+      replyTo: emailConfig.replyTo || settings.contactEmail || undefined,
+      subject: `Update on Your Application — ${appItem.designation} (${appItem.referenceCode})`,
+      html: `<p>Dear <strong>${esc(appItem.fullName)}</strong>,</p><p>${defaultBody}</p>${noteHtml}<p><strong>Reference ID:</strong> ${esc(appItem.referenceCode)}<br/><strong>Current Status:</strong> ${esc(label)}</p><p>Warm regards,<br/><strong>NexGen Women &amp; Youth Leadership Council</strong></p>`,
+      message: `Dear ${appItem.fullName}, update on your ${appItem.designation} application (${appItem.referenceCode}): Status is now "${label}".${customMessage ? ` Note: ${customMessage}` : ''}`,
+      logoUrl: emailConfig.logoUrl || '/logo.png',
+      siteUrl
+    });
+
+    const user = (req as any).user;
+    db.logActivity({
+      userId: user.userId,
+      userName: user.name,
+      userRole: user.role,
+      action: 'DESIGNATION_APPLICATION_NOTIFIED',
+      entityType: 'DesignationApplication',
+      entityId: appItem.id,
+      details: `Sent "${label}" status email to ${appItem.email} (${appItem.referenceCode}).`,
+      ipAddress: getClientIp(req)
+    });
+
+    return res.json({ ok: true, sentTo: appItem.email, status: label });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Could not send status email.' });
+  }
+});
+
+// --- Admin Designation Role Catalog Manager ---
+app.get('/api/admin/designations', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER']), (_req, res) => {
+  res.json({
+    designations: db.getAllDesignationsConfig(),
+    restrictedTitles: RESTRICTED_DESIGNATION_TITLES
+  });
+});
+
+app.post('/api/admin/designations', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const parsed = createDesignationConfigSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid designation data.' });
+  }
+  const result = db.createDesignationConfig(parsed.data);
+  if (result.error || !result.item) {
+    return res.status(result.statusCode || 400).json({ error: result.error || 'Could not create designation.' });
+  }
+  const user = (req as any).user;
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'DESIGNATION_ROLE_CREATED',
+    entityType: 'DesignationConfig',
+    entityId: result.item.id,
+    details: `Added designation "${result.item.title}" (${result.item.track}).`,
+    ipAddress: getClientIp(req)
+  });
+  res.status(201).json(result.item);
+});
+
+app.patch('/api/admin/designations/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const parsed = updateDesignationConfigSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid designation update.' });
+  }
+  const result = db.updateDesignationConfig(req.params.id, parsed.data);
+  if (result.error || !result.item) {
+    return res.status(result.statusCode || 400).json({ error: result.error || 'Could not update designation.' });
+  }
+  const user = (req as any).user;
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'DESIGNATION_ROLE_UPDATED',
+    entityType: 'DesignationConfig',
+    entityId: result.item.id,
+    details: `Updated designation "${result.item.title}" (active=${result.item.isActive}).`,
+    ipAddress: getClientIp(req)
+  });
+  res.json(result.item);
+});
+
+app.delete('/api/admin/designations/:id', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER']), (req, res) => {
+  const result = db.deleteDesignationConfig(req.params.id);
+  if (!result.ok) {
+    return res.status(result.statusCode || 400).json({ error: result.error || 'Could not delete designation.' });
+  }
+  const user = (req as any).user;
+  db.logActivity({
+    userId: user.userId,
+    userName: user.name,
+    userRole: user.role,
+    action: 'DESIGNATION_ROLE_DELETED',
+    entityType: 'DesignationConfig',
+    entityId: req.params.id,
+    details: `Deleted designation "${result.removed?.title || req.params.id}".`,
+    ipAddress: getClientIp(req)
+  });
+  res.json({ ok: true });
+});
+
 app.get('/api/admin/membership-applications', requireAuth(['ADMIN', 'VOLUNTEER_MANAGER', 'VIEWER']), (req, res) => {
   const { search, status, tier, committee, city, sort, page, perPage } = req.query as Record<string, string>;
   const result = db.getMembershipApplications({

@@ -26,6 +26,7 @@ export type ActivePage =
   | 'team'
   | 'volunteer'
   | 'volunteer-apply'
+  | 'apply'
   | 'membership'
   | 'membership-apply'
   | 'track'
@@ -50,6 +51,7 @@ export type AdminTab =
   | 'admin-ai'
   | 'analytics'
   | 'applications'
+  | 'designation-applications'
   | 'volunteers'
   | 'memberships'
   | 'payments'
@@ -112,7 +114,7 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return tab !== 'users' && tab !== 'database';
   }
   if (norm === 'VOLUNTEER_MANAGER') {
-    return ['dashboard', 'meetings', 'analytics', 'applications', 'volunteers', 'memberships', 'payments', 'donations', 'id-cards', 'official-letters', 'certificates', 'appointment-letters', 'recommendation-letters', 'contacts', 'email', 'activity', 'short-links'].includes(tab);
+    return ['dashboard', 'meetings', 'analytics', 'applications', 'designation-applications', 'volunteers', 'memberships', 'payments', 'donations', 'id-cards', 'official-letters', 'certificates', 'appointment-letters', 'recommendation-letters', 'contacts', 'email', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'CONTENT_MANAGER') {
     return ['dashboard', 'drafts', 'meetings', 'analytics', 'programs', 'events', 'news', 'team', 'gallery', 'faqs', 'donations', 'contacts', 'email', 'settings', 'activity', 'short-links', 'certificates'].includes(tab);
@@ -127,7 +129,7 @@ export function canAccessAdminTab(tab: AdminTab, role?: string): boolean {
     return ['dashboard', 'meetings', 'analytics', 'activity', 'short-links'].includes(tab);
   }
   if (norm === 'VIEWER') {
-    return ['dashboard', 'analytics', 'memberships', 'payments', 'donations', 'id-cards', 'official-letters', 'certificates', 'appointment-letters', 'recommendation-letters', 'activity'].includes(tab);
+    return ['dashboard', 'analytics', 'designation-applications', 'memberships', 'payments', 'donations', 'id-cards', 'official-letters', 'certificates', 'appointment-letters', 'recommendation-letters', 'activity'].includes(tab);
   }
   return false;
 }
@@ -189,6 +191,7 @@ export function parsePathname(pathname: string, hash?: string): {
   }
   if (clean === '/team' || clean === '/leadership') return { page: 'team' };
   if (clean === '/volunteer' || clean === '/volunteer-with-us' || clean === '/volunteer-apply') return { page: 'volunteer' };
+  if (clean === '/apply' || clean === '/apply-designation' || clean === '/designation-apply') return { page: 'apply' };
   if (clean === '/membership' || clean === '/membership-apply' || clean === '/join-membership') return { page: 'membership' };
   if (clean === '/track' || clean === '/track-application') return { page: 'track' };
   if (clean === '/contact' || clean === '/contact-us') return { page: 'contact' };
@@ -212,6 +215,7 @@ export function parsePathname(pathname: string, hash?: string): {
     return { page: 'admin', adminTab: 'official-letters' };
   }
   if (clean === '/admin/certificates') return { page: 'admin', adminTab: 'certificates' };
+  if (clean === '/admin/designations' || clean === '/admin/designation-applications') return { page: 'admin', adminTab: 'designation-applications' };
   if (clean === '/admin/team-chat' || clean === '/admin/chat') return { page: 'admin', adminTab: 'team-chat' };
   if (clean === '/admin' || clean.startsWith('/admin/')) return { page: 'admin' };
   if (clean === '/meetings' || clean === '/meeting' || clean === '/meet') return { page: 'meetings' };
@@ -243,6 +247,7 @@ export function getPathForPage(
   if (page === 'gallery') return gallerySlug ? `/gallery/${gallerySlug}` : '/gallery';
   if (page === 'team') return '/team';
   if (page === 'volunteer' || page === 'volunteer-apply') return '/volunteer';
+  if (page === 'apply') return '/apply';
   if (page === 'membership' || page === 'membership-apply') return '/membership';
   if (page === 'track') return '/track';
   if (page === 'contact') return '/contact';

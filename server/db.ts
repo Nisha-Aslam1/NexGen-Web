@@ -66,11 +66,21 @@ import type {
   ShortLinkCategory,
   AdminAiMessage,
   AdminAiSession,
-  AdminPushSubscription
+  AdminPushSubscription,
+  DesignationTrack,
+  DesignationApplicationStatus,
+  DesignationConfig,
+  DesignationApplication,
+  DesignationApplicationsStats
 } from '../src/types.ts';
 import * as webpush from 'web-push';
 import { normalizeTid } from './paymentParser.ts';
 import { sanitizeRichHtmlServer, sanitizeSafeUrl } from '../src/lib/richText.ts';
+import {
+  createDefaultDesignationsConfig,
+  isRestrictedDesignationTitle,
+  normalizeDesignationTitle
+} from '../src/lib/designations.ts';
 import { syncSchemaToMongo, loadOrSeedMongo, mongoUpsert, mongoDelete, mongoDeleteManyByRoomId, mongoClearCollections, isMongoConnected } from './mongo.ts';
 
 const PERSISTENCE_DIR = path.join(process.cwd(), 'data');
@@ -220,6 +230,8 @@ export interface DatabaseSchema {
   adminChatReadStates?: AdminChatReadState[];
   adminAiSessions?: AdminAiSession[];
   pushSubscriptions?: AdminPushSubscription[];
+  designationApplications?: DesignationApplication[];
+  designationsConfig?: DesignationConfig[];
   vapidKeys?: { publicKey: string; privateKey: string };
   paymentConfig?: PaymentGatewayConfig;
   minValidTokenIssuedAt?: number;
@@ -841,7 +853,9 @@ function getSeedData(): DatabaseSchema {
     donations: [],
     payments: [],
     paymentAlerts: [],
-    paymentConfig: createDefaultPaymentConfig()
+    paymentConfig: createDefaultPaymentConfig(),
+    designationApplications: [],
+    designationsConfig: createDefaultDesignationsConfig()
   };
 }
 
@@ -918,6 +932,27 @@ class Database {
     }
     if (!Array.isArray(this.data.eventCertificates)) {
       this.data.eventCertificates = [];
+    }
+    if (!Array.isArray(this.data.designationApplications)) {
+      this.data.designationApplications = [];
+    }
+    const defaultDesignations = createDefaultDesignationsConfig();
+    if (!Array.isArray(this.data.designationsConfig) || this.data.designationsConfig.length === 0) {
+      this.data.designationsConfig = defaultDesignations;
+    } else {
+      // Enforce that all 5 restricted executive roles remain present and hard-locked
+      const existingNorms = new Set(this.data.designationsConfig.map(d => normalizeDesignationTitle(d.title)));
+      this.data.designationsConfig = this.data.designationsConfig.map(d => {
+        if (isRestrictedDesignationTitle(d.title) || d.isRestricted) {
+          return { ...d, isRestricted: true, isActive: false };
+        }
+        return d;
+      });
+      for (const def of defaultDesignations.filter(d => d.isRestricted)) {
+        if (!existingNorms.has(normalizeDesignationTitle(def.title))) {
+          this.data.designationsConfig.push(def);
+        }
+      }
     }
     if (!Array.isArray(this.data.donations)) {
       this.data.donations = [];
@@ -10448,7 +10483,372 @@ class Database {
       return normRoles.has(roleNorm);
     });
   }
+
+  // --- Designation & Leadership Applications ---
+  public getPublicDesignations(): DesignationConfig[] {
+    this.ensureMeetingArrays();
+    return (this.data.designationsConfig || [])
+      .filter(d => d.isActive && !d.isRestricted && !isRestrictedDesignationTitle(d.title))
+      .sort((a, b) => a.displayOrder - b.displayOrder || a.title.localeCompare(b.title));
+  }
+
+  public getAllDesignationsConfig(): DesignationConfig[] {
+    this.ensureMeetingArrays();
+    return [...(this.data.designationsConfig || [])].sort(
+      (a, b) => Number(a.isRestricted) - Number(b.isRestricted) || a.displayOrder - b.displayOrder || a.title.localeCompare(b.title)
+    );
+  }
+
+  public createDesignationConfig(input: {
+    title: string;
+    track: DesignationTrack;
+    description?: string;
+    isActive?: boolean;
+  }): { item?: DesignationConfig; error?: string; statusCode?: number } {
+    this.ensureMeetingArrays();
+    const cleanTitle = input.title.trim();
+    if (isRestrictedDesignationTitle(cleanTitle)) {
+      return {
+        error: `"${cleanTitle}" is permanently excluded from public applications and cannot be added.`,
+        statusCode: 403
+      };
+    }
+    const norm = normalizeDesignationTitle(cleanTitle);
+    const exists = (this.data.designationsConfig || []).some(d => normalizeDesignationTitle(d.title) === norm);
+    if (exists) {
+      return { error: `A designation named "${cleanTitle}" already exists.`, statusCode: 409 };
+    }
+    const now = new Date().toISOString();
+    const maxOrder = (this.data.designationsConfig || [])
+      .filter(d => !d.isRestricted && d.track === input.track)
+      .reduce((max, d) => Math.max(max, d.displayOrder), input.track === 'city' ? 0 : 10);
+    const item: DesignationConfig = {
+      id: `des_${crypto.randomBytes(6).toString('hex')}`,
+      title: cleanTitle,
+      track: input.track,
+      description: (input.description || '').trim(),
+      isActive: input.isActive !== false,
+      isRestricted: false,
+      displayOrder: maxOrder + 1,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.data.designationsConfig!.push(item);
+    this.save();
+    mongoUpsert('designationsConfig', item.id, item).catch(() => {});
+    return { item };
+  }
+
+  public updateDesignationConfig(
+    id: string,
+    updates: { title?: string; track?: DesignationTrack; description?: string; isActive?: boolean }
+  ): { item?: DesignationConfig; error?: string; statusCode?: number } {
+    this.ensureMeetingArrays();
+    const list = this.data.designationsConfig || [];
+    const idx = list.findIndex(d => d.id === id);
+    if (idx === -1) return { error: 'Designation not found.', statusCode: 404 };
+    const existing = list[idx];
+    if (existing.isRestricted || isRestrictedDesignationTitle(existing.title)) {
+      return {
+        error: `"${existing.title}" is hard-locked as a restricted governance role and cannot be enabled or modified.`,
+        statusCode: 403
+      };
+    }
+    let nextTitle = existing.title;
+    if (typeof updates.title === 'string') {
+      const cleanTitle = updates.title.trim();
+      if (isRestrictedDesignationTitle(cleanTitle)) {
+        return {
+          error: `Cannot rename role to restricted title "${cleanTitle}".`,
+          statusCode: 403
+        };
+      }
+      const norm = normalizeDesignationTitle(cleanTitle);
+      const conflict = list.some(d => d.id !== id && normalizeDesignationTitle(d.title) === norm);
+      if (conflict) {
+        return { error: `Another designation named "${cleanTitle}" already exists.`, statusCode: 409 };
+      }
+      nextTitle = cleanTitle;
+    }
+    const updated: DesignationConfig = {
+      ...existing,
+      title: nextTitle,
+      track: updates.track || existing.track,
+      description: updates.description !== undefined ? updates.description.trim() : existing.description,
+      isActive: updates.isActive !== undefined ? Boolean(updates.isActive) : existing.isActive,
+      isRestricted: false,
+      updatedAt: new Date().toISOString()
+    };
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('designationsConfig', updated.id, updated).catch(() => {});
+    return { item: updated };
+  }
+
+  public deleteDesignationConfig(id: string): { ok: boolean; error?: string; statusCode?: number; removed?: DesignationConfig } {
+    this.ensureMeetingArrays();
+    const list = this.data.designationsConfig || [];
+    const target = list.find(d => d.id === id);
+    if (!target) return { ok: false, error: 'Designation not found.', statusCode: 404 };
+    if (target.isRestricted || isRestrictedDesignationTitle(target.title)) {
+      return { ok: false, error: 'Restricted governance role locks cannot be removed.', statusCode: 403 };
+    }
+    this.data.designationsConfig = list.filter(d => d.id !== id);
+    this.save();
+    mongoDelete('designationsConfig', id).catch(() => {});
+    return { ok: true, removed: target };
+  }
+
+  private generateUniqueDesignationRefCode(): string {
+    const year = new Date().getFullYear();
+    const existing = new Set((this.data.designationApplications || []).map(a => a.referenceCode.toUpperCase()));
+    for (let i = 0; i < 40; i++) {
+      const code = `NGX-${year}-${crypto.randomInt(1000, 9999)}`;
+      if (!existing.has(code)) return code;
+    }
+    return `NGX-${year}-${Date.now().toString().slice(-5)}`;
+  }
+
+  public findDuplicateDesignationApplication(
+    email: string,
+    phone: string,
+    designation: string
+  ): DesignationApplication | null {
+    this.ensureMeetingArrays();
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPhoneDigits = phone.replace(/\D/g, '').slice(-10);
+    const normRole = normalizeDesignationTitle(designation);
+    return (
+      (this.data.designationApplications || []).find(a => {
+        if (a.status === 'rejected') return false;
+        if (normalizeDesignationTitle(a.designation) !== normRole) return false;
+        const emailMatch = a.email.trim().toLowerCase() === cleanEmail;
+        const phoneDigits = a.phone.replace(/\D/g, '').slice(-10);
+        const phoneMatch = cleanPhoneDigits.length >= 9 && phoneDigits === cleanPhoneDigits;
+        return emailMatch || phoneMatch;
+      }) || null
+    );
+  }
+
+  public createDesignationApplication(input: {
+    fullName: string;
+    phone: string;
+    email: string;
+    city: string;
+    socialProfile?: string;
+    track: DesignationTrack;
+    designation: string;
+    yearsExperience?: number | null;
+    experienceDetails: string;
+    reasons: string;
+    proposedChanges: string;
+    teamLeadershipPlan: string;
+    additionalDetails?: string;
+    consentAccepted: boolean;
+  }): DesignationApplication {
+    this.ensureMeetingArrays();
+    if (isRestrictedDesignationTitle(input.designation)) {
+      throw new Error(`Designation "${input.designation}" is excluded from public applications.`);
+    }
+    const now = new Date().toISOString();
+    const appItem: DesignationApplication = {
+      id: `dapp_${crypto.randomBytes(8).toString('hex')}`,
+      referenceCode: this.generateUniqueDesignationRefCode(),
+      fullName: input.fullName.trim(),
+      phone: input.phone.trim(),
+      email: input.email.trim().toLowerCase(),
+      city: input.city.trim(),
+      socialProfile: input.socialProfile ? input.socialProfile.trim() : '',
+      track: input.track,
+      designation: input.designation.trim(),
+      yearsExperience: input.yearsExperience ?? null,
+      experienceDetails: input.experienceDetails.trim(),
+      reasons: input.reasons.trim(),
+      proposedChanges: input.proposedChanges.trim(),
+      teamLeadershipPlan: input.teamLeadershipPlan.trim(),
+      additionalDetails: input.additionalDetails ? input.additionalDetails.trim() : '',
+      consentAccepted: true,
+      status: 'pending',
+      score: null,
+      adminNotes: '',
+      createdAt: now,
+      updatedAt: now
+    };
+    this.data.designationApplications!.unshift(appItem);
+    this.save();
+    mongoUpsert('designationApplications', appItem.id, appItem).catch(() => {});
+    return appItem;
+  }
+
+  public getDesignationApplicationById(id: string): DesignationApplication | null {
+    this.ensureMeetingArrays();
+    return (this.data.designationApplications || []).find(a => a.id === id) || null;
+  }
+
+  public getDesignationApplicationByRefCode(refCode: string): DesignationApplication | null {
+    this.ensureMeetingArrays();
+    const clean = String(refCode || '').trim().toUpperCase();
+    if (!clean) return null;
+    return (this.data.designationApplications || []).find(a => a.referenceCode.toUpperCase() === clean) || null;
+  }
+
+  public getDesignationApplications(filters: {
+    search?: string;
+    track?: string;
+    designation?: string;
+    city?: string;
+    status?: string;
+    dateFrom?: string;
+    dateTo?: string;
+    page?: number;
+    limit?: number;
+  } = {}): {
+    items: DesignationApplication[];
+    allFiltered: DesignationApplication[];
+    total: number;
+    page: number;
+    limit: number;
+    totalPages: number;
+    stats: DesignationApplicationsStats;
+    filterOptions: { designations: string[]; cities: string[] };
+  } {
+    this.ensureMeetingArrays();
+    const all = this.data.designationApplications || [];
+
+    // Global KPI stats across all designation applications
+    const cityCounts = new Map<string, number>();
+    const designationSet = new Set<string>();
+    let pending = 0;
+    let under_review = 0;
+    let shortlisted = 0;
+    let approved = 0;
+    let rejected = 0;
+    let cityTrack = 0;
+    let coreTrack = 0;
+
+    for (const a of all) {
+      if (a.status === 'pending') pending++;
+      else if (a.status === 'under_review') under_review++;
+      else if (a.status === 'shortlisted') shortlisted++;
+      else if (a.status === 'approved') approved++;
+      else if (a.status === 'rejected') rejected++;
+
+      if (a.track === 'city') cityTrack++;
+      else coreTrack++;
+
+      if (a.city) cityCounts.set(a.city, (cityCounts.get(a.city) || 0) + 1);
+      if (a.designation) designationSet.add(a.designation);
+    }
+
+    const topCities = Array.from(cityCounts.entries())
+      .map(([city, count]) => ({ city, count }))
+      .sort((a, b) => b.count - a.count || a.city.localeCompare(b.city))
+      .slice(0, 6);
+
+    const search = (filters.search || '').trim().toLowerCase();
+    const track = (filters.track || '').trim().toLowerCase();
+    const designation = (filters.designation || '').trim().toLowerCase();
+    const city = (filters.city || '').trim().toLowerCase();
+    const status = (filters.status || '').trim().toLowerCase();
+    const dateFromMs = filters.dateFrom ? Date.parse(`${filters.dateFrom}T00:00:00.000Z`) : NaN;
+    const dateToMs = filters.dateTo ? Date.parse(`${filters.dateTo}T23:59:59.999Z`) : NaN;
+
+    const allFiltered = all.filter(a => {
+      if (track && track !== 'all' && a.track !== track) return false;
+      if (designation && designation !== 'all' && a.designation.toLowerCase() !== designation) return false;
+      if (city && city !== 'all' && a.city.toLowerCase() !== city) return false;
+      if (status && status !== 'all' && a.status !== status) return false;
+      if (!Number.isNaN(dateFromMs) || !Number.isNaN(dateToMs)) {
+        const createdMs = Date.parse(a.createdAt);
+        if (!Number.isNaN(dateFromMs) && createdMs < dateFromMs) return false;
+        if (!Number.isNaN(dateToMs) && createdMs > dateToMs) return false;
+      }
+      if (search) {
+        const haystack = [
+          a.referenceCode,
+          a.fullName,
+          a.phone,
+          a.email,
+          a.city,
+          a.designation
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(search)) return false;
+      }
+      return true;
+    });
+
+    const limit = Math.min(Math.max(Number(filters.limit) || 20, 1), 200);
+    const total = allFiltered.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(Math.max(Number(filters.page) || 1, 1), totalPages);
+    const start = (page - 1) * limit;
+    const items = allFiltered.slice(start, start + limit);
+
+    return {
+      items,
+      allFiltered,
+      total,
+      page,
+      limit,
+      totalPages,
+      stats: {
+        total: all.length,
+        pending,
+        under_review,
+        shortlisted,
+        approved,
+        rejected,
+        cityTrack,
+        coreTrack,
+        topCities
+      },
+      filterOptions: {
+        designations: Array.from(designationSet).sort((a, b) => a.localeCompare(b)),
+        cities: Array.from(cityCounts.keys()).sort((a, b) => a.localeCompare(b))
+      }
+    };
+  }
+
+  public updateDesignationApplication(
+    id: string,
+    updates: { status?: DesignationApplicationStatus; adminNotes?: string; score?: number | null },
+    reviewerName: string
+  ): DesignationApplication | null {
+    this.ensureMeetingArrays();
+    const list = this.data.designationApplications || [];
+    const idx = list.findIndex(a => a.id === id);
+    if (idx === -1) return null;
+    const existing = list[idx];
+    const now = new Date().toISOString();
+    const updated: DesignationApplication = {
+      ...existing,
+      status: updates.status || existing.status,
+      adminNotes: updates.adminNotes !== undefined ? updates.adminNotes.trim() : existing.adminNotes,
+      score: updates.score !== undefined ? updates.score : existing.score,
+      reviewedBy: reviewerName || existing.reviewedBy,
+      reviewedAt: now,
+      updatedAt: now
+    };
+    list[idx] = updated;
+    this.save();
+    mongoUpsert('designationApplications', updated.id, updated).catch(() => {});
+    return updated;
+  }
+
+  public deleteDesignationApplication(id: string): DesignationApplication | null {
+    this.ensureMeetingArrays();
+    const list = this.data.designationApplications || [];
+    const target = list.find(a => a.id === id);
+    if (!target) return null;
+    this.data.designationApplications = list.filter(a => a.id !== id);
+    this.save();
+    mongoDelete('designationApplications', id).catch(() => {});
+    return target;
+  }
 }
 
 export const db = new Database();
+
 

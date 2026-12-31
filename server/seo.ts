@@ -867,6 +867,34 @@ export function getRouteMetadata(pathname: string, siteUrl: string): RouteMetada
     };
   }
 
+  // Handle Designation & Leadership Application
+  if (cleanPath === '/apply' || cleanPath === '/apply-designation' || cleanPath === '/designation-apply') {
+    return {
+      title: `Apply for Leadership & Designation | ${shortBrand}`,
+      description:
+        'Apply for City-Wise Leadership (City President, Vice President, City Manager) or Core Organizational Designations at NexGen Women Empowerment & Youth Leadership Council.',
+      canonicalUrl: `${siteUrl}/apply`,
+      ogType: 'website',
+      ogImage: defaultLogo,
+      ogImageAlt: 'Leadership & Designation Application — NexGen Women & Youth Leadership Council',
+      keywords: [
+        ...CORE_NEXGEN_KEYWORDS,
+        'NexGen designation application',
+        'City President NexGen',
+        'youth leadership roles Pakistan',
+        'NexGen Council apply'
+      ],
+      noscriptImages: [],
+      jsonLd: [
+        orgSchema,
+        createBreadcrumbs([
+          { name: 'Home', url: `${siteUrl}/` },
+          { name: 'Apply for Designation', url: `${siteUrl}/apply` }
+        ])
+      ]
+    };
+  }
+
   // Handle Membership Application
   if (cleanPath === '/membership' || cleanPath === '/membership-apply' || cleanPath === '/join-membership') {
     if (settings.membershipPortalEnabled === false) {
@@ -1834,6 +1862,12 @@ export function generateSitemapXml(siteUrl: string): string {
       url: `${siteUrl}/volunteer`,
       priority: '0.9',
       changefreq: 'monthly',
+      lastmod: currentDate
+    },
+    {
+      url: `${siteUrl}/apply`,
+      priority: '0.9',
+      changefreq: 'weekly',
       lastmod: currentDate
     },
     ...(typeof db.getSettings === 'function' && db.getSettings()?.membershipPortalEnabled === false

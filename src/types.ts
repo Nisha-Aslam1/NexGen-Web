@@ -1395,7 +1395,7 @@ export interface AdminPushSubscription {
 
 export interface AdminAlertNotification {
   id: string;
-  kind: 'volunteer' | 'membership' | 'program' | 'team-chat';
+  kind: 'volunteer' | 'membership' | 'program' | 'team-chat' | 'designation';
   title: string;
   body: string;
   adminTab: string;
@@ -1405,3 +1405,65 @@ export interface AdminAlertNotification {
   read?: boolean;
 }
 
+// ----------------------------------------------------
+// DESIGNATION & LEADERSHIP APPLICATION SYSTEM
+// ----------------------------------------------------
+
+export type DesignationTrack = 'city' | 'core';
+
+export type DesignationApplicationStatus =
+  | 'pending'
+  | 'under_review'
+  | 'shortlisted'
+  | 'approved'
+  | 'rejected';
+
+export interface DesignationConfig {
+  id: string;
+  title: string;
+  track: DesignationTrack;
+  description?: string;
+  isActive: boolean;
+  isRestricted: boolean;
+  displayOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DesignationApplication {
+  id: string;
+  referenceCode: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  city: string;
+  socialProfile?: string;
+  track: DesignationTrack;
+  designation: string;
+  yearsExperience?: number | null;
+  experienceDetails: string;
+  reasons: string;
+  proposedChanges: string;
+  teamLeadershipPlan: string;
+  additionalDetails?: string;
+  consentAccepted: boolean;
+  status: DesignationApplicationStatus;
+  score?: number | null;
+  adminNotes?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DesignationApplicationsStats {
+  total: number;
+  pending: number;
+  under_review: number;
+  shortlisted: number;
+  approved: number;
+  rejected: number;
+  cityTrack: number;
+  coreTrack: number;
+  topCities: { city: string; count: number }[];
+}

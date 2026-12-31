@@ -29,6 +29,7 @@ export const Navbar: React.FC = () => {
     { label: 'News', page: 'news' },
     { label: 'Gallery', page: 'gallery', compactOverflow: true },
     { label: 'Leadership', page: 'team' },
+    { label: 'Designation', page: 'apply' },
     ...(membershipEnabled ? [{ label: 'Membership', page: 'membership' as ActivePage }] : []),
     { label: 'Donate', page: 'donate' },
     { label: 'Contact', page: 'contact' }
@@ -349,6 +350,14 @@ export const Navbar: React.FC = () => {
               >
                 <UserCheck className="w-3.5 h-3.5 text-slate-500" />
                 <span>Track Application Status</span>
+              </button>
+
+              <button
+                onClick={() => navigateTo('apply')}
+                className="flex items-center justify-center gap-2 w-full py-2.5 text-xs font-bold text-indigo-950 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-xl transition-colors cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-indigo-800" />
+                <span>Apply for Designation</span>
               </button>
 
               {membershipEnabled && (

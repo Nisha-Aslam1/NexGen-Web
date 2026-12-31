@@ -38,7 +38,7 @@ export const LegalNavStrip: React.FC<{ activeLegalPage: ActivePage }> = ({ activ
       aria-label="Legal and Governance Policies"
       className="bg-white rounded-2xl border border-slate-200/90 p-2 shadow-xs"
     >
-      <div className="flex flex-wrap items-center justify-center gap-1.5">
+      <div className="flex flex-nowrap items-center justify-start md:justify-center gap-1.5 overflow-x-auto">
         {LEGAL_PAGES.map(item => {
           const Icon = item.icon;
           const isActive = activeLegalPage === item.page;
@@ -47,13 +47,13 @@ export const LegalNavStrip: React.FC<{ activeLegalPage: ActivePage }> = ({ activ
               key={item.page}
               type="button"
               onClick={() => handleGo(item.page)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 isActive
                   ? 'bg-indigo-950 text-white shadow-xs'
                   : 'text-slate-600 hover:text-indigo-950 hover:bg-slate-100'
               }`}
             >
-              <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-amber-300' : 'text-slate-400'}`} />
+              <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-amber-300' : 'text-slate-400'}`} />
               <span>{item.shortLabel}</span>
             </button>
           );

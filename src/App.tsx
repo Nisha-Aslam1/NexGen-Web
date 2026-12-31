@@ -27,6 +27,7 @@ const SafeguardingPage = lazy(() => import('./components/public/SafeguardingPage
 const DonationPolicyPage = lazy(() => import('./components/public/DonationPolicyPage.tsx').then(m => ({ default: m.DonationPolicyPage })));
 const DisclaimerPage = lazy(() => import('./components/public/DisclaimerPage.tsx').then(m => ({ default: m.DisclaimerPage })));
 const VolunteerForm = lazy(() => import('./components/public/VolunteerForm.tsx').then(m => ({ default: m.VolunteerForm })));
+const DesignationApplicationPage = lazy(() => import('./components/public/DesignationApplicationPage.tsx').then(m => ({ default: m.DesignationApplicationPage })));
 const MembershipForm = lazy(() => import('./components/public/MembershipForm.tsx').then(m => ({ default: m.MembershipForm })));
 const TrackApplication = lazy(() => import('./components/public/TrackApplication.tsx').then(m => ({ default: m.TrackApplication })));
 const NotFoundPage = lazy(() => import('./components/public/NotFoundPage.tsx').then(m => ({ default: m.NotFoundPage })));
@@ -36,6 +37,7 @@ const AdminLogin = lazy(() => import('./components/admin/AdminLogin.tsx').then(m
 const AdminLayout = lazy(() => import('./components/admin/AdminLayout.tsx').then(m => ({ default: m.AdminLayout })));
 const AdminDashboard = lazy(() => import('./components/admin/AdminDashboard.tsx').then(m => ({ default: m.AdminDashboard })));
 const AdminApplications = lazy(() => import('./components/admin/AdminApplications.tsx').then(m => ({ default: m.AdminApplications })));
+const AdminDesignations = lazy(() => import('./components/admin/AdminDesignations.tsx').then(m => ({ default: m.AdminDesignations })));
 const AdminVolunteers = lazy(() => import('./components/admin/AdminVolunteers.tsx').then(m => ({ default: m.AdminVolunteers })));
 const AdminMemberships = lazy(() => import('./components/admin/AdminMemberships.tsx').then(m => ({ default: m.AdminMemberships })));
 const AdminPayments = lazy(() => import('./components/admin/AdminPayments.tsx').then(m => ({ default: m.AdminPayments })));
@@ -155,6 +157,7 @@ const AppContent: React.FC = () => {
               {adminTab === 'analytics' && <AdminAnalytics />}
               {adminTab === 'short-links' && <AdminShortLinks />}
               {adminTab === 'applications' && <AdminApplications />}
+              {adminTab === 'designation-applications' && <AdminDesignations />}
               {adminTab === 'volunteers' && <AdminVolunteers />}
               {adminTab === 'memberships' &&
                 (membershipEnabled ? (
@@ -224,6 +227,7 @@ const AppContent: React.FC = () => {
           {activePage === 'donation-policy' && <DonationPolicyPage />}
           {activePage === 'disclaimer' && <DisclaimerPage />}
           {(activePage === 'volunteer' || activePage === 'volunteer-apply') && <VolunteerForm />}
+          {activePage === 'apply' && <DesignationApplicationPage />}
           {(activePage === 'membership' || activePage === 'membership-apply') &&
             (membershipEnabled ? <MembershipForm /> : <NotFoundPage />)}
           {(activePage === 'track' || activePage === 'track-application') && <TrackApplication />}

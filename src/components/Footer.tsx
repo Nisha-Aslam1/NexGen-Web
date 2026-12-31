@@ -64,6 +64,7 @@ export const Footer: React.FC = () => {
   const membershipEnabled = settings?.membershipPortalEnabled !== false;
 
   const getInvolvedLinks: { label: string; page: ActivePage; highlight?: boolean }[] = [
+    { label: 'Apply for Designation', page: 'apply', highlight: true },
     ...(membershipEnabled ? [{ label: 'Apply for Membership', page: 'membership' as ActivePage, highlight: true }] : []),
     { label: 'Join as a Volunteer', page: 'volunteer', highlight: true },
     { label: 'Donate & Support Us', page: 'donate', highlight: true },
@@ -367,79 +368,61 @@ export const Footer: React.FC = () => {
         </div>
 
         {/* Bottom Legal & Attribution Bar */}
-        <div className="mt-8 pt-6 border-t border-white/10 flex flex-col lg:flex-row items-center justify-between gap-4 text-xs text-slate-400">
-          <div className="flex flex-wrap items-center justify-center lg:justify-start gap-x-3 gap-y-1.5 text-center lg:text-left">
-            <p className="text-slate-400">
-              {settings?.footerCopyrightText ||
-                `© ${new Date().getFullYear()} ${settings?.organizationName || 'NexGen Women Empowerment & Youth Leadership Council'}. All rights reserved.`}
-            </p>
-            <span aria-hidden="true" className="hidden sm:inline text-slate-700">·</span>
-            <span className="text-slate-400">
-              Developed by <span className="font-semibold text-amber-300">Nisha Aslam</span>
-            </span>
-            <span aria-hidden="true" className="hidden sm:inline text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => navigate('privacy')}
-              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
-            >
-              Privacy Policy
-            </button>
-            <span aria-hidden="true" className="text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => navigate('terms')}
-              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
-            >
-              Terms &amp; Licensing
-            </button>
-            <span aria-hidden="true" className="text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => navigate('safeguarding')}
-              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
-            >
-              Safeguarding
-            </button>
-            <span aria-hidden="true" className="text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => navigate('donation-policy')}
-              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
-            >
-              Donation &amp; Refund Policy
-            </button>
-            <span aria-hidden="true" className="text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => navigate('cookies')}
-              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
-            >
-              Cookie Policy
-            </button>
-            <span aria-hidden="true" className="text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => navigate('disclaimer')}
-              className="text-slate-400 hover:text-amber-300 transition-colors underline cursor-pointer"
-            >
-              Legal Disclaimer
-            </button>
-          </div>
+        <div className="mt-8 pt-5 border-t border-white/10 space-y-3 text-xs text-slate-400">
+          {/* Line 1: Copyright & Developer Attribution + Back to Top */}
+          <div className="flex flex-col md:flex-row items-center justify-between gap-3">
+            <div className="flex flex-wrap md:flex-nowrap items-center justify-center md:justify-start gap-x-2.5 gap-y-1 text-center md:text-left md:whitespace-nowrap">
+              <p className="text-slate-300/90">
+                {settings?.footerCopyrightText ||
+                  `© ${new Date().getFullYear()} ${settings?.organizationName || 'NexGen Women Empowerment & Youth Leadership Council'}. All rights reserved.`}
+              </p>
+              <span aria-hidden="true" className="hidden sm:inline text-amber-400/50">|</span>
+              <span className="text-slate-400 whitespace-nowrap">
+                Developed by <span className="font-semibold text-amber-300">Nisha Aslam</span>
+              </span>
+            </div>
 
-          <div className="flex flex-wrap items-center justify-center lg:justify-end gap-4">
-            <span className="text-slate-400 text-center">
-              {settings?.footerBadgeText || 'Non-Governmental Organization · Civic Leadership Initiative'}
-            </span>
             <button
               type="button"
               onClick={scrollToTop}
               aria-label="Scroll back to top"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] text-slate-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] hover:border-amber-400/30 text-slate-300 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
             >
               <span>Back to Top</span>
               <ArrowUp className="w-3.5 h-3.5" />
             </button>
+          </div>
+
+          {/* Line 2: All Legal Pages on a single line */}
+          <div className="flex flex-col lg:flex-row items-center justify-between gap-2.5 pt-3 border-t border-white/[0.06]">
+            <nav
+              aria-label="Footer Legal Policies"
+              className="flex items-center justify-start lg:justify-start gap-x-3 text-[11.5px] flex-nowrap overflow-x-auto max-w-full whitespace-nowrap pb-0.5 lg:pb-0"
+            >
+              {[
+                { label: 'Privacy Policy', page: 'privacy' as ActivePage },
+                { label: 'Terms & Licensing', page: 'terms' as ActivePage },
+                { label: 'Safeguarding', page: 'safeguarding' as ActivePage },
+                { label: 'Donation & Refund Policy', page: 'donation-policy' as ActivePage },
+                { label: 'Cookie Policy', page: 'cookies' as ActivePage },
+                { label: 'Legal Disclaimer', page: 'disclaimer' as ActivePage }
+              ].map((link, idx) => (
+                <React.Fragment key={link.page}>
+                  {idx > 0 && <span aria-hidden="true" className="text-slate-700 select-none">•</span>}
+                  <button
+                    type="button"
+                    onClick={() => navigate(link.page)}
+                    className="text-slate-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {link.label}
+                  </button>
+                </React.Fragment>
+              ))}
+            </nav>
+
+            <span className="text-[11px] text-slate-500 text-center lg:text-right whitespace-nowrap shrink-0">
+              {settings?.footerBadgeText || 'Non-Governmental Organization · Civic Leadership Initiative'}
+            </span>
           </div>
         </div>
       </div>
