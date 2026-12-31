@@ -22,6 +22,7 @@ import {
   Award
 } from 'lucide-react';
 import { TurnstileWidget } from '../shared/TurnstileWidget.tsx';
+import { BrandedDatePicker } from '../shared/BrandedDatePicker.tsx';
 
 interface FormData {
   // Step 1: Personal Information
@@ -893,11 +894,13 @@ export const VolunteerForm: React.FC = () => {
                       <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                         Date of Birth
                       </label>
-                      <input
-                        type="date"
+                      <BrandedDatePicker
+                        ariaLabel="Date of Birth"
+                        placeholder="Select date of birth"
                         value={formData.dateOfBirth}
-                        onChange={e => updateField('dateOfBirth', e.target.value)}
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-200 focus:border-indigo-700"
+                        max={new Date().toISOString().split('T')[0]}
+                        yearRange={[1950, new Date().getFullYear()]}
+                        onChange={val => updateField('dateOfBirth', val)}
                       />
                     </div>
 

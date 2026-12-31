@@ -369,35 +369,11 @@ export const Footer: React.FC = () => {
 
         {/* Bottom Legal & Attribution Bar */}
         <div className="mt-8 pt-5 border-t border-white/10 space-y-3 text-xs text-slate-400">
-          {/* Line 1: Copyright & Developer Attribution + Back to Top */}
-          <div className="flex flex-col md:flex-row items-center justify-between gap-3">
-            <div className="flex flex-wrap md:flex-nowrap items-center justify-center md:justify-start gap-x-2.5 gap-y-1 text-center md:text-left md:whitespace-nowrap">
-              <p className="text-slate-300/90">
-                {settings?.footerCopyrightText ||
-                  `© ${new Date().getFullYear()} ${settings?.organizationName || 'NexGen Women Empowerment & Youth Leadership Council'}. All rights reserved.`}
-              </p>
-              <span aria-hidden="true" className="hidden sm:inline text-amber-400/50">|</span>
-              <span className="text-slate-400 whitespace-nowrap">
-                Developed by <span className="font-semibold text-amber-300">Nisha Aslam</span>
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={scrollToTop}
-              aria-label="Scroll back to top"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] hover:border-amber-400/30 text-slate-300 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-            >
-              <span>Back to Top</span>
-              <ArrowUp className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {/* Line 2: All Legal Pages on a single line */}
-          <div className="flex flex-col lg:flex-row items-center justify-between gap-2.5 pt-3 border-t border-white/[0.06]">
+          {/* Line 1 (Top): All Legal Pages on a single line */}
+          <div className="flex flex-col lg:flex-row items-center justify-between gap-2.5">
             <nav
               aria-label="Footer Legal Policies"
-              className="flex items-center justify-start lg:justify-start gap-x-3 text-[11.5px] flex-nowrap overflow-x-auto max-w-full whitespace-nowrap pb-0.5 lg:pb-0"
+              className="flex items-center justify-start gap-x-3 text-[11.5px] flex-nowrap overflow-x-auto max-w-full whitespace-nowrap pb-0.5 lg:pb-0"
             >
               {[
                 { label: 'Privacy Policy', page: 'privacy' as ActivePage },
@@ -423,6 +399,30 @@ export const Footer: React.FC = () => {
             <span className="text-[11px] text-slate-500 text-center lg:text-right whitespace-nowrap shrink-0">
               {settings?.footerBadgeText || 'Non-Governmental Organization · Civic Leadership Initiative'}
             </span>
+          </div>
+
+          {/* Line 2 (Bottom): Copyright & Developer Attribution + Back to Top */}
+          <div className="flex flex-col md:flex-row items-center justify-between gap-3 pt-3 border-t border-white/[0.06]">
+            <div className="flex flex-wrap md:flex-nowrap items-center justify-center md:justify-start gap-x-2.5 gap-y-1 text-center md:text-left md:whitespace-nowrap">
+              <p className="text-slate-300/90">
+                {settings?.footerCopyrightText ||
+                  `© ${new Date().getFullYear()} ${settings?.organizationName || 'NexGen Women Empowerment & Youth Leadership Council'}. All rights reserved.`}
+              </p>
+              <span aria-hidden="true" className="hidden sm:inline text-amber-400/50">|</span>
+              <span className="text-slate-400 whitespace-nowrap">
+                Developed by <span className="font-semibold text-amber-300">Nisha Aslam</span>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={scrollToTop}
+              aria-label="Scroll back to top"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/[0.03] hover:bg-white/[0.08] hover:border-amber-400/30 text-slate-300 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              <span>Back to Top</span>
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       </div>

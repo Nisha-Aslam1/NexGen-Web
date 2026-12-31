@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useApp, normalizeUserRole } from '../../context/AppContext.tsx';
 import { authFetch } from '../../lib/api.ts';
 import { BrandedSelect } from '../shared/BrandedSelect.tsx';
+import { BrandedDatePicker } from '../shared/BrandedDatePicker.tsx';
 import {
   Search,
   Download,
@@ -662,24 +663,28 @@ export const AdminDesignations: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="text-slate-500 font-medium">Date Range:</span>
-                <input
-                  type="date"
+                <BrandedDatePicker
+                  size="sm"
+                  ariaLabel="Filter start date"
+                  placeholder="From date"
                   value={dateFrom}
-                  onChange={e => {
-                    setDateFrom(e.target.value);
+                  max={dateTo || undefined}
+                  onChange={val => {
+                    setDateFrom(val);
                     setPage(1);
                   }}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
                 />
-                <span className="text-slate-400">to</span>
-                <input
-                  type="date"
+                <span className="text-slate-400 font-medium">to</span>
+                <BrandedDatePicker
+                  size="sm"
+                  ariaLabel="Filter end date"
+                  placeholder="To date"
                   value={dateTo}
-                  onChange={e => {
-                    setDateTo(e.target.value);
+                  min={dateFrom || undefined}
+                  onChange={val => {
+                    setDateTo(val);
                     setPage(1);
                   }}
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
                 />
               </div>
 
